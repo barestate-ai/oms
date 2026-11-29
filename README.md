@@ -1,10 +1,28 @@
+# Oh My Sol
+
+**The Solana coding agent that has to pass checks it can't edit, on a fresh Surfpool chain.**
+
+![OMS rejects a failing local Solana account check, then closes the task after the fix passes](.github/assets/oms-verifier-demo.gif)
+
+*From a real OMS run: the pinned check rejects a local account fixture with the wrong balance, then passes after the agent fixes it.*
+
+### Install on macOS, Linux x64 or WSL 2 x64
+
+```sh
+curl -fsSL https://barestate.xyz/oms/install | sh
+# Or:
+brew install barestate-ai/tap/oms
+```
+
+### Quickstart
+
+1. Install OMS with either command above.
+2. Open a new shell, change to your Anchor project, and run `oms`.
+3. Run `/connect` and `/model` to use a Codex or Claude subscription or another supported provider. [Try a first checked task](docs/quickstart.md).
+
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/banner.jpg" alt="Oh My Sol" width="100%">
-
-# Oh My Sol
-
-**The Solana harness, batteries included.**
 
 [![npm](https://img.shields.io/npm/v/@barestate/oms?color=744123&label=npm)](https://www.npmjs.com/package/@barestate/oms)
 [![downloads](https://img.shields.io/npm/dm/@barestate/oms?color=744123)](https://www.npmjs.com/package/@barestate/oms)
@@ -20,10 +38,6 @@
 [Website](https://barestate.xyz/oh-my-sol) · [Docs](https://barestate.xyz/docs) · [Benchmarks](https://barestate.xyz/docs/benchmarks/overview) · [DeepWiki](https://deepwiki.com/barestate-ai/oms)
 
 </div>
-
----
-
-Oh My Sol (OMS) runs in your terminal with the model you already use, Codex and Claude Code included, and it beats both Codex CLI and Claude Code on Solana work.
 
 ## Install
 
