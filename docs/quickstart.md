@@ -1,19 +1,19 @@
 # Connect OMS
 
-## Fix one failing Anchor test
+## Get an Anchor program's Rust unit tests passing
 
-Start with one test in an Anchor project that already builds. With OMS and your project dependencies installed, this is a short first task. A first-time toolchain install or build takes longer.
+Start with an Anchor project that already builds and has a failing Rust unit test. With OMS, Rust and your project dependencies installed, this is a short first task. A first-time build takes longer.
 
 1. In the project directory, run `oms`. Use `/connect` and `/model` to select your provider.
-2. Pick a failing test. Replace “escrow rejects the wrong authority” below with its name and run:
+2. Ask OMS to fix the code and run the Rust library test suite:
 
    ```text
-   /goal Fix "escrow rejects the wrong authority" without changing the test. --check "anchor test --skip-local-validator --provider.cluster \"$SURFNET_RPC_URL\""
+   /goal Make the Rust library test suite pass without changing the tests. --check "cargo test --lib"
    ```
 
 3. Approve the check if prompted and look for `check passed (exit 0)`. Use `/diff` to review the changes. Use `/goal` to see why it stopped if the check did not pass.
 
-This runs your check against OMS's local Surfpool. This quick exercise uses a command check; [pin trusted verifier files in a task](../README.md#when-a-task-is-done) when you need a fresh, independent chain and tests the model cannot edit.
+This command runs in the editable worktree. Use unit tests that don't require an RPC connection or a program deployment. To check on a fresh chain with tests the model cannot edit, [pin trusted verifier files in a task](../README.md#when-a-task-is-done).
 
 ## Install
 
