@@ -1,10 +1,14 @@
 # Oh My Sol
 
-**A Solana coding agent with independent checks on a fresh Surfpool chain when you pin a task's tests.**
+**Oh My Sol is a terminal coding agent built for Solana. Bring the model you already use and go from repo to checked fix without stitching together an editor, a local chain, and a pile of scripts.**
 
-![OMS rejects a failing local Solana account check, then closes the task after the fix passes](https://raw.githubusercontent.com/barestate-ai/oms/master/.github/assets/oms-verifier-demo.gif)
-
-*From a real OMS run: the pinned check rejects a local account fixture with the wrong balance, then passes after the agent fixes it.*
+- **Bring your model.** Connect Claude Code or Codex subscriptions, or use a supported API key.
+- **Stay in one terminal.** Switch between chat and a workbench with a file editor and shell. Use `/diff` to see what changed.
+- **Get Solana context.** Look up built-in program references and decode errors from Anchor, System, SPL, or your own IDL.
+- **Control what runs.** Review commands that need approval. Use Seatbelt on macOS or opt into Docker for task runs.
+- **Bound a run.** Set token, spend, and time limits.
+- **Make it prove the fix.** Run a task in its own Git worktree and pin tests the agent can't edit. The independent checker decides whether the task passes.
+- **Run a local chain.** Inspect transactions, airdrop funds, and rewind on Surfpool. The checker runs pinned tests on a fresh chain.
 
 ### Install on macOS, Linux x64 or WSL 2 x64
 
@@ -19,6 +23,10 @@ brew install barestate-ai/tap/oms
 1. Install OMS with either command above.
 2. Open a new shell, change to your Anchor project, and run `oms`.
 3. Run `/connect` and `/model` to use a Codex or Claude subscription or another supported provider. [Try a first checked task](docs/quickstart.md).
+
+![OMS rejects a failing local Solana account check, then closes the task after the fix passes](https://raw.githubusercontent.com/barestate-ai/oms/master/.github/assets/oms-verifier-demo.gif)
+
+*From a real OMS run: the pinned check rejects a local account fixture with the wrong balance, then passes after the agent fixes it.*
 
 <div align="center">
 
