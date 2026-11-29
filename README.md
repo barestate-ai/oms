@@ -148,6 +148,14 @@ With a Claude subscription, OMS runs a native Claude Code chat tied to your OMS 
 
 A task pins its requirements and verifier files before work starts. The model proposes a requirement as done, and an independent checker decides. It captures the proposed source, starts a fresh offline Surfpool chain and runs the pinned checks. The model cannot edit the pinned files and never closes a requirement itself.
 
+From your Git repository, initialize the workspace once. Create the task with a requirements JSON file containing `contract`, `verifierPaths`, and `codePaths`, then open it:
+
+```sh
+oms workspace init . --ignore exclude
+oms task create --workspace . --requirements requirements.json --id first
+oms run --workspace . --task first
+```
+
 ```text
 /goal make the escrow tests pass
 ```
