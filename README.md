@@ -1,6 +1,6 @@
 # Oh My Sol
 
-**The Solana coding agent that has to pass checks it can't edit, on a fresh Surfpool chain.**
+**A Solana coding agent with independent checks on a fresh Surfpool chain when you pin a task's tests.**
 
 ![OMS rejects a failing local Solana account check, then closes the task after the fix passes](.github/assets/oms-verifier-demo.gif)
 
@@ -149,10 +149,10 @@ With a Claude subscription, OMS runs a native Claude Code chat tied to your OMS 
 A task pins its requirements and verifier files before work starts. The model proposes a requirement as done, and an independent checker decides. It captures the proposed source, starts a fresh offline Surfpool chain and runs the pinned checks. The model cannot edit the pinned files and never closes a requirement itself.
 
 ```text
-/goal make the escrow tests pass --check "anchor test"
+/goal make the escrow tests pass
 ```
 
-`/goal` keeps the agent working until the check passes, feeding each failure back to the model. `/verify` runs the checker on its own, with no model turn.
+In a pinned task, `/goal` without `--check` uses the independent checker. `/verify` runs it on its own, with no model turn. A `/goal --check` command instead runs in the agent's editable worktree.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/checker-dark.svg">
