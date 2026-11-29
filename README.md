@@ -2,7 +2,7 @@
 
 **A Solana coding agent with independent checks on a fresh Surfpool chain when you pin a task's tests.**
 
-![OMS rejects a failing local Solana account check, then closes the task after the fix passes](.github/assets/oms-verifier-demo.gif)
+![OMS rejects a failing local Solana account check, then closes the task after the fix passes](https://raw.githubusercontent.com/barestate-ai/oms/master/.github/assets/oms-verifier-demo.gif)
 
 *From a real OMS run: the pinned check rejects a local account fixture with the wrong balance, then passes after the agent fixes it.*
 
