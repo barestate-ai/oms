@@ -1,0 +1,12 @@
+{
+  "name": "barestate",
+  "description": "Oh My Sol plugins for local Solana verification.",
+  "owner": { "name": "Barestate" },
+  "plugins": [
+    {
+      "name": "oh-my-sol",
+      "source": "./plugins/claude-code",
+      "description": "Verify Solana changes on a fresh local chain."
+    }
+  ]
+}

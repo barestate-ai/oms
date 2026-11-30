@@ -1,0 +1,14 @@
+{
+  "name": "oh-my-sol",
+  "description": "Build, deploy and test Solana projects on a fresh local chain.",
+  "version": "0.1.5",
+  "author": { "name": "Barestate" },
+  "userConfig": {
+    "verify_on_stop": {
+      "type": "boolean",
+      "title": "Verify on stop",
+      "description": "Verify changed Solana projects before Claude stops.",
+      "default": true
+    }
+  }
+}
