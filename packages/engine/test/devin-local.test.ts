@@ -42,12 +42,13 @@ console.log('noise\\n<<<OMS_REPLY_BEGIN>>>\\nI will inspect it.\\n<<<OMS_TOOL_CA
 async function withFakeCli(run: (directory: string) => Promise<void>): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'oms-devin-cli-test-'));
   const originalPath = process.env.PATH;
-  process.env.PATH = `${directory}:${originalPath ?? ''}`;
+  process.env.DEVIN_CLI = join(directory, 'devin');
   clearDevinBinCache();
   fakeCli(directory);
   try {
     await run(directory);
   } finally {
+    delete process.env.DEVIN_CLI;
     process.env.PATH = originalPath;
     clearDevinBinCache();
     rmSync(directory, { recursive: true, force: true });
@@ -65,6 +66,7 @@ test('workspace devin binaries are not trusted during PATH resolution', async ()
   try {
     assert.notEqual(findDevinBin(workspace), join(bin, 'devin'));
   } finally {
+    delete process.env.DEVIN_CLI;
     process.env.PATH = originalPath;
     clearDevinBinCache();
     rmSync(workspace, { recursive: true, force: true });

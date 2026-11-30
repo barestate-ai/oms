@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { statSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -54,29 +54,6 @@ export function findDevinBin(workspace = process.cwd()): string | null {
       cached = candidate;
       return candidate;
     }
-  }
-  const locator = process.platform === 'win32' ? 'where.exe' : '/usr/bin/which';
-  const names = process.platform === 'win32' ? ['devin.exe', 'devin.cmd', 'devin'] : ['devin'];
-  return lookupPath(names, locator, workspace);
-}
-
-function lookupPath(names: string[], locator: string, workspace: string): string | null {
-  // Kept synchronous out of the resolution path; execution itself is async. `which` is a trusted system binary.
-  for (const name of names) {
-    try {
-      const result = execFileSync(locator, [name], {
-        encoding: 'utf8',
-        timeout: 3_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }) as string;
-      for (const line of result.split(/\r?\n/)) {
-        const path = line.trim();
-        if (path && isFile(path) && !insideWorkspace(path, workspace)) {
-          cached = path;
-          return path;
-        }
-      }
-    } catch {}
   }
   return null;
 }
@@ -134,6 +111,7 @@ export async function runDevin(
     maxOutputBytes?: number;
   },
 ): Promise<DevinRunResult> {
+  if (options.signal?.aborted) throw new Error('Devin request cancelled');
   const bin = findDevinBin();
   if (!bin) throw new Error('Devin CLI not found. Install it and run `devin auth login`.');
   return await new Promise((resolvePromise, rejectPromise) => {
