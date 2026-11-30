@@ -28,7 +28,7 @@ test('workspace git identity follows repo, global and includeIf configuration', 
   const bin = join(base, 'bin');
   mkdirSync(bin);
   const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-  symlinkSync(git, join(bin, 'git'));
+  symlinkSync(realpathSync(git), join(bin, 'git'));
   assert.deepEqual(workspaceGitIdentity(project, { ...environment, PATH: bin }), {
     name: 'Included User',
     email: 'included@example.test',
