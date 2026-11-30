@@ -1,5 +1,5 @@
 // @ts-nocheck — vendored Devin Local wire code is checked upstream under looser TS settings.
-import * as zlib from "node:zlib";
+import * as zlib from 'node:zlib';
 
 export function encodeVarint(value: number | bigint): Buffer {
   const bytes: number[] = [];
@@ -18,7 +18,7 @@ export function encodeTag(fieldNum: number, wire: number): Buffer {
 }
 
 export function encodeString(fieldNum: number, s: string): Buffer {
-  const buf = Buffer.from(s, "utf8");
+  const buf = Buffer.from(s, 'utf8');
   return Buffer.concat([encodeTag(fieldNum, 2), encodeVarint(buf.length), buf]);
 }
 
@@ -40,10 +40,7 @@ export function encodeTimestampBody(): Buffer {
   const now = Date.now();
   const seconds = Math.floor(now / 1000);
   const nanos = (now % 1000) * 1_000_000;
-  return Buffer.concat([
-    encodeVarintField(1, seconds),
-    nanos > 0 ? encodeVarintField(2, nanos) : Buffer.alloc(0),
-  ]);
+  return Buffer.concat([encodeVarintField(1, seconds), nanos > 0 ? encodeVarintField(2, nanos) : Buffer.alloc(0)]);
 }
 
 export function decodeVarint(buf: Buffer, offset: number): [bigint, number] {
@@ -56,7 +53,7 @@ export function decodeVarint(buf: Buffer, offset: number): [bigint, number] {
     if (!(b & 0x80)) return [res, i];
     shift += 7n;
   }
-  throw new Error("truncated varint");
+  throw new Error('truncated varint');
 }
 
 export interface ProtoField {
