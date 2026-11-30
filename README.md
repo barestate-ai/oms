@@ -1,14 +1,12 @@
 # Oh My Sol
 
-**Oh My Sol is a terminal coding agent built for Solana. Bring the model you already use and go from repo to checked fix without stitching together an editor, a local chain, and a pile of scripts.**
+**Oh My Sol is a terminal coding agent built for Solana. Run the model you already use and get more Solana work done, checked on a local chain, behind guardrails you can read.**
 
-- **Bring your model.** Connect Claude Code or Codex subscriptions, or use a supported API key.
-- **Stay in one terminal.** Switch between chat and a workbench with a file editor and shell. Use `/diff` to see what changed.
-- **Get Solana context.** Look up built-in program references and decode errors from Anchor, System, SPL, or your own IDL.
-- **Control what runs.** Review commands that need approval. Use Seatbelt on macOS or opt into Docker for task runs.
-- **Bound a run.** Set token, spend, and time limits.
-- **Make it prove the fix.** Run a task in its own Git worktree and pin tests the agent can't edit. The independent checker decides whether the task passes.
-- **Run a local chain.** Inspect transactions, airdrop funds, and rewind on Surfpool. The checker runs pinned tests on a fresh chain.
+1. **More Solana work done, on fewer tokens.** Run the same model in OMS and in its own lab's harness, and OMS comes out ahead on every model tested. On Solana Bench it outscores Codex CLI and Claude Code (377 vs 273 for Codex CLI on GPT-6.1 Sol). On fresh Solana tasks it passes more runs (96% vs 76% on GPT-6.1 Sol) with 42% to 62% fewer input tokens per solved task. [Benchmarks](#benchmarks)
+2. **"Done" means the code runs.** The model can't close its own task. You pin the requirements and tests up front, in files the agent can't edit. An independent checker runs them on a fresh local Solana chain, and only a pass settles the task. [How a task closes](#when-a-task-is-done)
+3. **Guardrails you can read.** On macOS each command runs in a Seatbelt sandbox: writes stay in the worktree, `~/.ssh`, `~/.config/solana`, keypair files and the keychain are unreadable, and the only network destination is the local chain. On Linux you approve every shell command, and `--sandbox docker` runs commands in an offline container for repos you don't trust. Agent commands never see your API keys, and mainnet transactions come back to you to sign. YOLO mode, which you opt into, turns these off. [Security](#security-guardrails)
+
+Also in the box: Claude Code, Codex or API-key models, a chat and workbench in one terminal, built-in Solana program references and error decoding, a local chain you can rewind, helper agents, and token, spend and time limits.
 
 ### Install on macOS, Linux x64 or WSL 2 x64
 
@@ -175,7 +173,7 @@ In a pinned task, `/goal` without `--check` uses the independent checker. `/veri
   <img src="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/checker-light.svg" alt="The model can only propose a requirement as done. The independent checker closes it when its checks pass" width="100%">
 </picture>
 
-## Your keys stay out of reach
+## Security guardrails
 
 OMS never holds mainnet keys. Mainnet work comes back to you as a transaction to review and sign.
 
