@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { writePrivateJson } from '../workspace/storage.ts';
 
 /** The explicitly configured part of the user's git identity; missing fields keep git's fallback behaviour. */
