@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -22,6 +22,14 @@ test('workspace git identity follows repo, global and includeIf configuration', 
   );
   writeFileSync(join(base, 'included'), '[user]\n\tname = Included User\n\temail = included@example.test\n');
   assert.deepEqual(workspaceGitIdentity(project, environment), {
+    name: 'Included User',
+    email: 'included@example.test',
+  });
+  const bin = join(base, 'bin');
+  mkdirSync(bin);
+  const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  symlinkSync(git, join(bin, 'git'));
+  assert.deepEqual(workspaceGitIdentity(project, { ...environment, PATH: bin }), {
     name: 'Included User',
     email: 'included@example.test',
   });
