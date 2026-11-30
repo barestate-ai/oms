@@ -1,10 +1,34 @@
+# Oh My Sol
+
+**Oh My Sol is a terminal coding agent built for Solana. Run the model you already use and get more Solana work done, checked on a local chain, behind guardrails you can read.**
+
+1. **More Solana work done, on fewer tokens.** Run the same model in OMS and in its own lab's harness, and OMS comes out ahead on every model tested. On Solana Bench it outscores Codex CLI and Claude Code (377 vs 273 for Codex CLI on GPT-6.1 Sol). On fresh Solana tasks it passes more runs (96% vs 76% on GPT-6.1 Sol) with 42% to 62% fewer input tokens per solved task. [Benchmarks](#benchmarks)
+2. **"Done" means the code runs.** The model can't close its own task. You pin the requirements and tests up front, in files the agent can't edit. An independent checker runs them on a fresh local Solana chain, and only a pass settles the task. [How a task closes](#when-a-task-is-done)
+3. **Guardrails you can read.** On macOS each command runs in a Seatbelt sandbox: writes stay in the worktree, temp files and build caches, `~/.ssh`, `~/.config/solana`, keypair files and the keychain are unreadable, and the only network destination is the local chain. On Linux you approve every shell command, and `oms run --sandbox docker` runs task commands in an offline container for repos you don't trust. Agent commands never see your API keys, and mainnet transactions come back to you to sign. YOLO mode, which you opt into, turns off the sandbox and approvals. [Security](#security-guardrails)
+
+Also in the box: Claude Code, Codex or API-key models, a chat and workbench in one terminal, built-in Solana program references and error decoding, a local chain you can rewind, helper agents, and token, spend and time limits.
+
+### Install on macOS, Linux x64 or WSL 2 x64
+
+```sh
+curl -fsSL https://barestate.xyz/oms/install | sh
+# Or:
+brew install barestate-ai/tap/oms
+```
+
+### Quickstart
+
+1. Install OMS with either command above.
+2. Open a new shell, change to your Anchor project, and run `oms`.
+3. Run `/connect` and `/model` to use a Codex or Claude subscription or another supported provider. [Try a first checked task](docs/quickstart.md).
+
+![OMS rejects a failing local Solana account check, then closes the task after the fix passes](https://raw.githubusercontent.com/barestate-ai/oms/master/.github/assets/oms-verifier-demo.gif)
+
+*From a real OMS run: the pinned check rejects a local account fixture with the wrong balance, then passes after the agent fixes it.*
+
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/banner.jpg" alt="Oh My Sol" width="100%">
-
-# Oh My Sol
-
-**The Solana harness, batteries included.**
 
 [![npm](https://img.shields.io/npm/v/@barestate/oms?color=744123&label=npm)](https://www.npmjs.com/package/@barestate/oms)
 [![downloads](https://img.shields.io/npm/dm/@barestate/oms?color=744123)](https://www.npmjs.com/package/@barestate/oms)
@@ -20,10 +44,6 @@
 [Website](https://barestate.xyz/oh-my-sol) · [Docs](https://barestate.xyz/docs) · [Benchmarks](https://barestate.xyz/docs/benchmarks/overview) · [DeepWiki](https://deepwiki.com/barestate-ai/oms)
 
 </div>
-
----
-
-Oh My Sol (OMS) runs in your terminal with the model you already use, Codex and Claude Code included, and it beats both Codex CLI and Claude Code on Solana work.
 
 ## Install
 
@@ -134,18 +154,26 @@ With a Claude subscription, OMS runs a native Claude Code chat tied to your OMS 
 
 A task pins its requirements and verifier files before work starts. The model proposes a requirement as done, and an independent checker decides. It captures the proposed source, starts a fresh offline Surfpool chain and runs the pinned checks. The model cannot edit the pinned files and never closes a requirement itself.
 
-```text
-/goal make the escrow tests pass --check "anchor test"
+From your Git repository, initialize the workspace once. Create the task with a requirements JSON file containing `contract`, `verifierPaths`, and `codePaths`, then open it:
+
+```sh
+oms workspace init . --ignore exclude
+oms task create --workspace . --requirements requirements.json --id first
+oms run --workspace . --task first
 ```
 
-`/goal` keeps the agent working until the check passes, feeding each failure back to the model. `/verify` runs the checker on its own, with no model turn.
+```text
+/goal make the escrow tests pass
+```
+
+In a pinned task, `/goal` without `--check` uses the independent checker. `/verify` runs it on its own, with no model turn. A `/goal --check` command instead runs in the agent's editable worktree.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/checker-dark.svg">
   <img src="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/checker-light.svg" alt="The model can only propose a requirement as done. The independent checker closes it when its checks pass" width="100%">
 </picture>
 
-## Your keys stay out of reach
+## Security guardrails
 
 OMS never holds mainnet keys. Mainnet work comes back to you as a transaction to review and sign.
 
@@ -167,6 +195,10 @@ Signed-in users can set `OMS_SHARE_MODEL_USAGE=1` to share their local model's p
 The agent looks things up through the official Solana MCP, `web_fetch` and `web_search`. Use `/web provider` to choose TinyFish or Exa. TinyFish works with or without your own key. Exa requires your own key. Automatic mode tries configured keys in this order: Exa, TinyFish. Use `/web off` to turn web access off.
 
 Sign in with GitHub using `/login` to access Solana knowledge.
+
+## Git commits
+
+In a folder chat the agent may stage and commit in an existing repository (`.git/hooks` and `.git/config` stay read-only). The agent is instructed to end commits it creates with `Co-Authored-By: Oh My Sol <357342057+oh-my-sol[bot]@users.noreply.github.com>`; commits you run yourself never carry the instruction. Set `{"coAuthorTrailer": "off"}` in `~/.oms/config.json` to remove the instruction.
 
 ## Commands
 
