@@ -81,7 +81,7 @@ test('exec commits use the workspace git identity and keep the OMS co-author tra
     fauxAssistantMessage('Committed.'),
   ]);
   const launch = process.platform === 'darwin' ? [] : ['--yolo'];
-    assert.equal(await runExec([...launch, 'Commit the notes.'], f.deps), 0, f.notes.join('\n'));
+  assert.equal(await runExec([...launch, 'Commit the notes.'], f.deps), 0, f.notes.join('\n'));
   const commit = execFileSync('git', ['-C', f.project, 'show', '-s', '--format=%an%n%ae%n%cn%n%ce%n%B', 'HEAD'], {
     encoding: 'utf8',
   });
