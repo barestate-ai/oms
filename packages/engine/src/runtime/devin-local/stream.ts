@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -223,6 +223,14 @@ async function executePrompt(
   try {
     const promptPath = join(dir, 'prompt.txt');
     const exportPath = join(dir, 'trajectory.json');
+    await mkdir(join(dir, '.devin'), { recursive: true });
+    await writeFile(
+      join(dir, '.devin/config.json'),
+      JSON.stringify({
+        permissions: { deny: ['exec', 'read', 'write', 'edit', 'fetch', 'browser', 'mcp'], ask: [], allow: [] },
+      }),
+      { mode: 0o600 },
+    );
     await writeFile(promptPath, prompt, { mode: 0o600 });
     const result = await runDevin(
       [
@@ -307,7 +315,6 @@ export function streamDevin(
       output.usage.cacheWrite = result.usage.cacheWrite;
       output.usage.totalTokens =
         result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite;
-      if (result.usage.responseModel) output.responseModel = result.usage.responseModel;
       calculateCost(model, output.usage);
       stream.push({ type: 'done', reason: output.stopReason as 'stop' | 'toolUse', message: output });
       stream.end();

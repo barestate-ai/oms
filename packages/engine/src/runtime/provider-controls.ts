@@ -60,6 +60,7 @@ interface ProviderControlsOptions {
   modelReadiness?(model: Model<Api>): { ready: boolean; detail: string };
   claudeCodeAccess?: { status(): ClaudeCodeStatus; inspect(signal?: AbortSignal): Promise<ClaudeCodeStatus> };
   devinAccess?: { status(): DevinCliStatus; inspect(signal?: AbortSignal): Promise<DevinCliStatus> };
+  modelThinkingLevel?: (provider: string, modelId: string) => string | undefined;
   withUserOperation<T>(action: () => Promise<T>): Promise<T>;
   checkAuthFile(): void;
 }
@@ -213,7 +214,13 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
       if (!choice.selectable) throw new Error(choice.detail);
       try {
         await session.setModel(model, { persist: true });
-        if (provider === CLAUDE_CODE_PROVIDER) session.setThinkingLevel?.(claudeCodeEffort(), { persist: false });
+        if (provider === CLAUDE_CODE_PROVIDER)
+          session.setThinkingLevel?.(
+            (options.modelThinkingLevel?.(provider, model.id) ?? claudeCodeEffort()) as never,
+            {
+              persist: false,
+            },
+          );
         await options.flushSettings?.();
       } catch {
         throw new Error("Model selection failed; check the provider's local configuration");
