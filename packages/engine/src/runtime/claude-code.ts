@@ -1666,7 +1666,16 @@ export async function createClaudeCodeProvider(
             api: CLAUDE_CODE_PROVIDER,
             baseUrl: CLAUDE_CODE_BASE_URL,
             input: ['text'] as 'text'[],
-            reasoning: false,
+            reasoning: true,
+            thinkingLevelMap: {
+              off: null,
+              minimal: null,
+              low: 'low',
+              medium: 'medium',
+              high: 'high',
+              xhigh: 'xhigh',
+              max: 'max',
+            },
           },
         ]
       : [];
