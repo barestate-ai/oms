@@ -12,14 +12,23 @@ export interface WorkspaceGitIdentity {
 function configured(root: string, key: 'user.name' | 'user.email', inherited: NodeJS.ProcessEnv): string | undefined {
   try {
     const environment: NodeJS.ProcessEnv = { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' };
-    for (const name of [
-      'PATH',
-      'HOME',
-      'XDG_CONFIG_HOME',
-      'GIT_CONFIG_GLOBAL',
-      'GIT_CONFIG_SYSTEM',
-      'GIT_CONFIG_NOSYSTEM',
-    ]) {
+    const canonical = (path: string) => {
+      try {
+        return realpathSync(path);
+      } catch {
+        return resolve(path);
+      }
+    };
+    const workspace = canonical(root);
+    environment.PATH = (inherited.PATH ?? '')
+      .split(delimiter)
+      .filter((entry) => {
+        if (!entry || !isAbsolute(entry)) return false;
+        const rel = relative(workspace, canonical(entry));
+        return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+      })
+      .join(delimiter);
+    for (const name of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']) {
       if (inherited[name] !== undefined) environment[name] = inherited[name];
     }
     const output = execFileSync('git', ['-C', root, 'config', '--get', key], {
