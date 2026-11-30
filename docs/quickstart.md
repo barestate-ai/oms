@@ -1,5 +1,20 @@
 # Connect OMS
 
+## Get an Anchor program's Rust unit tests passing
+
+Start with an Anchor project that already builds and has a failing Rust unit test. With OMS, Rust and your project dependencies installed, this is a short first task. A first-time build takes longer.
+
+1. In the project directory, run `oms`. Use `/connect` and `/model` to select your provider.
+2. Ask OMS to fix the code and run the Rust library test suite:
+
+   ```text
+   /goal Make the Rust library test suite pass without changing the tests. --check "cargo test --lib"
+   ```
+
+3. Approve the check if prompted and look for `check passed (exit 0)`. Use `/diff` to review the changes. Use `/goal` to see why it stopped if the check did not pass.
+
+This command runs in the editable worktree. Use unit tests that don't require an RPC connection or a program deployment. To check on a fresh chain with tests the model cannot edit, [pin trusted verifier files in a task](../README.md#when-a-task-is-done).
+
 ## Install
 
 macOS, Linux and WSL2. Pick one:
