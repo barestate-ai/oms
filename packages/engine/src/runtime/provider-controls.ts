@@ -207,6 +207,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
         const status = await devin.inspect(signal);
         signal.throwIfAborted();
         if (!status.configured) throw new Error(status.detail);
+        await modelRuntime.refresh({ allowNetwork: false });
       } else if (!configured(provider)) throw new Error('This provider is not configured; connect it first');
       const choice = modelChoice(model);
       if (!choice.selectable) throw new Error(choice.detail);
@@ -254,6 +255,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
         const status = await devin.inspect(loginSignal);
         loginSignal.throwIfAborted();
         if (!status.configured) throw new Error(status.detail);
+        await modelRuntime.refresh({ allowNetwork: false });
         return;
       }
       try {

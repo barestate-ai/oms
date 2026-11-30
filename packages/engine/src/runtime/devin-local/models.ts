@@ -199,10 +199,23 @@ export function modelsFromCatalog(catalog: DevinCatalog | null): ProviderModelCo
   return models.length > 0 ? models : FALLBACK_MODELS;
 }
 
-export async function loadCliCatalog(): Promise<DevinCatalog | null> {
+let activeModels = FALLBACK_MODELS;
+
+export function currentDevinModels(): ProviderModelConfig[] {
+  return activeModels;
+}
+
+export async function refreshDevinModels(signal?: AbortSignal): Promise<ProviderModelConfig[]> {
+  const catalog = await loadCliCatalog(signal);
+  activeModels = modelsFromCatalog(catalog);
+  return activeModels;
+}
+
+async function loadCliCatalog(signal?: AbortSignal): Promise<DevinCatalog | null> {
   const { stdout, code, stderr } = await runDevin(['models', 'list', '--format', 'json'], {
     cwd: process.cwd(),
     timeoutMs: 20_000,
+    signal,
   });
   if (code !== 0) {
     throw new Error(stderr.trim() || `devin models list exited ${code}`);
