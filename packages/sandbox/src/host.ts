@@ -17,6 +17,8 @@ import path from 'node:path';
 import type { HostRunOptions, SandboxResult } from './exec.ts';
 import { hostSandbox, seatbeltArgv } from './seatbelt.ts';
 
+const GIT_IDENTITY_ENV = new Set(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']);
+
 const ALLOWED_ENV = [
   'PATH',
   'HOME',
@@ -32,6 +34,10 @@ const ALLOWED_ENV = [
   'SOLANA_RPC_URL',
   'SURFNET_RPC_URL',
   'OMS_OUTPUT_DIR',
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
 ];
 
 /** Deliberately construct a fresh environment; never spread the engine environment. */
@@ -47,7 +53,9 @@ export function hostEnvironment(
     RUSTUP_HOME: inherited.HOME && path.join(inherited.HOME, '.rustup'),
   };
   for (const name of ALLOWED_ENV) {
-    const value = extra[name] ?? (name === 'HOME' ? undefined : (inherited[name] ?? toolchainDefault[name]));
+    const value =
+      extra[name] ??
+      (name === 'HOME' || GIT_IDENTITY_ENV.has(name) ? undefined : (inherited[name] ?? toolchainDefault[name]));
     if (value !== undefined) result[name] = value;
   }
   // Only the caller can name the trusted Surfpool; a shell variable must not open loopback in the Seatbelt profile.

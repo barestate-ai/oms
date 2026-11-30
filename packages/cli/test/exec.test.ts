@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,15 +7,15 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { createChatSession, type ChatSession, type ChatSessionOptions } from '@oms/engine';
+import { CO_AUTHOR_TRAILER, createChatSession, type ChatSession, type ChatSessionOptions } from '@oms/engine';
 import { createChatFixture } from '../../engine/test-support/chat-fixture.ts';
 import { runExec, type ExecDeps } from '../src/exec.ts';
 
 const surfpool = process.env.SURFPOOL_BINARY ?? join(homedir(), '.local/bin/surfpool');
 const live = { skip: !existsSync(surfpool) && 'needs Surfpool', timeout: 120_000 };
 
-async function setup(t: TestContext) {
-  const f = await createChatFixture();
+async function setup(t: TestContext, fixture: Parameters<typeof createChatFixture>[0] = {}) {
+  const f = await createChatFixture(fixture);
   t.after(() => rmSync(f.base, { recursive: true, force: true }));
   const out: string[] = [];
   const notes: string[] = [];
@@ -53,6 +53,44 @@ test('exec runs one prompt in the folder and prints only the reply', live, async
   assert.equal(readFileSync(join(f.project, 'notes.txt'), 'utf8'), 'final\n');
   assert.deepEqual(f.out, ['Edited the\tnotes.']);
   assert.ok(f.notes.includes('· edit'), f.notes.join('\n'));
+});
+
+test('exec commits use the workspace git identity and keep the OMS co-author trailer', live, async (t) => {
+  const f = await setup(t, { git: true });
+  for (const key of ['user.name', 'user.email'])
+    execFileSync('git', ['-C', f.project, 'config', '--unset', key], { stdio: 'ignore' });
+  writeFileSync(join(f.base, 'identity.gitconfig'), '[user]\n\tname = OMS User\n\temail = oms-user@example.test\n');
+  const home = process.env.HOME;
+  const configured = process.env.GIT_CONFIG_GLOBAL;
+  process.env.HOME = f.base;
+  process.env.GIT_CONFIG_GLOBAL = join(f.base, 'identity.gitconfig');
+  t.after(() => {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+    if (configured === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = configured;
+  });
+  const command = [
+    'test -z "$GIT_CONFIG_GLOBAL"',
+    'echo more >> notes.txt',
+    'git add notes.txt',
+    `git commit -qm identity -m ${JSON.stringify(CO_AUTHOR_TRAILER)}`,
+  ].join(' && ');
+  f.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('bash', { command }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Committed.'),
+  ]);
+  assert.equal(await runExec(['--yolo', 'Commit the notes.'], f.deps), 0, f.notes.join('\n'));
+  const commit = execFileSync('git', ['-C', f.project, 'show', '-s', '--format=%an%n%ae%n%cn%n%ce%n%B', 'HEAD'], {
+    encoding: 'utf8',
+  });
+  assert.deepEqual(commit.split('\n').slice(0, 4), [
+    'OMS User',
+    'oms-user@example.test',
+    'OMS User',
+    'oms-user@example.test',
+  ]);
+  assert.ok(commit.includes(CO_AUTHOR_TRAILER));
 });
 
 test('exec --continue resumes the folder conversation; without it each run is separate', live, async (t) => {
