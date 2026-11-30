@@ -1,81 +1,60 @@
-// @ts-nocheck — vendored Devin Local wire code is checked upstream under looser TS settings.
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runDevin } from './cli.ts';
+import { findDevinBin, runDevin } from './cli.ts';
 
-export interface DevinCredentials {
-  apiKey: string;
-  apiServerUrl: string;
-  webappHost: string;
-  apiUrl: string;
-  path: string;
+export interface DevinCliStatus {
+  installed: boolean;
+  configured: boolean;
+  checked: boolean;
+  detail: string;
 }
 
-const CREDENTIALS_PATH = join(homedir(), '.local/share/devin/credentials.toml');
+let status: DevinCliStatus = {
+  installed: false,
+  configured: false,
+  checked: false,
+  detail: 'Install the Devin CLI and run `devin auth login`, then check the local Devin connection in /connect.',
+};
 
-function parseTomlStrings(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split('\n')) {
-    const match = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$/);
-    if (match) out[match[1]] = match[2];
+export function getDevinCliStatus(): DevinCliStatus {
+  return { ...status };
+}
+
+/** Explicit operator inspection. Startup never spawns the CLI just to discover auth. */
+export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliStatus> {
+  const bin = findDevinBin();
+  if (!bin) {
+    status = {
+      installed: false,
+      configured: false,
+      checked: true,
+      detail: 'Devin CLI not found. Install the official Devin CLI, run `devin auth login`, then retry.',
+    };
+    return getDevinCliStatus();
   }
-  return out;
-}
-
-export function credentialsPath(): string {
-  return CREDENTIALS_PATH;
-}
-
-export function readCredentials(): DevinCredentials | null {
-  if (!existsSync(CREDENTIALS_PATH)) return null;
-  const raw = parseTomlStrings(readFileSync(CREDENTIALS_PATH, 'utf8'));
-  const apiKey = raw.windsurf_api_key || raw.api_key;
-  if (!apiKey) return null;
-  return {
-    apiKey,
-    apiServerUrl: (raw.api_server_url || 'https://server.codeium.com').replace(/\/$/, ''),
-    webappHost: raw.devin_webapp_host || 'app.devin.ai',
-    apiUrl: raw.devin_api_url || 'https://api.devin.ai',
-    path: CREDENTIALS_PATH,
-  };
-}
-
-export async function authStatus(): Promise<{
-  loggedIn: boolean;
-  summary: string;
-}> {
-  const creds = readCredentials();
+  const dir = await mkdtemp(join(tmpdir(), 'oms-devin-auth-'));
   try {
-    const { stdout, stderr, code } = await runDevin(['auth', 'status'], { timeoutMs: 15_000 });
-    const text = `${stdout}\n${stderr}`.trim();
-    const loggedIn = code === 0 && /logged in/i.test(text);
-    return {
-      loggedIn: loggedIn || Boolean(creds),
-      summary: text || (creds ? 'credentials.toml present' : 'not signed in'),
+    const result = await runDevin(['auth', 'status'], { cwd: dir, timeoutMs: 10_000, signal });
+    const text = `${result.stdout}\n${result.stderr}`.trim();
+    const configured = result.code === 0;
+    status = {
+      installed: true,
+      configured,
+      checked: true,
+      detail: configured
+        ? 'Signed in through the local Devin CLI'
+        : 'Devin CLI is not signed in. Run `devin auth login` in another terminal, then retry.',
     };
   } catch (error) {
-    if (creds) {
-      return { loggedIn: true, summary: `Devin credentials present at ${CREDENTIALS_PATH}` };
-    }
-    return {
-      loggedIn: false,
-      summary: error instanceof Error ? error.message : String(error),
+    status = {
+      installed: true,
+      configured: false,
+      checked: true,
+      detail: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-export async function loginWithCli(): Promise<DevinCredentials> {
-  const already = readCredentials();
-  const status = await authStatus();
-  if (already && status.loggedIn) return already;
-
-  const { code } = await runDevin(['auth', 'login'], { inheritStdio: true });
-  const creds = readCredentials();
-  if (!creds) {
-    throw new Error(
-      `\`devin auth login\` ${code === 0 ? 'finished' : `exited ${code}`} but ${CREDENTIALS_PATH} is missing. Run \`devin auth login\` yourself, then /login devin again.`,
-    );
-  }
-  return creds;
+  return getDevinCliStatus();
 }

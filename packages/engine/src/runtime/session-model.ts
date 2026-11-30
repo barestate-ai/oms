@@ -204,6 +204,11 @@ export async function createSessionModel(
     ],
   });
   const { session } = created;
+  if (session.model?.provider === CLAUDE_CODE_PROVIDER) {
+    const configured = claudeCodeEffort();
+    const saved = settingsManager.getModelThinkingLevel(session.model.provider, session.model.id);
+    session.setThinkingLevel(saved ?? configured, { persist: false });
+  }
   attachKnowledgeContext(session);
   life.liveSession = session;
   const originalAbort = session.abort.bind(session);

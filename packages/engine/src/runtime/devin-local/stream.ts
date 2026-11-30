@@ -1,373 +1,255 @@
-// @ts-nocheck — vendored Devin Local wire code is checked upstream under looser TS settings.
-import { randomUUID } from 'node:crypto';
-import * as zlib from 'node:zlib';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  calculateCost,
+  collapseSystemMessages,
+  createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
+  getCurrentTools,
+  withoutInitialSystemMessage,
   type Api,
   type AssistantMessage,
   type AssistantMessageEventStream,
+  type Message,
   type Model,
   type SimpleStreamOptions,
   type TranscriptContext,
-  calculateCost,
-  createAssistantMessageEventStream,
-  parseStreamingJson,
 } from '@earendil-works/pi-ai';
-import { mapContextToChat, type ChatHistoryItem, type ContentPart, type ToolDef } from './context-map.ts';
-import { getCachedUserJwt } from './jwt.ts';
-import { buildMetadata } from './metadata.ts';
+import { runDevin } from './cli.ts';
 import { resolveModelUid } from './models.ts';
-import {
-  encodeFixed64Field,
-  encodeMessage,
-  encodeString,
-  encodeVarintField,
-  frameConnectStream,
-  iterFields,
-} from './wire.ts';
 
-const SOURCE_BY_ROLE: Record<ChatHistoryItem['role'], number> = {
-  user: 1,
-  assistant: 2,
-  tool: 4,
-};
+const REPLY_BEGIN = '<<<OMS_REPLY_BEGIN>>>';
+const REPLY_END = '<<<OMS_REPLY_END>>>';
+const TOOL_BEGIN = '<<<OMS_TOOL_CALL>>>';
+const TOOL_END = '<<<OMS_END_TOOL_CALL>>>';
+const ansi = /\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 
-export type CloudChatEvent =
-  | { kind: 'text'; text: string }
-  | { kind: 'reasoning'; text: string }
-  | { kind: 'tool_call_start'; id: string; name: string }
-  | { kind: 'tool_call_args'; argsDelta: string; id?: string }
-  | { kind: 'finish'; reason: 'stop' | 'tool_calls' | 'length' | 'content_filter' }
-  | {
-      kind: 'usage';
-      promptTokens?: number;
-      completionTokens?: number;
-      totalTokens?: number;
-      cachedInputTokens?: number;
-      cacheCreationInputTokens?: number;
-    };
-
-function normalizeContent(content: string | ContentPart[]): ContentPart[] {
-  if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return content;
+interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: unknown;
 }
 
-function encodeImageData(img: { mimeType?: string; base64Data?: string }): Buffer {
-  return Buffer.concat([encodeString(1, img.base64Data ?? ''), encodeString(2, img.mimeType ?? 'image/png')]);
-}
-
-function encodeChatToolCall(tc: { id: string; name: string; arguments: string }): Buffer {
-  return Buffer.concat([encodeString(1, tc.id), encodeString(2, tc.name), encodeString(3, tc.arguments)]);
-}
-
-function encodeChatMessagePrompt(
-  content: ContentPart[],
-  source: number,
-  opts?: { toolCallId?: string; toolCalls?: Array<{ id: string; name: string; arguments: string }> },
-): Buffer {
-  const text = content
-    .filter((part) => part.type === 'text')
-    .map((part) => part.text ?? '')
+function textOf(content: Message['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (part.type === 'text') return part.text;
+      if (part.type === 'image') return '[image omitted: the Devin CLI transport is text-only]';
+      return '';
+    })
+    .filter(Boolean)
     .join('\n');
-  const parts: Buffer[] = [
-    encodeVarintField(2, source),
-    encodeString(3, text),
-    encodeVarintField(4, Math.max(1, Math.floor(text.length / 4))),
-    encodeVarintField(5, 1),
-  ];
-  if (opts?.toolCallId) parts.push(encodeString(7, opts.toolCallId));
-  for (const tc of opts?.toolCalls ?? []) parts.push(encodeMessage(6, encodeChatToolCall(tc)));
-  for (const img of content.filter((part) => part.type === 'image')) {
-    parts.push(encodeMessage(10, encodeImageData(img)));
-  }
-  return Buffer.concat(parts);
 }
 
-function encodeCompletionConfiguration(maxOutputTokens?: number): Buffer {
-  return Buffer.concat([
-    encodeVarintField(1, 1),
-    encodeVarintField(2, 64_000),
-    encodeVarintField(3, maxOutputTokens ?? 128_000),
-    encodeFixed64Field(5, 0.7),
-    encodeFixed64Field(6, 0.95),
-    encodeVarintField(7, 50),
-    encodeFixed64Field(8, 1.0),
-    encodeFixed64Field(11, 1.0),
-  ]);
+function stripFraming(text: string): string {
+  return text.replaceAll(REPLY_BEGIN, '').replaceAll(REPLY_END, '');
 }
 
-function encodeToolDef(tool: ToolDef): Buffer {
-  const description = tool.description.length > 6_998 ? `${tool.description.slice(0, 6_995)}...` : tool.description;
-  return Buffer.concat([
-    encodeString(1, tool.name),
-    encodeString(2, description),
-    encodeString(3, JSON.stringify(tool.parameters ?? {})),
-  ]);
+function toolCallText(call: { id: string; name: string; arguments: unknown }): string {
+  return `${TOOL_BEGIN}\n${JSON.stringify({ id: call.id, name: call.name, arguments: call.arguments ?? {} })}\n${TOOL_END}`;
 }
 
-function buildGetChatMessageRequest(args: {
-  apiKey: string;
-  userJwt: string;
-  modelUid: string;
-  systemPrompt?: string;
-  messages: ChatHistoryItem[];
-  tools?: ToolDef[];
-  cascadeId: string;
-  promptId: string;
-  sessionId: string;
-  requestId: bigint;
-  triggerId: string;
-  maxOutputTokens?: number;
-}): Buffer {
-  const metadata = buildMetadata({
-    apiKey: args.apiKey,
-    userJwt: args.userJwt,
-    sessionId: args.sessionId,
-    requestId: args.requestId,
-    triggerId: args.triggerId,
-  });
-  const prompts = args.messages.map((message) =>
-    encodeMessage(
-      3,
-      encodeChatMessagePrompt(normalizeContent(message.content), SOURCE_BY_ROLE[message.role], {
-        toolCallId: message.role === 'tool' ? message.tool_call_id : undefined,
-        toolCalls: message.role === 'assistant' ? message.tool_calls : undefined,
-      }),
-    ),
-  );
-  return Buffer.concat([
-    encodeMessage(1, metadata),
-    ...(args.systemPrompt ? [encodeString(2, args.systemPrompt)] : []),
-    ...prompts,
-    encodeVarintField(7, 5),
-    encodeMessage(8, encodeCompletionConfiguration(args.maxOutputTokens)),
-    ...(args.tools ?? []).map((tool) => encodeMessage(10, encodeToolDef(tool))),
-    encodeString(16, args.cascadeId),
-    encodeString(21, args.modelUid),
-    encodeString(22, args.promptId),
-  ]);
-}
-
-function* decodeChatFrame(proto: Buffer): Generator<CloudChatEvent> {
-  for (const field of iterFields(proto)) {
-    if (field.num === 3 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      const text = field.value.toString('utf8');
-      if (text) yield { kind: 'text', text };
-    } else if (field.num === 9 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      const text = field.value.toString('utf8');
-      if (text) yield { kind: 'reasoning', text };
-    } else if (field.num === 6 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      let id: string | undefined;
-      let name: string | undefined;
-      let argsDelta: string | undefined;
-      for (const inner of iterFields(field.value)) {
-        if (inner.wire === 2 && Buffer.isBuffer(inner.value)) {
-          const text = inner.value.toString('utf8');
-          if (inner.num === 1) id = text;
-          else if (inner.num === 2) name = text;
-          else if (inner.num === 3) argsDelta = text;
-        }
+function flatten(context: TranscriptContext): { prompt: string; tools: ToolSpec[] } {
+  const transcript = collapseSystemMessages(context);
+  const system = getCurrentSystemPrompt(transcript.messages);
+  const tools = getCurrentTools(transcript.messages).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+  const parts: string[] = [];
+  for (const message of withoutInitialSystemMessage(transcript.messages)) {
+    if (message.role === 'user') parts.push(`User:\n${textOf(message.content)}`);
+    else if (message.role === 'assistant') {
+      const text: string[] = [];
+      const calls: string[] = [];
+      for (const part of message.content) {
+        if (part.type === 'text') text.push(part.text);
+        if (part.type === 'toolCall') calls.push(toolCallText(part));
       }
-      if (id !== undefined && name !== undefined) yield { kind: 'tool_call_start', id, name };
-      if (argsDelta !== undefined) yield { kind: 'tool_call_args', argsDelta, ...(id ? { id } : {}) };
-    } else if (field.num === 5 && field.wire === 0) {
-      const value = Number(field.value);
-      let reason: Extract<CloudChatEvent, { kind: 'finish' }>['reason'] = 'stop';
-      if (value === 10) reason = 'tool_calls';
-      else if (value === 11) reason = 'content_filter';
-      else if (value === 1 || value === 3) reason = 'length';
-      yield { kind: 'finish', reason };
-    } else if (field.num === 28 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      const usage = decodeUsage(field.value);
-      if (usage) yield usage;
+      parts.push(`Assistant:\n${[text.join('\n'), ...calls].filter(Boolean).join('\n')}`);
+    } else if (message.role === 'toolResult') {
+      parts.push(`Tool result for ${message.toolCallId}:\n${textOf(message.content)}`);
     }
   }
+  const preamble = `OMS, a separate coding-agent harness, is relaying its full conversation to you through the Devin CLI. Write only the assistant's next reply.
+
+Rules:
+- Do not use your own native tools, files, shell, browser, subagents, or workspace capabilities. This is a stateless model transport in an empty directory.
+- OMS owns all tool execution. Its available tools are declared below as JSON schemas. When the next step is a tool call, emit one block per call in exactly this form:
+${TOOL_BEGIN}
+{"id":"call_1","name":"tool_name","arguments":{}}
+${TOOL_END}
+- Arguments must be one JSON object valid for that tool schema. Put any ordinary assistant text outside tool-call blocks.
+- Wrap the entire completion, including any tool-call blocks, between exact lines ${REPLY_BEGIN} and ${REPLY_END}.
+- Do not mention or explain this transport framing.
+
+System instructions:
+${system ?? '(none)'}
+
+Tool declarations:
+${tools.length ? JSON.stringify(tools, null, 2) : '[]'}
+
+Conversation:
+${parts.join('\n\n')}`;
+  return { prompt: preamble, tools };
 }
 
-function decodeUsage(buf: Buffer): CloudChatEvent | null {
-  let promptTokens: number | undefined;
-  let completionTokens: number | undefined;
-  let cachedInputTokens: number | undefined;
-  let cacheCreationInputTokens: number | undefined;
-  for (const field of iterFields(buf)) {
-    if (field.num !== 2 || field.wire !== 2 || !Buffer.isBuffer(field.value)) continue;
-    let metric: string | undefined;
-    let value: number | undefined;
-    for (const inner of iterFields(field.value)) {
-      if (inner.num === 5 && inner.wire === 2 && Buffer.isBuffer(inner.value)) {
-        metric = inner.value.toString('utf8');
-      } else if (inner.num === 4 && inner.wire === 2 && Buffer.isBuffer(inner.value)) {
-        for (const dim of iterFields(inner.value)) {
-          if (dim.num === 2 && dim.wire === 5 && Buffer.isBuffer(dim.value)) {
-            value = dim.value.readFloatLE(0);
-          }
-        }
-      }
+function extractReply(stdout: string): string {
+  const clean = stdout.replace(ansi, '');
+  const at = clean.lastIndexOf(REPLY_BEGIN);
+  if (at === -1) return stripFraming(clean).trim();
+  const rest = clean.slice(at + REPLY_BEGIN.length);
+  const end = rest.indexOf(REPLY_END);
+  return stripFraming(end === -1 ? rest : rest.slice(0, end)).trim();
+}
+
+interface ParsedCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+function parseCompletion(reply: string, tools: ToolSpec[]): { text: string; calls: ParsedCall[] } {
+  const names = new Set(tools.map((tool) => tool.name));
+  const calls: ParsedCall[] = [];
+  let text = '';
+  let cursor = 0;
+  let sequence = 0;
+  while (true) {
+    const begin = reply.indexOf(TOOL_BEGIN, cursor);
+    if (begin === -1) {
+      text += reply.slice(cursor);
+      break;
     }
-    if (!metric || value === undefined || !Number.isFinite(value)) continue;
-    const n = Math.round(value);
-    if (metric === 'input_tokens') promptTokens = n;
-    else if (metric === 'output_tokens') completionTokens = n;
-    else if (metric.includes('cached') || metric.includes('cache_read')) cachedInputTokens = n;
-    else if (metric.includes('cache_creation')) cacheCreationInputTokens = n;
-  }
-  if ([promptTokens, completionTokens, cachedInputTokens, cacheCreationInputTokens].every((n) => n === undefined))
-    return null;
-  return {
-    kind: 'usage',
-    promptTokens,
-    completionTokens,
-    totalTokens:
-      (promptTokens ?? 0) + (completionTokens ?? 0) + (cachedInputTokens ?? 0) + (cacheCreationInputTokens ?? 0),
-    cachedInputTokens,
-    cacheCreationInputTokens,
-  };
-}
-
-const sessionCache = new Map<string, { sessionId: string; cascadeId: string }>();
-
-function sessionIds(apiKey: string, host: string) {
-  const key = `${host}\x1f${apiKey}`;
-  let ids = sessionCache.get(key);
-  if (!ids) {
-    ids = { sessionId: randomUUID(), cascadeId: randomUUID() };
-    sessionCache.set(key, ids);
-  }
-  return ids;
-}
-
-async function* streamChatEvents(args: {
-  apiKey: string;
-  host: string;
-  modelUid: string;
-  systemPrompt?: string;
-  messages: ChatHistoryItem[];
-  tools?: ToolDef[];
-  maxOutputTokens?: number;
-  signal?: AbortSignal;
-}): AsyncGenerator<CloudChatEvent> {
-  const host = args.host.replace(/\/$/, '');
-  const userJwt = await getCachedUserJwt(args.apiKey, host, args.signal);
-  const ids = sessionIds(args.apiKey, host);
-  const proto = buildGetChatMessageRequest({
-    apiKey: args.apiKey,
-    userJwt,
-    modelUid: args.modelUid,
-    systemPrompt: args.systemPrompt,
-    messages: args.messages,
-    tools: args.tools,
-    cascadeId: ids.cascadeId,
-    promptId: randomUUID(),
-    sessionId: ids.sessionId,
-    requestId: BigInt(Date.now()),
-    triggerId: randomUUID(),
-    maxOutputTokens: args.maxOutputTokens,
-  });
-
-  const resp = await fetch(`${host}/exa.api_server_pb.ApiServerService/GetChatMessage`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/connect+proto',
-      'Connect-Protocol-Version': '1',
-      'Connect-Content-Encoding': 'gzip',
-      'Connect-Accept-Encoding': 'gzip',
-    },
-    body: new Uint8Array(frameConnectStream(proto, true)),
-    signal: args.signal,
-  });
-  if (!resp.ok) {
-    throw new Error(`GetChatMessage HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-  }
-  if (!resp.body) throw new Error('GetChatMessage returned an empty body');
-
-  const reader = resp.body.getReader();
-  const queue: Buffer[] = [];
-  let queued = 0;
-  let sawEos = false;
-  let trailerError: string | null = null;
-
-  const peek = (n: number): Buffer | null => {
-    if (queued < n) return null;
-    if (queue.length === 1 && queue[0].length >= n) return queue[0].subarray(0, n);
-    const parts: Buffer[] = [];
-    let remaining = n;
-    for (const chunk of queue) {
-      if (remaining <= 0) break;
-      if (chunk.length <= remaining) {
-        parts.push(chunk);
-        remaining -= chunk.length;
+    text += reply.slice(cursor, begin);
+    const end = reply.indexOf(TOOL_END, begin + TOOL_BEGIN.length);
+    if (end === -1) {
+      text += reply.slice(begin);
+      break;
+    }
+    const raw = reply.slice(begin + TOOL_BEGIN.length, end).trim();
+    try {
+      const parsed = JSON.parse(raw) as Partial<ParsedCall>;
+      if (
+        typeof parsed.name === 'string' &&
+        names.has(parsed.name) &&
+        parsed.arguments &&
+        typeof parsed.arguments === 'object' &&
+        !Array.isArray(parsed.arguments)
+      ) {
+        calls.push({
+          id: typeof parsed.id === 'string' && parsed.id ? parsed.id : `devin_call_${++sequence}`,
+          name: parsed.name,
+          arguments: parsed.arguments as Record<string, unknown>,
+        });
       } else {
-        parts.push(chunk.subarray(0, remaining));
-        remaining = 0;
+        text += raw;
       }
+    } catch {
+      text += raw;
     }
-    return Buffer.concat(parts, n);
-  };
+    cursor = end + TOOL_END.length;
+  }
+  return { text: text.trim(), calls };
+}
 
-  const drop = (n: number): void => {
-    queued -= n;
-    let remaining = n;
-    while (remaining > 0 && queue.length > 0) {
-      const head = queue[0];
-      if (head.length <= remaining) {
-        queue.shift();
-        remaining -= head.length;
-      } else {
-        queue[0] = head.subarray(remaining);
-        remaining = 0;
-      }
-    }
-  };
+function numberField(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
 
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** Parse the subset of ATIF usage exported by the CLI. Missing usage is zero; zero is then fail-closed in metering. */
+function parseUsage(raw: string): {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  responseModel?: string;
+} {
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let responseModel: string | undefined;
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        queue.push(Buffer.from(value));
-        queued += value.length;
-      }
-      while (queued >= 5) {
-        const header = peek(5);
-        if (!header) break;
-        const flags = header[0];
-        const len = header.readUInt32BE(1);
-        if (queued < 5 + len) break;
-        drop(5);
-        const raw = peek(len) ?? Buffer.alloc(0);
-        drop(len);
-        let payload = raw;
-        if (flags & 0x01) payload = zlib.gunzipSync(raw);
-        if (flags & 0x02) {
-          sawEos = true;
-          const text = payload.toString('utf8');
-          if (text.includes('"error"')) {
-            try {
-              const parsed = JSON.parse(text) as { error?: { message?: string } };
-              trailerError = parsed.error?.message ?? text;
-            } catch {
-              trailerError = text;
-            }
-          }
-          continue;
-        }
-        yield* decodeChatFrame(payload);
+    const doc = JSON.parse(raw) as { agent?: unknown; steps?: unknown };
+    const agentModel = typeof record(doc.agent).model_name === 'string' ? String(record(doc.agent).model_name) : '';
+    for (const item of Array.isArray(doc.steps) ? doc.steps : []) {
+      const step = record(item);
+      const metadata = record(step.metadata);
+      if (metadata.is_user_input === true || step.source === 'user') continue;
+      const native = record(metadata.metrics);
+      const standard = record(step.metrics);
+      if (typeof metadata.generation_model === 'string') responseModel = metadata.generation_model;
+      if (Object.keys(native).length) {
+        const model = (responseModel ?? agentModel).toLowerCase();
+        const additive = model.includes('claude') || model.includes('fable') || model.includes('anthropic');
+        const stepInput = numberField(native.input_tokens);
+        const stepOutput = numberField(native.output_tokens);
+        const stepWrite = numberField(native.cache_creation_tokens);
+        const stepRead = numberField(native.cache_read_tokens);
+        input += additive ? stepInput : Math.max(0, stepInput - stepRead - stepWrite);
+        output += stepOutput;
+        cacheRead += stepRead;
+        cacheWrite += stepWrite;
+      } else if (Object.keys(standard).length) {
+        const prompt = numberField(standard.prompt_tokens);
+        const extra = record(standard.extra);
+        const read = Math.max(numberField(standard.cached_tokens), numberField(extra.cache_read_input_tokens));
+        const write = numberField(extra.cache_creation_input_tokens);
+        input += Math.max(0, prompt - read - write);
+        output += numberField(standard.completion_tokens);
+        cacheRead += read;
+        cacheWrite += write;
       }
     }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore
-    }
-    try {
-      await resp.body?.cancel();
-    } catch {
-      // ignore
-    }
-  }
+  } catch {}
+  return { input, output, cacheRead, cacheWrite, ...(responseModel ? { responseModel } : {}) };
+}
 
-  if (trailerError) throw new Error(trailerError);
-  if (!sawEos) throw new Error('Devin stream ended without an EOS trailer');
+async function executePrompt(
+  prompt: string,
+  modelUid: string,
+  signal: AbortSignal | undefined,
+): Promise<{ reply: string; usage: ReturnType<typeof parseUsage>; stderr: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'oms-devin-turn-'));
+  try {
+    const promptPath = join(dir, 'prompt.txt');
+    const exportPath = join(dir, 'trajectory.json');
+    await writeFile(promptPath, prompt, { mode: 0o600 });
+    const result = await runDevin(
+      [
+        '-p',
+        '--prompt-file',
+        promptPath,
+        '--model',
+        modelUid,
+        '--export',
+        exportPath,
+        '--permission-mode',
+        'normal',
+        '--respect-workspace-trust',
+        'false',
+      ],
+      { cwd: dir, timeoutMs: 10 * 60_000, signal },
+    );
+    if (result.code !== 0)
+      throw new Error((result.stderr || result.stdout).trim().slice(0, 800) || `devin exited ${result.code}`);
+    let exported = '';
+    try {
+      exported = await import('node:fs/promises').then((fs) => fs.readFile(exportPath, 'utf8'));
+    } catch {}
+    return { reply: extractReply(result.stdout), usage: parseUsage(exported), stderr: result.stderr };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export function streamDevin(
@@ -376,7 +258,6 @@ export function streamDevin(
   options?: SimpleStreamOptions,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
-
   void (async () => {
     const output: AssistantMessage = {
       role: 'assistant',
@@ -395,132 +276,40 @@ export function streamDevin(
       stopReason: 'stop',
       timestamp: Date.now(),
     };
-
-    let textOpen = false;
-    let thinkingOpen = false;
-    let toolIndex = -1;
-    let partialJson = '';
-    let toolId = '';
-    let toolName = '';
-
-    const closeText = () => {
-      if (!textOpen) return;
-      const idx = output.content.length - 1;
-      const block = output.content[idx];
-      if (block.type === 'text') {
-        stream.push({ type: 'text_end', contentIndex: idx, content: block.text, partial: output });
+    try {
+      stream.push({ type: 'start', partial: output });
+      const { prompt, tools } = flatten(context);
+      const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
+      const result = await executePrompt(prompt, modelUid, options?.signal);
+      if (!result.reply) throw new Error('Devin returned an empty response');
+      const parsed = parseCompletion(result.reply, tools);
+      if (parsed.text) {
+        output.content.push({ type: 'text', text: parsed.text });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: output });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: parsed.text, partial: output });
+        stream.push({ type: 'text_end', contentIndex: 0, content: parsed.text, partial: output });
       }
-      textOpen = false;
-    };
-    const closeThinking = () => {
-      if (!thinkingOpen) return;
-      const idx = output.content.length - 1;
-      const block = output.content[idx];
-      if (block.type === 'thinking') {
-        stream.push({ type: 'thinking_end', contentIndex: idx, content: block.thinking, partial: output });
-      }
-      thinkingOpen = false;
-    };
-    const closeTool = () => {
-      if (toolIndex < 0) return;
-      const block = output.content[toolIndex];
-      if (block.type === 'toolCall') {
-        block.arguments = parseStreamingJson(partialJson);
+      for (const call of parsed.calls) {
+        output.content.push({ type: 'toolCall', id: call.id, name: call.name, arguments: call.arguments as never });
+        const contentIndex = output.content.length - 1;
+        stream.push({ type: 'toolcall_start', contentIndex, partial: output });
         stream.push({
           type: 'toolcall_end',
-          contentIndex: toolIndex,
-          toolCall: { type: 'toolCall', id: toolId, name: toolName, arguments: block.arguments },
+          contentIndex,
+          toolCall: { type: 'toolCall', id: call.id, name: call.name, arguments: call.arguments as never },
           partial: output,
         });
       }
-      toolIndex = -1;
-    };
-
-    try {
-      const apiKey = options?.apiKey;
-      if (!apiKey) throw new Error('No Devin credentials. Run /login devin (uses the local Devin CLI).');
-      const host = (options?.env?.DEVIN_API_SERVER_URL || 'https://server.codeium.com').replace(/\/$/, '');
-      const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
-      const mapped = mapContextToChat(context);
-      stream.push({ type: 'start', partial: output });
-
-      for await (const event of streamChatEvents({
-        apiKey,
-        host,
-        modelUid,
-        systemPrompt: mapped.systemPrompt,
-        messages: mapped.messages,
-        tools: mapped.tools.length > 0 ? mapped.tools : undefined,
-        maxOutputTokens: options?.maxTokens,
-        signal: options?.signal,
-      })) {
-        if (event.kind === 'text') {
-          closeThinking();
-          if (!textOpen) {
-            output.content.push({ type: 'text', text: '' });
-            stream.push({ type: 'text_start', contentIndex: output.content.length - 1, partial: output });
-            textOpen = true;
-          }
-          const idx = output.content.length - 1;
-          const block = output.content[idx];
-          if (block.type === 'text') {
-            block.text += event.text;
-            stream.push({ type: 'text_delta', contentIndex: idx, delta: event.text, partial: output });
-          }
-        } else if (event.kind === 'reasoning') {
-          closeText();
-          if (!thinkingOpen) {
-            output.content.push({ type: 'thinking', thinking: '' });
-            stream.push({ type: 'thinking_start', contentIndex: output.content.length - 1, partial: output });
-            thinkingOpen = true;
-          }
-          const idx = output.content.length - 1;
-          const block = output.content[idx];
-          if (block.type === 'thinking') {
-            block.thinking += event.text;
-            stream.push({ type: 'thinking_delta', contentIndex: idx, delta: event.text, partial: output });
-          }
-        } else if (event.kind === 'tool_call_start') {
-          closeText();
-          closeThinking();
-          closeTool();
-          toolId = event.id;
-          toolName = event.name;
-          partialJson = '';
-          output.content.push({ type: 'toolCall', id: event.id, name: event.name, arguments: {} });
-          toolIndex = output.content.length - 1;
-          stream.push({ type: 'toolcall_start', contentIndex: toolIndex, partial: output });
-        } else if (event.kind === 'tool_call_args') {
-          if (toolIndex < 0) continue;
-          partialJson += event.argsDelta;
-          const block = output.content[toolIndex];
-          if (block.type === 'toolCall') {
-            block.arguments = parseStreamingJson(partialJson);
-          }
-          stream.push({ type: 'toolcall_delta', contentIndex: toolIndex, delta: event.argsDelta, partial: output });
-        } else if (event.kind === 'finish') {
-          closeText();
-          closeThinking();
-          closeTool();
-          output.stopReason = event.reason === 'tool_calls' ? 'toolUse' : event.reason === 'length' ? 'length' : 'stop';
-        } else if (event.kind === 'usage') {
-          // Empty trailers must not erase usage already received. Metrics are
-          // snapshots, and a frame may contain only some of the components.
-          if (!event.totalTokens) continue;
-          output.usage.input = event.promptTokens ?? output.usage.input;
-          output.usage.output = event.completionTokens ?? output.usage.output;
-          output.usage.cacheRead = event.cachedInputTokens ?? output.usage.cacheRead;
-          output.usage.cacheWrite = event.cacheCreationInputTokens ?? output.usage.cacheWrite;
-          output.usage.totalTokens =
-            output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-          calculateCost(model, output.usage);
-        }
-      }
-
-      closeText();
-      closeThinking();
-      closeTool();
-      stream.push({ type: 'done', reason: output.stopReason as 'stop' | 'length' | 'toolUse', message: output });
+      output.stopReason = parsed.calls.length ? 'toolUse' : 'stop';
+      output.usage.input = result.usage.input;
+      output.usage.output = result.usage.output;
+      output.usage.cacheRead = result.usage.cacheRead;
+      output.usage.cacheWrite = result.usage.cacheWrite;
+      output.usage.totalTokens =
+        result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite;
+      if (result.usage.responseModel) output.responseModel = result.usage.responseModel;
+      calculateCost(model, output.usage);
+      stream.push({ type: 'done', reason: output.stopReason as 'stop' | 'toolUse', message: output });
       stream.end();
     } catch (error) {
       output.stopReason = options?.signal?.aborted ? 'aborted' : 'error';
@@ -529,6 +318,5 @@ export function streamDevin(
       stream.end();
     }
   })();
-
   return stream;
 }
