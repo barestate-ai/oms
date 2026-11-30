@@ -63,6 +63,13 @@ export { readProject } from './toolchain/project.ts';
 export { checkToolchain } from './toolchain/check.ts';
 export { planToolchainFix, applyToolchainFix } from './toolchain/fix.ts';
 export { verifyToolchainProject } from './toolchain/verify.ts';
+export {
+  verifyProject,
+  VERIFY_TIMEOUT_MS,
+  VERIFY_OUTPUT_BYTES,
+  type ProjectVerification,
+  type VerifyProjectOptions,
+} from './runtime/verify-project.ts';
 export { createChainControls, CHAIN_METHODS, type ChainControls } from './runtime/chain.ts';
 export { taskDiff, taskDiffPath, TASK_DIFF_LIMIT, type TaskDiff } from './runtime/task-diff.ts';
 export {

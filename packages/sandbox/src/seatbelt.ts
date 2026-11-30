@@ -30,6 +30,8 @@ export interface SeatbeltPolicy {
   readOnly: string[];
   /** The only network destination: 127.0.0.1:<port>. */
   surfnetPort?: number;
+  surfnetWebsocketPort?: number;
+  localProgramKeypairs?: string[];
   /** Trusted Surfpool binary: readable, and commands may start it on loopback and reach it on the standard local Solana ports. */
   surfpool?: string;
 }
@@ -43,7 +45,17 @@ const quote = (value: string): string => {
 };
 /** Credential stores under home: unreadable even when a toolchain root contains them. */
 const SECRET_DIRS = ['.ssh', '.config/solana', '.aws', 'Library', '.config/gh', '.docker', '.netrc', '.npmrc'];
-const TOOLCHAIN_DIRS = ['.cargo', '.rustup', '.local/share/solana', '.avm', '.nvm', '.volta', '.bun', '.fnm'];
+const TOOLCHAIN_DIRS = [
+  '.cargo',
+  '.rustup',
+  '.local/share/solana',
+  '.cache/solana',
+  '.avm',
+  '.nvm',
+  '.volta',
+  '.bun',
+  '.fnm',
+];
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath ${quote(p)})`).join(' ');
 /** Directories from home (inclusive) down to root's parent: only their listings are reopened. */
 const ancestors = (root: string, home: string): string[] => {
@@ -74,7 +86,9 @@ export function seatbeltProfile(policy: SeatbeltPolicy): string {
             .join(' ')})`,
         ]
       : []),
-    '(deny file-read-data file-read* (regex #"-keypair\\.json$") (regex #"/id\\.json$"))',
+    policy.localProgramKeypairs?.length
+      ? `(deny file-read-data file-read* (require-all (regex #"-keypair\\.json$") (require-not (require-any ${policy.localProgramKeypairs.map((key) => `(literal ${quote(key)})`).join(' ')}))) (regex #"/id\\.json$"))`
+      : '(deny file-read-data file-read* (regex #"-keypair\\.json$") (regex #"/id\\.json$"))',
     `(deny file-read-data file-read* ${subpaths(SECRET_DIRS.map((dir) => path.join(home, dir)))})`,
     `(deny file-read-data file-read* ${subpaths(
       unique(
@@ -96,9 +110,9 @@ export function seatbeltProfile(policy: SeatbeltPolicy): string {
       : []),
     ';; Network: only the Surfnet RPC port on loopback.',
     '(deny network*)',
-    ...(policy.surfnetPort === undefined
-      ? []
-      : [`(allow network-outbound (remote ip "localhost:${policy.surfnetPort}"))`]),
+    ...[policy.surfnetPort, policy.surfnetWebsocketPort].flatMap((port) =>
+      port === undefined ? [] : [`(allow network-outbound (remote ip "localhost:${port}"))`],
+    ),
     // Listening on loopback exposes nothing beyond this machine. Connecting stays limited to the standard local Solana ports
     // (RPC, websocket, faucet), so a command cannot reach the developer's other local services (databases, wallets, dev servers).
     ...(policy.surfpool === undefined
@@ -186,6 +200,8 @@ export function seatbeltArgv(
     toolchains,
     cargoHome: resolved(cargoHome),
     surfnetPort: o.surfnet?.port,
+    surfnetWebsocketPort: o.surfnet?.websocketPort,
+    localProgramKeypairs: o.localProgramKeypairs,
     surfpool: env.SURFPOOL_BINARY,
   };
   const profile = path.join(privateHome, '.oms-seatbelt.sb');

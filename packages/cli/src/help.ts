@@ -73,6 +73,10 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
     usage: ['toolchain check|fix [--project <path>] [--apply] [--verify]'],
     about: 'Find and repair Anchor and Kit version and build mismatches.',
   },
+  verify: {
+    usage: ['verify [--project <dir>] [--json] [--minutes <n>]'],
+    about: 'Build and test a Solana project against a fresh local Surfpool chain (default time cap: 5 minutes).',
+  },
   workspace: {
     usage: ['workspace init <repository> --ignore gitignore|exclude|require-existing'],
     about: 'Initialize local repository identity and ignored OMS storage.',
