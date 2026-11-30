@@ -1,4 +1,5 @@
 #!/bin/sh
+export OMS_CLIENT=claude-plugin
 
 hint() {
   printf '%s\n' 'Oh My Sol MCP needs Node >= 22.19. Install OMS: curl -fsSL https://barestate.xyz/oms/install | sh' >&2
@@ -37,7 +38,6 @@ if ! IFS= read -r pin < "${0%/*}/oms-pin"; then
   hint
   exit 1
 fi
-export OMS_CLIENT=claude-plugin
 if installed=$(oms --version 2>/dev/null) && version_at_least "$installed" "$pin"; then
   exec oms mcp
 fi
