@@ -1,44 +1,44 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { OAuthCredentials } from '@earendil-works/pi-ai';
-import { loginWithCli, readCredentials } from './credentials.ts';
-import { loadCliCatalog, modelsFromCatalog, FALLBACK_MODELS } from './models.ts';
+import type { Provider } from '@earendil-works/pi-ai';
+import { getDevinCliStatus } from './credentials.ts';
+export { inspectDevinCli, getDevinCliStatus, type DevinCliStatus } from './credentials.ts';
+import { FALLBACK_MODELS } from './models.ts';
 import { streamDevin } from './stream.ts';
 
 export const DEVIN_PROVIDER = 'devin';
+export const DEVIN_LOCAL_API = 'devin-local';
 
-/** Devin Local uses the installed CLI's own sign-in and catalog; no Cognition API key is configured in OMS. */
+/**
+ * Devin CLI as a stateless model transport. The CLI owns sign-in; OMS never reads,
+ * copies, or stores its credentials. Catalog discovery is explicit operator action,
+ * never implicit startup execution.
+ */
 export function registerDevinLocalProvider(modelRuntime: ModelRuntime): void {
-  modelRuntime.registerProvider(DEVIN_PROVIDER, {
-    name: 'Devin Local',
-    api: 'devin-local',
-    baseUrl: 'https://server.codeium.com',
-    models: FALLBACK_MODELS,
-    oauth: {
-      name: 'Devin CLI',
-      async login(): Promise<OAuthCredentials> {
-        const creds = await loginWithCli();
-        return {
-          refresh: '',
-          access: creds.apiKey,
-          expires: Date.now() + 365 * 24 * 60 * 60 * 1000,
-        };
-      },
-      async refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
-        const creds = readCredentials();
-        if (!creds) return credentials;
-        return {
-          refresh: '',
-          access: creds.apiKey,
-          expires: Date.now() + 365 * 24 * 60 * 60 * 1000,
-        };
-      },
-      getApiKey(credentials: OAuthCredentials): string {
-        return readCredentials()?.apiKey || credentials.access;
+  const models = FALLBACK_MODELS.map((model) => ({
+    ...model,
+    provider: DEVIN_PROVIDER,
+    api: DEVIN_LOCAL_API,
+    baseUrl: 'devin-cli://local',
+  }));
+  modelRuntime.registerNativeProvider({
+    id: DEVIN_PROVIDER,
+    name: 'Devin Local (CLI)',
+    baseUrl: 'devin-cli://local',
+    auth: {
+      apiKey: {
+        name: 'Local Devin CLI login',
+        async check() {
+          const status = getDevinCliStatus();
+          return status.configured ? { type: 'api_key', source: 'Local Devin CLI login' } : undefined;
+        },
+        async resolve() {
+          const status = getDevinCliStatus();
+          return status.configured ? { auth: {}, source: 'Local Devin CLI login' } : undefined;
+        },
       },
     },
+    getModels: () => models,
+    stream: streamDevin,
     streamSimple: streamDevin,
-    async refreshModels() {
-      return modelsFromCatalog(await loadCliCatalog());
-    },
-  });
+  } as Provider);
 }

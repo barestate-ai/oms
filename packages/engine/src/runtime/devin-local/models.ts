@@ -119,7 +119,7 @@ function familyToModels(family: DevinFamily): ProviderModelConfig[] {
       name: family.family_label || family.slug || defaultUid,
       reasoning,
       thinkingLevelMap: reasoning ? thinkingLevelMap : undefined,
-      input: ['text', 'image'],
+      input: ['text'],
       cost: parseCost(sample.cost_summary),
       contextWindow: sample.max_context_tokens ?? 256_000,
       maxTokens: sample.max_output_tokens ?? 128_000,
@@ -139,7 +139,7 @@ export const FALLBACK_MODELS: ProviderModelConfig[] = [
       xhigh: 'claude-opus-5-xhigh',
       max: 'claude-opus-5-max',
     },
-    input: ['text', 'image'],
+    input: ['text'],
     cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
     contextWindow: 1_000_000,
     maxTokens: 128_000,
@@ -155,7 +155,7 @@ export const FALLBACK_MODELS: ProviderModelConfig[] = [
       xhigh: 'claude-5-fable-xhigh',
       max: 'claude-5-fable-max',
     },
-    input: ['text', 'image'],
+    input: ['text'],
     cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
     contextWindow: 1_000_000,
     maxTokens: 128_000,
@@ -172,17 +172,22 @@ export const FALLBACK_MODELS: ProviderModelConfig[] = [
       xhigh: 'gpt-5-6-sol-xhigh',
       max: 'gpt-5-6-sol-max',
     },
-    input: ['text', 'image'],
+    input: ['text'],
     cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
     contextWindow: 1_000_000,
     maxTokens: 128_000,
   },
   {
-    id: 'swe-1-7',
-    name: 'SWE-1.7',
+    id: 'swe-2-high',
+    name: 'SWE-2',
     reasoning: true,
-    input: ['text', 'image'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    thinkingLevelMap: {
+      medium: 'swe-2-medium',
+      high: 'swe-2-high',
+      max: 'swe-2-max',
+    },
+    input: ['text'],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
     contextWindow: 262_000,
     maxTokens: 128_000,
   },
@@ -196,6 +201,7 @@ export function modelsFromCatalog(catalog: DevinCatalog | null): ProviderModelCo
 
 export async function loadCliCatalog(): Promise<DevinCatalog | null> {
   const { stdout, code, stderr } = await runDevin(['models', 'list', '--format', 'json'], {
+    cwd: process.cwd(),
     timeoutMs: 20_000,
   });
   if (code !== 0) {
