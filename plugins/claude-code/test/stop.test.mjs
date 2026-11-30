@@ -112,6 +112,22 @@ test('an ordinary Cargo workspace is silent when the CLI reports it is not Solan
   assert.equal(project.stop(), '');
 });
 
+test('without OMS, ordinary Rust is silent but a Solana workspace member gets the hint', (t) => {
+  const plain = setup(t, { manifest: 'Cargo.toml', installed: false });
+  plain.start();
+  plain.edit('Cargo.toml', '[dependencies]\nsolana-program-test = "1" # anchor-lang\n');
+  assert.equal(plain.stop(), '');
+  for (const marker of ['[dependencies]\nsolana-program = "1"', '[lib]\ncrate-type = ["cdylib"]']) {
+    const solana = setup(t, { manifest: 'Cargo.toml', installed: false });
+    solana.edit('Cargo.toml', '[workspace]\nmembers = ["program"]');
+    mkdirSync(join(solana.cwd, 'program'));
+    solana.edit('program/Cargo.toml', marker);
+    solana.start();
+    solana.edit('tests/main.ts', 'change');
+    assert.match(JSON.parse(solana.stop()).systemMessage, /Install Oh My Sol/);
+  }
+});
+
 test('unchanged pre-session edits and unrelated changes are silent; editing a dirty file counts', (t) => {
   const project = setup(t);
   project.edit('tests/main.ts', 'pre-existing');

@@ -29,7 +29,29 @@ function projectRoot(cwd, root) {
     if (hasManifest(dir, 'Cargo.toml')) cargo = dir;
     if (dir === root) break;
   }
-  return cargo;
+  if (cargo) {
+    const manifests = git(
+      cargo,
+      'ls-files',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      'Cargo.toml',
+      ':(glob)**/Cargo.toml',
+    );
+    for (const path of new Set(['Cargo.toml', ...manifests.split('\0').filter(Boolean)])) {
+      if (!fingerprint(cargo, path) || !hasManifest(cargo, path)) continue;
+      const manifest = readFileSync(join(cargo, path), 'utf8').replace(/#[^\n]*/g, '');
+      if (
+        /(?<![\w-])(?:anchor-lang|solana-program|pinocchio)(?![\w-])|\bcrate-type\s*=\s*\[[^\]]*['"]cdylib['"]/.test(
+          manifest,
+        )
+      )
+        return cargo;
+    }
+  }
 }
 
 async function verify(project) {

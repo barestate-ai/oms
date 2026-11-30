@@ -38,6 +38,15 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
       'Name a custom program error. The code is decimal, hex or "custom program error: 0x…". It reads the built-in\n' +
       "Anchor, System and SPL tables and this project's target/idl/*.json, with no network.",
   },
+  diagnose: {
+    usage: ['diagnose -'],
+    about: 'Explain a Solana failure from standard input using only local IDLs and built-in knowledge.',
+  },
+  program: {
+    usage: ['program <name> [instruction]'],
+    about: 'Look up a Solana program or instruction from the bundled reference.',
+  },
+  mcp: { usage: ['mcp'], about: 'Serve OMS Solana tools on standard input and output using MCP.' },
   sessions: {
     usage: ['sessions [--json]', 'sessions --prune [--yes]'],
     about:

@@ -26,6 +26,7 @@ export { TerminalStoppedError, type TaskTerminal } from './runtime/task-terminal
 export * from './runtime/provider-controls.ts';
 export { type HarnessSettingsControls, type HarnessSettingsSnapshot } from './runtime/settings-controls.ts';
 export { createOmsAccountControls } from './runtime/oms-account.ts';
+export { omsReleaseVersion } from './runtime/oms-client.ts';
 export type { OmsAccountControls, OmsAccountSnapshot, AccountInteraction } from './runtime/oms-account.ts';
 export { recoverHarnessWorkspace } from './runtime/recovery.ts';
 export { omsCommand } from './runtime/cli-command.ts';
@@ -39,6 +40,7 @@ export {
 } from './runtime/chat-session.ts';
 export {
   createKnowledgeExtension,
+  accountKnowledgeSource,
   callKnowledgeTool,
   knowledgePrimer,
   knowledgeRequestMessages,
@@ -80,7 +82,7 @@ export {
   type ErrorMatch,
 } from './runtime/error-tables.ts';
 export { lookupProgramReference, programReference } from './runtime/program-reference.ts';
-export { readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
+export { DIAGNOSIS_LIMIT, diagnose, readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
 export { readWorktreeText } from './runtime/knowledge-service.ts';
 export {
   AGENT_TOOL,

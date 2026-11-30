@@ -11,11 +11,15 @@ export interface AccountDeps {
 }
 
 /** The same account session the chat's /login uses, stored under the state root. */
-export function accountControls(stateRoot: string, signal: AbortSignal): OmsAccountControls {
+export function accountControls(
+  stateRoot: string,
+  signal: AbortSignal,
+  options: Pick<Parameters<typeof createOmsAccountControls>[0], 'clientId' | 'openBrowser'> = {},
+): OmsAccountControls {
   mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   const agentRoot = join(stateRoot, 'agent');
   privateDirectory(agentRoot);
-  return createOmsAccountControls({ agentRoot, signal, withUserOperation: (action) => action() });
+  return createOmsAccountControls({ ...options, agentRoot, signal, withUserOperation: (action) => action() });
 }
 
 const clean = (text: string): string => displayText(text, 320).replace(/\s+/g, ' ');
