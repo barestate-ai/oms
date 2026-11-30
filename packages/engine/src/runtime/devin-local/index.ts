@@ -2,7 +2,7 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { Provider } from '@earendil-works/pi-ai';
 import { getDevinCliStatus } from './credentials.ts';
 export { inspectDevinCli, getDevinCliStatus, type DevinCliStatus } from './credentials.ts';
-import { FALLBACK_MODELS } from './models.ts';
+import { currentDevinModels } from './models.ts';
 import { streamDevin } from './stream.ts';
 
 export const DEVIN_PROVIDER = 'devin';
@@ -14,12 +14,13 @@ export const DEVIN_LOCAL_API = 'devin-local';
  * never implicit startup execution.
  */
 export function registerDevinLocalProvider(modelRuntime: ModelRuntime): void {
-  const models = FALLBACK_MODELS.map((model) => ({
-    ...model,
-    provider: DEVIN_PROVIDER,
-    api: DEVIN_LOCAL_API,
-    baseUrl: 'devin-cli://local',
-  }));
+  const models = () =>
+    currentDevinModels().map((model) => ({
+      ...model,
+      provider: DEVIN_PROVIDER,
+      api: DEVIN_LOCAL_API,
+      baseUrl: 'devin-cli://local',
+    }));
   modelRuntime.registerNativeProvider({
     id: DEVIN_PROVIDER,
     name: 'Devin Local (CLI)',
@@ -37,7 +38,7 @@ export function registerDevinLocalProvider(modelRuntime: ModelRuntime): void {
         },
       },
     },
-    getModels: () => models,
+    getModels: models,
     stream: streamDevin,
     streamSimple: streamDevin,
   } as Provider);

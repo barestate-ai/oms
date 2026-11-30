@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findDevinBin, runDevin } from './cli.ts';
+import { refreshDevinModels } from './models.ts';
 
 export interface DevinCliStatus {
   installed: boolean;
@@ -36,8 +37,8 @@ export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliSta
   const dir = await mkdtemp(join(tmpdir(), 'oms-devin-auth-'));
   try {
     const result = await runDevin(['auth', 'status'], { cwd: dir, timeoutMs: 10_000, signal });
-    const text = `${result.stdout}\n${result.stderr}`.trim();
     const configured = result.code === 0;
+    if (configured) await refreshDevinModels(signal).catch(() => undefined);
     status = {
       installed: true,
       configured,
