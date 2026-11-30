@@ -218,6 +218,7 @@ async function executePrompt(
   prompt: string,
   modelUid: string,
   signal: AbortSignal | undefined,
+  workspace: string,
 ): Promise<{ reply: string; usage: ReturnType<typeof parseUsage>; stderr: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'oms-devin-turn-'));
   try {
@@ -246,7 +247,7 @@ async function executePrompt(
         '--respect-workspace-trust',
         'false',
       ],
-      { cwd: dir, timeoutMs: 10 * 60_000, signal },
+      { cwd: dir, timeoutMs: 10 * 60_000, signal, workspace },
     );
     if (result.code !== 0)
       throw new Error((result.stderr || result.stdout).trim().slice(0, 800) || `devin exited ${result.code}`);
@@ -264,6 +265,7 @@ export function streamDevin(
   model: Model<Api>,
   context: TranscriptContext,
   options?: SimpleStreamOptions,
+  workspace = process.cwd(),
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   void (async () => {
@@ -288,7 +290,7 @@ export function streamDevin(
       stream.push({ type: 'start', partial: output });
       const { prompt, tools } = flatten(context);
       const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
-      const result = await executePrompt(prompt, modelUid, options?.signal);
+      const result = await executePrompt(prompt, modelUid, options?.signal, workspace);
       if (!result.reply) throw new Error('Devin returned an empty response');
       const parsed = parseCompletion(result.reply, tools);
       if (parsed.text) {

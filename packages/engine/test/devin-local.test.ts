@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { normalizeContext, Type, type Model, type Api } from '@earendil-works/pi-ai';
-import { clearDevinBinCache, findDevinBin } from '../src/runtime/devin-local/cli.ts';
+import { clearDevinBinCache, findDevinBin, runDevin } from '../src/runtime/devin-local/cli.ts';
 import { modelsFromCatalog } from '../src/runtime/devin-local/models.ts';
 import { streamDevin } from '../src/runtime/devin-local/stream.ts';
 
@@ -103,6 +112,18 @@ test('Devin CLI transport sends full context, returns text plus structured tool 
     assert.match(prompt, /OMS trusted rules/);
     assert.match(prompt, /inspect the app/);
     assert.match(prompt, /"name": "read"/);
+  });
+});
+
+test('an already-cancelled Devin request is never launched', async () => {
+  await withFakeCli(async (directory) => {
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      runDevin(['--version'], { cwd: directory, timeoutMs: 1000, signal: controller.signal }),
+      /cancelled/,
+    );
+    assert.equal(existsSync(join(directory, 'captured-args')), false);
   });
 });
 

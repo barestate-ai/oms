@@ -126,7 +126,7 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
-  registerDevinLocalProvider(modelRuntime);
+  registerDevinLocalProvider(modelRuntime, codeRoot);
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
     statePath: join(sessionsDir, `${env.sessionId}.claude.json`),
