@@ -159,6 +159,11 @@ test('seatbelt profile opens loopback only for a trusted Surfpool, which only th
       .SURFPOOL_BINARY,
     '/trusted/surfpool',
   );
+  assert.equal(hostEnvironment({}, { GIT_AUTHOR_NAME: 'inherited' }).GIT_AUTHOR_NAME, undefined);
+  assert.equal(
+    hostEnvironment({ GIT_AUTHOR_NAME: 'configured' }, { GIT_AUTHOR_NAME: 'inherited' }).GIT_AUTHOR_NAME,
+    'configured',
+  );
 });
 
 test('host sandbox is Seatbelt only on darwin with sandbox-exec', () => {
