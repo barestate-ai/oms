@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative as relativePath } from 'node:path';
 import { test } from 'node:test';
 import { gitIdentityEnvironment, warnGitIdentityFallback, workspaceGitIdentity } from '../src/runtime/git-identity.ts';
 import { dockerBackend, hostBackend } from '../src/runtime/execution-backend.ts';
@@ -30,6 +30,14 @@ test('workspace git identity follows repo, global and includeIf configuration', 
   const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   symlinkSync(realpathSync(git), join(bin, 'git'));
   assert.deepEqual(workspaceGitIdentity(project, { ...environment, PATH: bin }), {
+    name: 'Included User',
+    email: 'included@example.test',
+  });
+  assert.deepEqual(workspaceGitIdentity(project, { ...environment, PATH: relativePath(process.cwd(), bin) }), {
+    name: 'Included User',
+    email: 'included@example.test',
+  });
+  assert.deepEqual(workspaceGitIdentity(project, { ...environment, PATH: '' }), {
     name: 'Included User',
     email: 'included@example.test',
   });

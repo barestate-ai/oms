@@ -28,6 +28,7 @@ function configured(root: string, key: 'user.name' | 'user.email', inherited: No
         return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
       })
       .join(delimiter);
+    if (!environment.PATH) environment.PATH = '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin';
     for (const name of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']) {
       if (inherited[name] !== undefined) environment[name] = inherited[name];
     }
