@@ -49,7 +49,7 @@ export function createSessionTools(
   const backend = backendFor(environment);
   const taskRoot = backend.taskRoot(root.codeRoot);
   const gitIdentity = workspaceGitIdentity(root.codeRoot);
-  warnGitIdentityFallback(gitIdentity, root.stateDir);
+  warnGitIdentityFallback(gitIdentity, root.forbidden.stateDir);
   const sandboxTools = createSandboxTools({
     onSpawn: life.processes!.onSpawn,
     backend,
