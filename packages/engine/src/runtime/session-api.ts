@@ -148,7 +148,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     life.withUserOperation(() =>
       env.withExecution(randomUUID(), async (operationSignal) => {
         if (!command.trim()) throw new Error('A command is required');
-        const result = await sandboxTools.execute(
+        const result = await sandboxTools.executeUser(
           ['/bin/sh', '-c', command],
           signal ? AbortSignal.any([operationSignal, signal]) : operationSignal,
           env.budget.snapshot().remaining.wallClockMs,

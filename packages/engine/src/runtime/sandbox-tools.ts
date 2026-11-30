@@ -75,6 +75,8 @@ export interface SandboxTools {
   extension: ExtensionFactory;
   setHostApproval(approve: HostApproval | undefined): void;
   execute(argv: string[], signal?: AbortSignal, timeoutMs?: number): Promise<SandboxResult>;
+  /** Trusted user shell commands keep the session host identity rather than the current guest turn's author. */
+  executeUser(argv: string[], signal?: AbortSignal, timeoutMs?: number): Promise<SandboxResult>;
   /**
    * The file and shell tools for one helper, on a queue of its own. A read-only helper's commands run with the folder
    * unwritable (Seatbelt on macOS) and it gets no edit or write tool.
@@ -160,6 +162,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     return operation;
   };
   const rpcUrl = backend.rpcUrl(options.surfnetPort);
+  const initialIdentity = options.commitAttribution?.().identity ?? {};
   const runSpec: ToolRunSpec = {
     onSpawn: options.onSpawn,
     ...(options.sharedSource ? { sharedSource: true } : {}),
@@ -183,7 +186,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     stdoutLimitBytes: MAX_TASK_FILE_BYTES * 2,
     stderrLimitBytes: MAX_TASK_FILE_BYTES,
   };
-  const runOptions = (argv: string[], signal: AbortSignal, timeoutMs: number) => {
+  const runOptions = (argv: string[], signal: AbortSignal, timeoutMs: number, user = false) => {
     const lane = currentLane();
     // The spread reads the live YOLO flag, so a helper's next command follows /yolo like the parent's.
     const spec: ToolRunSpec =
@@ -200,14 +203,17 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     return backend.runOptions(
       {
         ...spec,
-        env: { ...spec.env, ...gitIdentityEnvironment(options.commitAttribution?.().identity ?? {}) },
+        env: {
+          ...spec.env,
+          ...gitIdentityEnvironment(user ? initialIdentity : (options.commitAttribution?.().identity ?? {})),
+        },
       },
       { argv, signal, timeoutMs },
     );
   };
   // One container serves every command and file operation of the task. Host mode runs processes directly.
   const session = backend.openSession(runSpec, lifetimeSignal);
-  const run = (argv: string[], signal: AbortSignal | undefined, timeoutMs: number, capture: boolean) =>
+  const run = (argv: string[], signal: AbortSignal | undefined, timeoutMs: number, capture: boolean, user = false) =>
     enqueue(async () => {
       const operationSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
       operationSignal.throwIfAborted();
@@ -222,7 +228,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
           ? await terminal.execute(argv, operationSignal, timeout, log?.push)
           : session
             ? await session.exec(argv, { signal: operationSignal, timeoutMs: timeout, onOutput: log?.push })
-            : await runInSandbox({ ...runOptions(argv, operationSignal, timeout), onOutput: log?.push });
+            : await runInSandbox({ ...runOptions(argv, operationSignal, timeout, user), onOutput: log?.push });
         if (!log) return result;
         const preview = log.finish();
         return { ...result, stdout: preview.text, stderr: '', truncated: preview.truncated, logId: log.id };
@@ -247,6 +253,11 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     (async () => {
       await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
       return run(argv, signal, timeoutMs, options.outputMode === 'head-tail');
+    })();
+  const executeUser = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout) =>
+    (async () => {
+      await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', true);
     })();
   const startTerminal = (columns: number, rows: number): Promise<TaskTerminal> =>
     enqueue(async () => {
@@ -472,6 +483,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       pi.on('user_bash', () => ({ operations: shell }));
     },
     execute,
+    executeUser,
     helperTools({ label, readOnly, onWrite, protectedPaths }) {
       const lane: Lane = { tail: Promise.resolve(), queued: 0, readOnly, label, onWrite, protectedPaths };
       helperLanes.add(lane);

@@ -1303,7 +1303,7 @@ export async function runOmsInterface(
       );
       // A command that gathered something for the agent (/pr, /issue, /ci) hands it over once its own work has ended.
       void active?.completion.then(() => {
-        if (followUp && !closing) ask(followUp, undefined, null);
+        if (followUp && !closing) ask(followUp, undefined);
       });
       return;
     }
@@ -1341,6 +1341,7 @@ export async function runOmsInterface(
     }
     const current = (goal = newGoal(text, check));
     begin('agent', draft, async (signal) => {
+      options.attribution?.sent(undefined);
       await runGoalLoop({
         goal: current,
         signal,

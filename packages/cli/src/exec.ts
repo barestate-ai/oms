@@ -16,7 +16,7 @@ import {
 } from '@oms/engine';
 import { parseLaunchOptions } from './harness.ts';
 import { commandHelp } from './help.ts';
-import { webSetting } from './interactive.ts';
+import { coAuthorTrailerSetting, webSetting } from './interactive.ts';
 import { maskSecrets } from './tui/secret-mask.ts';
 
 export interface ExecDeps {
@@ -108,6 +108,7 @@ export async function runExec(args: string[], deps: ExecDeps): Promise<number> {
     maxOutputTokens: launch.maxOutputTokens,
     executionMode: launch.executionMode,
     web: { enabled: !values.has('--no-web') && webSetting(stateRoot) === 'on' },
+    coAuthorTrailer: coAuthorTrailerSetting(stateRoot) === 'on',
     ...(values.has('--yolo') ? { yolo: true } : {}),
     ...(provider ? { modelSelection: { provider, id: values.get('--model')! } } : {}),
     ...(sessionId ? { sessionId } : {}),

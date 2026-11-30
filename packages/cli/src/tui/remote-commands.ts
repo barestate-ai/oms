@@ -296,6 +296,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
         continue;
       }
       const theirs = cleanItems(answer.items);
+      deps.attribution?.synced(person, theirs);
       ingest(person.name, theirs);
       mark(person.id, mine.leaf);
       results.push(outcome(person.name, mine.items.length, theirs.length));

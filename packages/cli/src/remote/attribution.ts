@@ -31,10 +31,7 @@ export function createCommitAttribution(hostIdentity: WorkspaceGitIdentity): Com
     if (existing) return existing;
     const sent = person.gitIdentity ?? {};
     const missing = !sent.name || !sent.email;
-    const identity = {
-      name: sent.name ?? hostIdentity.name,
-      email: sent.email ?? hostIdentity.email,
-    };
+    const identity = missing ? hostIdentity : { name: sent.name, email: sent.email };
     const trackedPerson: TrackedPerson = {
       key,
       name: person.name,
@@ -53,7 +50,7 @@ export function createCommitAttribution(hostIdentity: WorkspaceGitIdentity): Com
     host: () => hostIdentity,
     sent(person) {
       const sender = tracked(person);
-      if (!participants.has(sender.key) && sender !== host) participants.set(sender.key, sender);
+      participants.set(sender.key, sender);
       current = sender;
     },
     synced(person, items) {

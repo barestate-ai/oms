@@ -306,7 +306,10 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
   };
   const announcePeople = (): void => {
     const list = people();
-    broadcast('people', () => list, true);
+    for (const stream of streams) {
+      const visible = stream.oms ? list : list.map(({ gitIdentity: _gitIdentity, ...person }) => person);
+      write(stream, 'people', visible);
+    }
     hooks.peopleChanged();
   };
 
