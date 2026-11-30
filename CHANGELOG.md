@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.5
+
+- `/handover` has the agent write a handover note, then starts a new conversation that begins from it. Use it when a conversation has grown long.
+- Every command answers `--help`, and `oms help <command>` shows the same text. A mistyped command names the closest one.
+- `oms sessions` lists the folders that have saved conversations, newest first, and flags folders that were deleted.
+- `oms error <code> [program]` names a Solana program error from the shell, offline, using the built-in tables and the project's IDLs.
+- `oms login`, `oms logout` and `oms whoami` manage your Oh My Sol account from the shell.
+- `oms --new` starts a separate conversation instead of resuming the folder's newest one.
+- `oms sessions --prune` deletes the saved state of folders that no longer exist, after asking.
+- `oms config` shows where settings and state are kept, without opening secret files.
+- `oms completion bash|zsh|fish` prints a shell completion script.
+- `oms uninstall` removes OMS the way you installed it and keeps your data unless you add `--purge`.
+- `oms exec "<prompt>"` runs one prompt without the interface, for scripts and CI: the reply goes to stdout (`--json` for details) and progress to stderr. Commands that would need approval are refused unless you pass `--yolo`.
+- Set `OMS_UPDATE_CHECK=1` to be told about a newer release after you close OMS. It stays off by default.
+- `oms exec --continue` keeps the saved execution mode and usage limits, and Ctrl+C also stops startup. `oms uninstall --purge` leaves saved state alone while OMS is using it.
+- The agent is asked to add an Oh My Sol co-author trailer to Git commits it makes. Set `{"coAuthorTrailer": "off"}` in `~/.oms/config.json` to turn off the instruction.
+- The README and quickstart show how to start an Anchor task with a pinned check, without deploying a program.
+
 ## 0.1.4
 
 - `oms update` installs the latest release the way you installed OMS (curl installer, npm or Homebrew), `oms update --check` only reports, and `oms update --version <x.y.z>` picks one. `oms version` prints the version.

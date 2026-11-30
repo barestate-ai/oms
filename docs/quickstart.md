@@ -1,5 +1,20 @@
 # Connect OMS
 
+## Get an Anchor program's Rust unit tests passing
+
+Start with an Anchor project that already builds and has a failing Rust unit test. With OMS, Rust and your project dependencies installed, this is a short first task. A first-time build takes longer.
+
+1. In the project directory, run `oms`. Use `/connect` and `/model` to select your provider.
+2. Ask OMS to fix the code and run the Rust library test suite:
+
+   ```text
+   /goal Make the Rust library test suite pass without changing the tests. --check "cargo test --lib"
+   ```
+
+3. Approve the check if prompted and look for `check passed (exit 0)`. Use `/diff` to review the changes. Use `/goal` to see why it stopped if the check did not pass.
+
+This command runs in the editable worktree. Use unit tests that don't require an RPC connection or a program deployment. To check on a fresh chain with tests the model cannot edit, [pin trusted verifier files in a task](../README.md#when-a-task-is-done).
+
 ## Install
 
 macOS, Linux and WSL2. Pick one:
@@ -155,7 +170,7 @@ Inside OMS, `/status` shows task state, `/verify` requests independent checking,
 
 More commands, none of which call a model unless noted:
 
-- Work: `/goal <text> [--check "<command>"]` keeps the agent working until an independent check passes (the command, run in the sandbox, or the task's pinned verifier when there is no `--check`), up to five checks and within the budget; `/goal` shows it and `/goal clear` drops it. `/test` runs the project's tests in the sandbox. `/clear` starts a fresh conversation in the same task. `/cancel` stops any of them.
+- Work: `/goal <text> [--check "<command>"]` keeps the agent working until an independent check passes (the command, run in the sandbox, or the task's pinned verifier when there is no `--check`), up to five checks and within the budget; `/goal` shows it and `/goal clear` drops it. `/test` runs the project's tests in the sandbox. `/clear` starts a fresh conversation in the same task. `/handover` has the agent write a handover note and starts a fresh conversation from it; add words after it to say what the note must cover. `/cancel` stops any of them.
 - Helpers: in a folder chat the agent can hand a task to helper agents and read their reports. `explore` and `review` only read, and their commands run with the folder unwritable on macOS (on Linux, or with YOLO on, the first report says the limit is not enforced). `build` file tools refuse changes outside the files it is given. Commands may write outside those files, and changes are reported except observed file-tool writes by other helpers; the macOS sandbox also protects other live claims. On Linux, or with YOLO on, the first editing report says command claims are not enforced. Read-only commands may still write temporary files and toolchain caches or use the shared Surfnet; checks that write build output belong in a `build` helper. At most 4 helpers run at once, and they are charged to the same session limits as the chat. `/team <goal>` asks the agent to split a goal across helpers. `/agents` lists them and what each helper did; `/agents new <name> [--project] [--edit] <what it does>` writes your own agent file to `~/.oms/agents/` or, with `--project`, to `.oms-agents/` in the folder (commit it to share it). A project agent beats a personal agent of the same name, but project agent files cannot replace built-ins or select a model, and descriptions must fit in 120 printable characters. The agent cannot rewrite `.oms-agents`; `/agents new` writes it from OMS. Helpers need a direct model, not a Claude Code chat.
 - Inspect: `/diff [path]` shows task changes against the base (long diffs open read-only in the workbench) and `/usage` shows tokens, spend, time and the caps.
 - Solana, on the task's local Surfpool only: `/chain` (RPC, slot, health), `/rewind confirm` (restart the chain from its starting state), `/airdrop <address> [sol]` (up to 100), `/account <address>`, `/tx <signature>`, `/program <name|id> [instruction]` and `/error <code> [program]`.
