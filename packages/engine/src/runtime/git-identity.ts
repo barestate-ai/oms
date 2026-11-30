@@ -22,7 +22,7 @@ function configured(root: string, key: 'user.name' | 'user.email', inherited: No
     ]) {
       if (inherited[name] !== undefined) environment[name] = inherited[name];
     }
-    const output = execFileSync('/usr/bin/git', ['-C', root, 'config', '--get', key], {
+    const output = execFileSync('git', ['-C', root, 'config', '--get', key], {
       env: environment,
       encoding: 'utf8',
       timeout: 5_000,
