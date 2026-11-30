@@ -1,36 +1,38 @@
-import { statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 function candidateBins(): string[] {
-  const localAppData = process.env.LOCALAPPDATA ?? join(homedir(), "AppData/Local");
+  const localAppData = process.env.LOCALAPPDATA ?? join(homedir(), 'AppData/Local');
   return [
     // Explicit override always wins. Read lazily so a value set after module
     // load (e.g. by the host process) is still honoured.
     process.env.DEVIN_CLI,
-    ...(process.platform === "win32" ? [
-    // Official installer location (%LOCALAPPDATA%\devin\cli\bin\devin.exe)
-    join(localAppData, "devin/cli/bin/devin.exe"),
-    // Devin Desktop (Windsurf-based) bundled CLI, per-user install
-    join(localAppData, "Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe"),
-    // Devin Desktop bundled CLI, machine-wide install
-    process.env.ProgramFiles &&
-      join(process.env.ProgramFiles, "Devin/resources/app/extensions/windsurf/devin/bin/devin.exe"),
-    // Set by the official Windows installer when it completes normally.
-    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "devin/bin/devin.exe"),
-    // Manual fallback for installs that could not finish while Devin was running.
-    join(homedir(), ".devin-cli/devin.exe"),
-    ] : [
-    join(homedir(), ".local/bin/devin"),
-    join(homedir(), ".devin/bin/devin"),
-    "/opt/homebrew/bin/devin",
-    "/usr/local/bin/devin",
-    "/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin",
-    ]),
+    ...(process.platform === 'win32'
+      ? [
+          // Official installer location (%LOCALAPPDATA%\devin\cli\bin\devin.exe)
+          join(localAppData, 'devin/cli/bin/devin.exe'),
+          // Devin Desktop (Windsurf-based) bundled CLI, per-user install
+          join(localAppData, 'Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe'),
+          // Devin Desktop bundled CLI, machine-wide install
+          process.env.ProgramFiles &&
+            join(process.env.ProgramFiles, 'Devin/resources/app/extensions/windsurf/devin/bin/devin.exe'),
+          // Set by the official Windows installer when it completes normally.
+          process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'devin/bin/devin.exe'),
+          // Manual fallback for installs that could not finish while Devin was running.
+          join(homedir(), '.devin-cli/devin.exe'),
+        ]
+      : [
+          join(homedir(), '.local/bin/devin'),
+          join(homedir(), '.devin/bin/devin'),
+          '/opt/homebrew/bin/devin',
+          '/usr/local/bin/devin',
+          '/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin',
+        ]),
   ].filter((p): p is string => Boolean(p));
 }
 
@@ -66,9 +68,9 @@ export async function whichDevin(): Promise<string | null> {
   const known = findDevinBin();
   if (known) return known;
   // Windows has no `which`; use `where` and probe the returned paths directly.
-  const isWindows = process.platform === "win32";
-  const locator = isWindows ? "where.exe" : "/usr/bin/which";
-  const candidates = isWindows ? ["devin.exe", "devin.cmd", "devin"] : ["devin"];
+  const isWindows = process.platform === 'win32';
+  const locator = isWindows ? 'where.exe' : '/usr/bin/which';
+  const candidates = isWindows ? ['devin.exe', 'devin.cmd', 'devin'] : ['devin'];
   for (const candidate of candidates) {
     try {
       const { stdout } = await execFileAsync(locator, [candidate], { timeout: 5_000 });
@@ -93,26 +95,24 @@ export async function runDevin(
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   const bin = await whichDevin();
   if (!bin) {
-    throw new Error(
-      "Devin CLI not found. Install the Devin CLI, or set DEVIN_CLI to the `devin` binary.",
-    );
+    throw new Error('Devin CLI not found. Install the Devin CLI, or set DEVIN_CLI to the `devin` binary.');
   }
 
   // Batch wrappers need cmd.exe. Quote paths with spaces, and reject shell
   // expansion characters rather than interpreting them as part of a command.
-  const wrapper = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+  const wrapper = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
   if (wrapper && [bin, ...args].some((part) => /["%!\r\n]/.test(part))) {
-    throw new Error("Unsupported shell characters in Devin wrapper path or arguments. Set DEVIN_CLI to devin.exe.");
+    throw new Error('Unsupported shell characters in Devin wrapper path or arguments. Set DEVIN_CLI to devin.exe.');
   }
-  const executable = wrapper ? process.env.ComSpec || "cmd.exe" : bin;
-  const commandArgs = wrapper ? ["/d", "/s", "/c", `"${[bin, ...args].map((part) => `"${part}"`).join(" ")}"`] : args;
+  const executable = wrapper ? process.env.ComSpec || 'cmd.exe' : bin;
+  const commandArgs = wrapper ? ['/d', '/s', '/c', `"${[bin, ...args].map((part) => `"${part}"`).join(' ')}"`] : args;
 
   if (opts.inheritStdio) {
     return await new Promise((resolve, reject) => {
-      const child = spawn(executable, commandArgs, { stdio: "inherit", windowsVerbatimArguments: wrapper });
-      child.on("error", reject);
-      child.on("close", (code) => {
-        resolve({ stdout: "", stderr: "", code: code ?? 1 });
+      const child = spawn(executable, commandArgs, { stdio: 'inherit', windowsVerbatimArguments: wrapper });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        resolve({ stdout: '', stderr: '', code: code ?? 1 });
       });
     });
   }
@@ -126,8 +126,8 @@ export async function runDevin(
     return { stdout, stderr, code: 0 };
   } catch (error) {
     const err = error as { stdout?: string; stderr?: string; code?: number; message?: string };
-    if (typeof err.code === "number") {
-      return { stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: err.code };
+    if (typeof err.code === 'number') {
+      return { stdout: err.stdout ?? '', stderr: err.stderr ?? '', code: err.code };
     }
     throw error;
   }
@@ -135,7 +135,7 @@ export async function runDevin(
 
 export async function devinVersion(): Promise<string | null> {
   try {
-    const { stdout, code } = await runDevin(["version"], { timeoutMs: 8_000 });
+    const { stdout, code } = await runDevin(['version'], { timeoutMs: 8_000 });
     if (code !== 0) return null;
     return stdout.trim() || null;
   } catch {

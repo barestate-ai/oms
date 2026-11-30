@@ -1,6 +1,6 @@
 // @ts-nocheck — vendored Devin Local wire code is checked upstream under looser TS settings.
-import { randomUUID } from "node:crypto";
-import * as zlib from "node:zlib";
+import { randomUUID } from 'node:crypto';
+import * as zlib from 'node:zlib';
 import {
   type Api,
   type AssistantMessage,
@@ -11,11 +11,11 @@ import {
   calculateCost,
   createAssistantMessageEventStream,
   parseStreamingJson,
-} from "@earendil-works/pi-ai";
-import { mapContextToChat, type ChatHistoryItem, type ContentPart, type ToolDef } from "./context-map.ts";
-import { getCachedUserJwt } from "./jwt.ts";
-import { buildMetadata } from "./metadata.ts";
-import { resolveModelUid } from "./models.ts";
+} from '@earendil-works/pi-ai';
+import { mapContextToChat, type ChatHistoryItem, type ContentPart, type ToolDef } from './context-map.ts';
+import { getCachedUserJwt } from './jwt.ts';
+import { buildMetadata } from './metadata.ts';
+import { resolveModelUid } from './models.ts';
 import {
   encodeFixed64Field,
   encodeMessage,
@@ -23,22 +23,22 @@ import {
   encodeVarintField,
   frameConnectStream,
   iterFields,
-} from "./wire.ts";
+} from './wire.ts';
 
-const SOURCE_BY_ROLE: Record<ChatHistoryItem["role"], number> = {
+const SOURCE_BY_ROLE: Record<ChatHistoryItem['role'], number> = {
   user: 1,
   assistant: 2,
   tool: 4,
 };
 
 export type CloudChatEvent =
-  | { kind: "text"; text: string }
-  | { kind: "reasoning"; text: string }
-  | { kind: "tool_call_start"; id: string; name: string }
-  | { kind: "tool_call_args"; argsDelta: string; id?: string }
-  | { kind: "finish"; reason: "stop" | "tool_calls" | "length" | "content_filter" }
+  | { kind: 'text'; text: string }
+  | { kind: 'reasoning'; text: string }
+  | { kind: 'tool_call_start'; id: string; name: string }
+  | { kind: 'tool_call_args'; argsDelta: string; id?: string }
+  | { kind: 'finish'; reason: 'stop' | 'tool_calls' | 'length' | 'content_filter' }
   | {
-      kind: "usage";
+      kind: 'usage';
       promptTokens?: number;
       completionTokens?: number;
       totalTokens?: number;
@@ -47,15 +47,12 @@ export type CloudChatEvent =
     };
 
 function normalizeContent(content: string | ContentPart[]): ContentPart[] {
-  if (typeof content === "string") return [{ type: "text", text: content }];
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
   return content;
 }
 
 function encodeImageData(img: { mimeType?: string; base64Data?: string }): Buffer {
-  return Buffer.concat([
-    encodeString(1, img.base64Data ?? ""),
-    encodeString(2, img.mimeType ?? "image/png"),
-  ]);
+  return Buffer.concat([encodeString(1, img.base64Data ?? ''), encodeString(2, img.mimeType ?? 'image/png')]);
 }
 
 function encodeChatToolCall(tc: { id: string; name: string; arguments: string }): Buffer {
@@ -68,9 +65,9 @@ function encodeChatMessagePrompt(
   opts?: { toolCallId?: string; toolCalls?: Array<{ id: string; name: string; arguments: string }> },
 ): Buffer {
   const text = content
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("\n");
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text ?? '')
+    .join('\n');
   const parts: Buffer[] = [
     encodeVarintField(2, source),
     encodeString(3, text),
@@ -79,7 +76,7 @@ function encodeChatMessagePrompt(
   ];
   if (opts?.toolCallId) parts.push(encodeString(7, opts.toolCallId));
   for (const tc of opts?.toolCalls ?? []) parts.push(encodeMessage(6, encodeChatToolCall(tc)));
-  for (const img of content.filter((part) => part.type === "image")) {
+  for (const img of content.filter((part) => part.type === 'image')) {
     parts.push(encodeMessage(10, encodeImageData(img)));
   }
   return Buffer.concat(parts);
@@ -132,8 +129,8 @@ function buildGetChatMessageRequest(args: {
     encodeMessage(
       3,
       encodeChatMessagePrompt(normalizeContent(message.content), SOURCE_BY_ROLE[message.role], {
-        toolCallId: message.role === "tool" ? message.tool_call_id : undefined,
-        toolCalls: message.role === "assistant" ? message.tool_calls : undefined,
+        toolCallId: message.role === 'tool' ? message.tool_call_id : undefined,
+        toolCalls: message.role === 'assistant' ? message.tool_calls : undefined,
       }),
     ),
   );
@@ -153,32 +150,32 @@ function buildGetChatMessageRequest(args: {
 function* decodeChatFrame(proto: Buffer): Generator<CloudChatEvent> {
   for (const field of iterFields(proto)) {
     if (field.num === 3 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      const text = field.value.toString("utf8");
-      if (text) yield { kind: "text", text };
+      const text = field.value.toString('utf8');
+      if (text) yield { kind: 'text', text };
     } else if (field.num === 9 && field.wire === 2 && Buffer.isBuffer(field.value)) {
-      const text = field.value.toString("utf8");
-      if (text) yield { kind: "reasoning", text };
+      const text = field.value.toString('utf8');
+      if (text) yield { kind: 'reasoning', text };
     } else if (field.num === 6 && field.wire === 2 && Buffer.isBuffer(field.value)) {
       let id: string | undefined;
       let name: string | undefined;
       let argsDelta: string | undefined;
       for (const inner of iterFields(field.value)) {
         if (inner.wire === 2 && Buffer.isBuffer(inner.value)) {
-          const text = inner.value.toString("utf8");
+          const text = inner.value.toString('utf8');
           if (inner.num === 1) id = text;
           else if (inner.num === 2) name = text;
           else if (inner.num === 3) argsDelta = text;
         }
       }
-      if (id !== undefined && name !== undefined) yield { kind: "tool_call_start", id, name };
-      if (argsDelta !== undefined) yield { kind: "tool_call_args", argsDelta, ...(id ? { id } : {}) };
+      if (id !== undefined && name !== undefined) yield { kind: 'tool_call_start', id, name };
+      if (argsDelta !== undefined) yield { kind: 'tool_call_args', argsDelta, ...(id ? { id } : {}) };
     } else if (field.num === 5 && field.wire === 0) {
       const value = Number(field.value);
-      let reason: Extract<CloudChatEvent, { kind: "finish" }>['reason'] = "stop";
-      if (value === 10) reason = "tool_calls";
-      else if (value === 11) reason = "content_filter";
-      else if (value === 1 || value === 3) reason = "length";
-      yield { kind: "finish", reason };
+      let reason: Extract<CloudChatEvent, { kind: 'finish' }>['reason'] = 'stop';
+      if (value === 10) reason = 'tool_calls';
+      else if (value === 11) reason = 'content_filter';
+      else if (value === 1 || value === 3) reason = 'length';
+      yield { kind: 'finish', reason };
     } else if (field.num === 28 && field.wire === 2 && Buffer.isBuffer(field.value)) {
       const usage = decodeUsage(field.value);
       if (usage) yield usage;
@@ -197,7 +194,7 @@ function decodeUsage(buf: Buffer): CloudChatEvent | null {
     let value: number | undefined;
     for (const inner of iterFields(field.value)) {
       if (inner.num === 5 && inner.wire === 2 && Buffer.isBuffer(inner.value)) {
-        metric = inner.value.toString("utf8");
+        metric = inner.value.toString('utf8');
       } else if (inner.num === 4 && inner.wire === 2 && Buffer.isBuffer(inner.value)) {
         for (const dim of iterFields(inner.value)) {
           if (dim.num === 2 && dim.wire === 5 && Buffer.isBuffer(dim.value)) {
@@ -208,17 +205,19 @@ function decodeUsage(buf: Buffer): CloudChatEvent | null {
     }
     if (!metric || value === undefined || !Number.isFinite(value)) continue;
     const n = Math.round(value);
-    if (metric === "input_tokens") promptTokens = n;
-    else if (metric === "output_tokens") completionTokens = n;
-    else if (metric.includes("cached") || metric.includes("cache_read")) cachedInputTokens = n;
-    else if (metric.includes("cache_creation")) cacheCreationInputTokens = n;
+    if (metric === 'input_tokens') promptTokens = n;
+    else if (metric === 'output_tokens') completionTokens = n;
+    else if (metric.includes('cached') || metric.includes('cache_read')) cachedInputTokens = n;
+    else if (metric.includes('cache_creation')) cacheCreationInputTokens = n;
   }
-  if ([promptTokens, completionTokens, cachedInputTokens, cacheCreationInputTokens].every((n) => n === undefined)) return null;
+  if ([promptTokens, completionTokens, cachedInputTokens, cacheCreationInputTokens].every((n) => n === undefined))
+    return null;
   return {
-    kind: "usage",
+    kind: 'usage',
     promptTokens,
     completionTokens,
-    totalTokens: (promptTokens ?? 0) + (completionTokens ?? 0) + (cachedInputTokens ?? 0) + (cacheCreationInputTokens ?? 0),
+    totalTokens:
+      (promptTokens ?? 0) + (completionTokens ?? 0) + (cachedInputTokens ?? 0) + (cacheCreationInputTokens ?? 0),
     cachedInputTokens,
     cacheCreationInputTokens,
   };
@@ -246,7 +245,7 @@ async function* streamChatEvents(args: {
   maxOutputTokens?: number;
   signal?: AbortSignal;
 }): AsyncGenerator<CloudChatEvent> {
-  const host = args.host.replace(/\/$/, "");
+  const host = args.host.replace(/\/$/, '');
   const userJwt = await getCachedUserJwt(args.apiKey, host, args.signal);
   const ids = sessionIds(args.apiKey, host);
   const proto = buildGetChatMessageRequest({
@@ -265,12 +264,12 @@ async function* streamChatEvents(args: {
   });
 
   const resp = await fetch(`${host}/exa.api_server_pb.ApiServerService/GetChatMessage`, {
-    method: "POST",
+    method: 'POST',
     headers: {
-      "Content-Type": "application/connect+proto",
-      "Connect-Protocol-Version": "1",
-      "Connect-Content-Encoding": "gzip",
-      "Connect-Accept-Encoding": "gzip",
+      'Content-Type': 'application/connect+proto',
+      'Connect-Protocol-Version': '1',
+      'Connect-Content-Encoding': 'gzip',
+      'Connect-Accept-Encoding': 'gzip',
     },
     body: new Uint8Array(frameConnectStream(proto, true)),
     signal: args.signal,
@@ -278,7 +277,7 @@ async function* streamChatEvents(args: {
   if (!resp.ok) {
     throw new Error(`GetChatMessage HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
   }
-  if (!resp.body) throw new Error("GetChatMessage returned an empty body");
+  if (!resp.body) throw new Error('GetChatMessage returned an empty body');
 
   const reader = resp.body.getReader();
   const queue: Buffer[] = [];
@@ -340,7 +339,7 @@ async function* streamChatEvents(args: {
         if (flags & 0x01) payload = zlib.gunzipSync(raw);
         if (flags & 0x02) {
           sawEos = true;
-          const text = payload.toString("utf8");
+          const text = payload.toString('utf8');
           if (text.includes('"error"')) {
             try {
               const parsed = JSON.parse(text) as { error?: { message?: string } };
@@ -368,7 +367,7 @@ async function* streamChatEvents(args: {
   }
 
   if (trailerError) throw new Error(trailerError);
-  if (!sawEos) throw new Error("Devin stream ended without an EOS trailer");
+  if (!sawEos) throw new Error('Devin stream ended without an EOS trailer');
 }
 
 export function streamDevin(
@@ -380,7 +379,7 @@ export function streamDevin(
 
   void (async () => {
     const output: AssistantMessage = {
-      role: "assistant",
+      role: 'assistant',
       content: [],
       api: model.api,
       provider: model.provider,
@@ -393,23 +392,23 @@ export function streamDevin(
         totalTokens: 0,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
-      stopReason: "stop",
+      stopReason: 'stop',
       timestamp: Date.now(),
     };
 
     let textOpen = false;
     let thinkingOpen = false;
     let toolIndex = -1;
-    let partialJson = "";
-    let toolId = "";
-    let toolName = "";
+    let partialJson = '';
+    let toolId = '';
+    let toolName = '';
 
     const closeText = () => {
       if (!textOpen) return;
       const idx = output.content.length - 1;
       const block = output.content[idx];
-      if (block.type === "text") {
-        stream.push({ type: "text_end", contentIndex: idx, content: block.text, partial: output });
+      if (block.type === 'text') {
+        stream.push({ type: 'text_end', contentIndex: idx, content: block.text, partial: output });
       }
       textOpen = false;
     };
@@ -417,20 +416,20 @@ export function streamDevin(
       if (!thinkingOpen) return;
       const idx = output.content.length - 1;
       const block = output.content[idx];
-      if (block.type === "thinking") {
-        stream.push({ type: "thinking_end", contentIndex: idx, content: block.thinking, partial: output });
+      if (block.type === 'thinking') {
+        stream.push({ type: 'thinking_end', contentIndex: idx, content: block.thinking, partial: output });
       }
       thinkingOpen = false;
     };
     const closeTool = () => {
       if (toolIndex < 0) return;
       const block = output.content[toolIndex];
-      if (block.type === "toolCall") {
+      if (block.type === 'toolCall') {
         block.arguments = parseStreamingJson(partialJson);
         stream.push({
-          type: "toolcall_end",
+          type: 'toolcall_end',
           contentIndex: toolIndex,
-          toolCall: { type: "toolCall", id: toolId, name: toolName, arguments: block.arguments },
+          toolCall: { type: 'toolCall', id: toolId, name: toolName, arguments: block.arguments },
           partial: output,
         });
       }
@@ -439,11 +438,11 @@ export function streamDevin(
 
     try {
       const apiKey = options?.apiKey;
-      if (!apiKey) throw new Error("No Devin credentials. Run /login devin (uses the local Devin CLI).");
-      const host = (options?.env?.DEVIN_API_SERVER_URL || "https://server.codeium.com").replace(/\/$/, "");
+      if (!apiKey) throw new Error('No Devin credentials. Run /login devin (uses the local Devin CLI).');
+      const host = (options?.env?.DEVIN_API_SERVER_URL || 'https://server.codeium.com').replace(/\/$/, '');
       const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
       const mapped = mapContextToChat(context);
-      stream.push({ type: "start", partial: output });
+      stream.push({ type: 'start', partial: output });
 
       for await (const event of streamChatEvents({
         apiKey,
@@ -455,57 +454,56 @@ export function streamDevin(
         maxOutputTokens: options?.maxTokens,
         signal: options?.signal,
       })) {
-        if (event.kind === "text") {
+        if (event.kind === 'text') {
           closeThinking();
           if (!textOpen) {
-            output.content.push({ type: "text", text: "" });
-            stream.push({ type: "text_start", contentIndex: output.content.length - 1, partial: output });
+            output.content.push({ type: 'text', text: '' });
+            stream.push({ type: 'text_start', contentIndex: output.content.length - 1, partial: output });
             textOpen = true;
           }
           const idx = output.content.length - 1;
           const block = output.content[idx];
-          if (block.type === "text") {
+          if (block.type === 'text') {
             block.text += event.text;
-            stream.push({ type: "text_delta", contentIndex: idx, delta: event.text, partial: output });
+            stream.push({ type: 'text_delta', contentIndex: idx, delta: event.text, partial: output });
           }
-        } else if (event.kind === "reasoning") {
+        } else if (event.kind === 'reasoning') {
           closeText();
           if (!thinkingOpen) {
-            output.content.push({ type: "thinking", thinking: "" });
-            stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
+            output.content.push({ type: 'thinking', thinking: '' });
+            stream.push({ type: 'thinking_start', contentIndex: output.content.length - 1, partial: output });
             thinkingOpen = true;
           }
           const idx = output.content.length - 1;
           const block = output.content[idx];
-          if (block.type === "thinking") {
+          if (block.type === 'thinking') {
             block.thinking += event.text;
-            stream.push({ type: "thinking_delta", contentIndex: idx, delta: event.text, partial: output });
+            stream.push({ type: 'thinking_delta', contentIndex: idx, delta: event.text, partial: output });
           }
-        } else if (event.kind === "tool_call_start") {
+        } else if (event.kind === 'tool_call_start') {
           closeText();
           closeThinking();
           closeTool();
           toolId = event.id;
           toolName = event.name;
-          partialJson = "";
-          output.content.push({ type: "toolCall", id: event.id, name: event.name, arguments: {} });
+          partialJson = '';
+          output.content.push({ type: 'toolCall', id: event.id, name: event.name, arguments: {} });
           toolIndex = output.content.length - 1;
-          stream.push({ type: "toolcall_start", contentIndex: toolIndex, partial: output });
-        } else if (event.kind === "tool_call_args") {
+          stream.push({ type: 'toolcall_start', contentIndex: toolIndex, partial: output });
+        } else if (event.kind === 'tool_call_args') {
           if (toolIndex < 0) continue;
           partialJson += event.argsDelta;
           const block = output.content[toolIndex];
-          if (block.type === "toolCall") {
+          if (block.type === 'toolCall') {
             block.arguments = parseStreamingJson(partialJson);
           }
-          stream.push({ type: "toolcall_delta", contentIndex: toolIndex, delta: event.argsDelta, partial: output });
-        } else if (event.kind === "finish") {
+          stream.push({ type: 'toolcall_delta', contentIndex: toolIndex, delta: event.argsDelta, partial: output });
+        } else if (event.kind === 'finish') {
           closeText();
           closeThinking();
           closeTool();
-          output.stopReason =
-            event.reason === "tool_calls" ? "toolUse" : event.reason === "length" ? "length" : "stop";
-        } else if (event.kind === "usage") {
+          output.stopReason = event.reason === 'tool_calls' ? 'toolUse' : event.reason === 'length' ? 'length' : 'stop';
+        } else if (event.kind === 'usage') {
           // Empty trailers must not erase usage already received. Metrics are
           // snapshots, and a frame may contain only some of the components.
           if (!event.totalTokens) continue;
@@ -513,7 +511,8 @@ export function streamDevin(
           output.usage.output = event.completionTokens ?? output.usage.output;
           output.usage.cacheRead = event.cachedInputTokens ?? output.usage.cacheRead;
           output.usage.cacheWrite = event.cacheCreationInputTokens ?? output.usage.cacheWrite;
-          output.usage.totalTokens = output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
+          output.usage.totalTokens =
+            output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
           calculateCost(model, output.usage);
         }
       }
@@ -521,12 +520,12 @@ export function streamDevin(
       closeText();
       closeThinking();
       closeTool();
-      stream.push({ type: "done", reason: output.stopReason as "stop" | "length" | "toolUse", message: output });
+      stream.push({ type: 'done', reason: output.stopReason as 'stop' | 'length' | 'toolUse', message: output });
       stream.end();
     } catch (error) {
-      output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+      output.stopReason = options?.signal?.aborted ? 'aborted' : 'error';
       output.errorMessage = error instanceof Error ? error.message : String(error);
-      stream.push({ type: "error", reason: output.stopReason as "aborted" | "error", error: output });
+      stream.push({ type: 'error', reason: output.stopReason as 'aborted' | 'error', error: output });
       stream.end();
     }
   })();
