@@ -18,6 +18,7 @@ import {
   createClaudeCodeProvider,
   type NativeChatControls,
 } from './claude-code.ts';
+import { registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
@@ -125,6 +126,7 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
+  registerDevinLocalProvider(modelRuntime, codeRoot);
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
     statePath: join(sessionsDir, `${env.sessionId}.claude.json`),
@@ -172,6 +174,11 @@ export async function createSessionModel(
     ],
   });
   const { session } = created;
+  if (session.model?.provider === CLAUDE_CODE_PROVIDER) {
+    const configured = claudeCodeEffort();
+    const saved = settingsManager.getModelThinkingLevel(session.model.provider, session.model.id);
+    session.setThinkingLevel(saved ?? configured, { persist: false });
+  }
   attachKnowledgeContext(session);
   life.liveSession = session;
   const originalAbort = session.abort.bind(session);

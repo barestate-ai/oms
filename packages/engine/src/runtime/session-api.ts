@@ -120,6 +120,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     signal: life.controller.signal,
     withUserOperation: life.withUserOperation,
     checkAuthFile: model.checkAuthFile,
+    modelThinkingLevel: (provider, modelId) => model.settingsManager.getModelThinkingLevel(provider, modelId),
     // `/connect` and `/model` inspection reuse the session's probe, not a fresh `claude auth status`.
     claudeCodeAccess: {
       status: getClaudeCodeStatus,
@@ -148,7 +149,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     life.withUserOperation(() =>
       env.withExecution(randomUUID(), async (operationSignal) => {
         if (!command.trim()) throw new Error('A command is required');
-        const result = await sandboxTools.execute(
+        const result = await sandboxTools.executeUser(
           ['/bin/sh', '-c', command],
           signal ? AbortSignal.any([operationSignal, signal]) : operationSignal,
           env.budget.snapshot().remaining.wallClockMs,

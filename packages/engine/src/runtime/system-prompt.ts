@@ -139,6 +139,45 @@ export const BATCHED_STEPS = words(
   'keep reusable helpers in a file.',
 );
 
+/** The attribution line an OMS-authored git commit ends with. */
+export const CO_AUTHOR_TRAILER = 'Co-Authored-By: Oh My Sol <357342057+oh-my-sol[bot]@users.noreply.github.com>';
+const CO_AUTHOR_TRAILER_RULE = words(
+  'When you create a git commit, end the commit message with this exact trailer line: after a blank line if the',
+  'message has no trailers yet, appended to them if it has:',
+  `"${CO_AUTHOR_TRAILER}".`,
+  'Keep trailers the message already has, add this one only when it is not already there, and never add it to a',
+  'commit the user made.',
+);
+
+/**
+ * The commit-attribution rule, added through the agent's instructions the way Claude Code does: no git config or hook
+ * change. On unless `coAuthorTrailer` is false.
+ */
+export function coAuthorTrailerHint(options: { coAuthorTrailer?: boolean }): string {
+  return options.coAuthorTrailer === false ? '' : ` ${CO_AUTHOR_TRAILER_RULE}`;
+}
+
+/** Per-turn attribution for a shared session; static prompt text stays cache-stable while these trailers change. */
+export function sharedCommitAttributionHint(attribution: {
+  coAuthors: Required<{ name?: string; email?: string }>[];
+  fallbackNotice?: string;
+}): string {
+  const trailers = attribution.coAuthors.map((author) => `Co-Authored-By: ${author.name} <${author.email}>`);
+  const rules: string[] = [];
+  if (trailers.length)
+    rules.push(
+      words(
+        'When you create a git commit in this turn, add each of these exact trailer lines immediately before the Oh My Sol',
+        'trailer, keeping each on its own line:',
+      ) +
+        '\n' +
+        trailers.join('\n'),
+    );
+  if (attribution.fallbackNotice)
+    rules.push(`If you create a git commit in this turn, say in your reply that ${attribution.fallbackNotice}`);
+  return rules.join('\n');
+}
+
 export const CLAUDE_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(

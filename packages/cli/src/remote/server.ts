@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { hostname, networkInterfaces } from 'node:os';
 import { botFor, botPng, botSvg } from './bot.ts';
+import type { WorkspaceGitIdentity } from '@oms/engine';
 
 export type Role = 'owner' | 'guest';
 /** Someone in the session: the terminal that hosts it, a paired device, or a guest. */
@@ -12,6 +13,8 @@ export interface Person {
   role: Role;
   /** `oms` is a teammate's own OMS holding a copy of the session; `browser` is a page showing this one live. */
   kind: 'terminal' | 'browser' | 'oms';
+  /** The git identity this person's OMS sent when joining; browsers usually have none. */
+  gitIdentity?: WorkspaceGitIdentity;
   live: boolean;
 }
 /** One message of a conversation, as one side tells the other in a sync. */
@@ -74,7 +77,7 @@ export interface RemoteHooks {
 /** What is kept between runs, so a paired phone and its home-screen app keep working. Device secrets are stored hashed. */
 export interface RemoteState {
   port?: number;
-  devices: Record<string, { name: string; role: Role; kind?: 'oms' }>;
+  devices: Record<string, { name: string; role: Role; kind?: 'oms'; gitIdentity?: WorkspaceGitIdentity }>;
   /** For each teammate's OMS, the last entry here that it has been told about. */
   synced?: Record<string, string>;
 }
@@ -86,6 +89,8 @@ export interface RemoteOptions {
   title: string;
   /** Who the terminal is, for the people list. */
   hostName: string;
+  /** The host workspace identity, shared so joined copies can attribute host messages. */
+  hostGitIdentity?: WorkspaceGitIdentity;
   /** False keeps the server on this computer only. */
   network: boolean;
   state: RemoteState;
@@ -178,6 +183,22 @@ const cleanName = (value: unknown): string =>
         .slice(0, 24)
     : '';
 
+/** Git identity is text for commit metadata only: one printable line per field, never executable configuration. */
+const cleanIdentityField = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const text = value
+    .replace(/[\u0000-\u001f\u007f<>`$\\]/g, '')
+    .trim()
+    .slice(0, 160);
+  return text || undefined;
+};
+const cleanGitIdentity = (value: unknown): WorkspaceGitIdentity | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const input = value as Record<string, unknown>;
+  const identity = { name: cleanIdentityField(input.name), email: cleanIdentityField(input.email) };
+  return identity.name || identity.email ? identity : undefined;
+};
+
 const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -253,12 +274,20 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
   const pending = new Map<string, WireEntry>();
   let flushTimer: NodeJS.Timeout | undefined;
 
-  const terminal: Person = { id: 'terminal', name: options.hostName, role: 'owner', kind: 'terminal', live: true };
+  const terminal: Person = {
+    id: 'terminal',
+    name: options.hostName,
+    role: 'owner',
+    kind: 'terminal',
+    ...(options.hostGitIdentity ? { gitIdentity: options.hostGitIdentity } : {}),
+    live: true,
+  };
   const person = (id: string): Person => ({
     id: id.slice(0, 12),
     name: state.devices[id]!.name,
     role: state.devices[id]!.role,
     kind: state.devices[id]!.kind ?? 'browser',
+    ...(state.devices[id]!.gitIdentity ? { gitIdentity: state.devices[id]!.gitIdentity } : {}),
     live: [...streams].some((stream) => stream.id === id),
   });
   const people = (): Person[] => [terminal, ...Object.keys(state.devices).map(person)];
@@ -277,7 +306,10 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
   };
   const announcePeople = (): void => {
     const list = people();
-    broadcast('people', () => list, true);
+    for (const stream of streams) {
+      const visible = stream.oms ? list : list.map(({ gitIdentity: _gitIdentity, ...person }) => person);
+      write(stream, 'people', visible);
+    }
     hooks.peopleChanged();
   };
 
@@ -321,8 +353,15 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
     const secret = typeof input.client === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(input.client) ? input.client : '';
     if (!secret) return send(res, 400, { error: 'client' });
     const id = digest(secret).toString('hex');
+    const gitIdentity = cleanGitIdentity(input.gitIdentity);
     const welcome = () => send(res, 200, { role: state.devices[id]!.role, name: state.devices[id]!.name });
-    if (state.devices[id]) return welcome();
+    if (state.devices[id]) {
+      if (gitIdentity) {
+        state.devices[id]!.gitIdentity = gitIdentity;
+        options.save(state);
+      }
+      return welcome();
+    }
     let admission = admissions.get(id);
     if (!admission) {
       const now = Date.now();
@@ -347,7 +386,12 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
         .then((allowed) => {
           admissions.delete(id);
           if (!allowed || closed) return false;
-          state.devices[id] = { name, role, ...(kind === 'oms' ? { kind } : {}) };
+          state.devices[id] = {
+            name,
+            role,
+            ...(kind === 'oms' ? { kind } : {}),
+            ...(gitIdentity ? { gitIdentity } : {}),
+          };
           // A used code is spent: a photo of the screen does not pair a second device.
           if (role === 'owner') pairing = newCode(8);
           options.save(state);

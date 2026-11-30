@@ -1,0 +1,331 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  calculateCost,
+  collapseSystemMessages,
+  createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
+  getCurrentTools,
+  withoutInitialSystemMessage,
+  type Api,
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  type Message,
+  type Model,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
+import { runDevin } from './cli.ts';
+import { resolveModelUid } from './models.ts';
+
+const REPLY_BEGIN = '<<<OMS_REPLY_BEGIN>>>';
+const REPLY_END = '<<<OMS_REPLY_END>>>';
+const TOOL_BEGIN = '<<<OMS_TOOL_CALL>>>';
+const TOOL_END = '<<<OMS_END_TOOL_CALL>>>';
+const ansi = /\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
+interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: unknown;
+}
+
+function textOf(content: Message['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (part.type === 'text') return part.text;
+      if (part.type === 'image') return '[image omitted: the Devin CLI transport is text-only]';
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function stripFraming(text: string): string {
+  return text.replaceAll(REPLY_BEGIN, '').replaceAll(REPLY_END, '');
+}
+
+function toolCallText(call: { id: string; name: string; arguments: unknown }): string {
+  return `${TOOL_BEGIN}\n${JSON.stringify({ id: call.id, name: call.name, arguments: call.arguments ?? {} })}\n${TOOL_END}`;
+}
+
+function flatten(context: TranscriptContext): { prompt: string; tools: ToolSpec[] } {
+  const transcript = collapseSystemMessages(context);
+  const system = getCurrentSystemPrompt(transcript.messages);
+  const tools = getCurrentTools(transcript.messages).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+  const parts: string[] = [];
+  for (const message of withoutInitialSystemMessage(transcript.messages)) {
+    if (message.role === 'user') parts.push(`User:\n${textOf(message.content)}`);
+    else if (message.role === 'assistant') {
+      const text: string[] = [];
+      const calls: string[] = [];
+      for (const part of message.content) {
+        if (part.type === 'text') text.push(part.text);
+        if (part.type === 'toolCall') calls.push(toolCallText(part));
+      }
+      parts.push(`Assistant:\n${[text.join('\n'), ...calls].filter(Boolean).join('\n')}`);
+    } else if (message.role === 'toolResult') {
+      parts.push(`Tool result for ${message.toolCallId}:\n${textOf(message.content)}`);
+    }
+  }
+  const preamble = `OMS, a separate coding-agent harness, is relaying its full conversation to you through the Devin CLI. Write only the assistant's next reply.
+
+Rules:
+- Do not use your own native tools, files, shell, browser, subagents, or workspace capabilities. This is a stateless model transport in an empty directory.
+- OMS owns all tool execution. Its available tools are declared below as JSON schemas. When the next step is a tool call, emit one block per call in exactly this form:
+${TOOL_BEGIN}
+{"id":"call_1","name":"tool_name","arguments":{}}
+${TOOL_END}
+- Arguments must be one JSON object valid for that tool schema. Put any ordinary assistant text outside tool-call blocks.
+- Wrap the entire completion, including any tool-call blocks, between exact lines ${REPLY_BEGIN} and ${REPLY_END}.
+- Do not mention or explain this transport framing.
+
+System instructions:
+${system ?? '(none)'}
+
+Tool declarations:
+${tools.length ? JSON.stringify(tools, null, 2) : '[]'}
+
+Conversation:
+${parts.join('\n\n')}`;
+  return { prompt: preamble, tools };
+}
+
+function extractReply(stdout: string): string {
+  const clean = stdout.replace(ansi, '');
+  const at = clean.lastIndexOf(REPLY_BEGIN);
+  if (at === -1) return stripFraming(clean).trim();
+  const rest = clean.slice(at + REPLY_BEGIN.length);
+  const end = rest.indexOf(REPLY_END);
+  return stripFraming(end === -1 ? rest : rest.slice(0, end)).trim();
+}
+
+interface ParsedCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+function parseCompletion(reply: string, tools: ToolSpec[]): { text: string; calls: ParsedCall[] } {
+  const names = new Set(tools.map((tool) => tool.name));
+  const calls: ParsedCall[] = [];
+  let text = '';
+  let cursor = 0;
+  let sequence = 0;
+  while (true) {
+    const begin = reply.indexOf(TOOL_BEGIN, cursor);
+    if (begin === -1) {
+      text += reply.slice(cursor);
+      break;
+    }
+    text += reply.slice(cursor, begin);
+    const end = reply.indexOf(TOOL_END, begin + TOOL_BEGIN.length);
+    if (end === -1) {
+      text += reply.slice(begin);
+      break;
+    }
+    const raw = reply.slice(begin + TOOL_BEGIN.length, end).trim();
+    try {
+      const parsed = JSON.parse(raw) as Partial<ParsedCall>;
+      if (
+        typeof parsed.name === 'string' &&
+        names.has(parsed.name) &&
+        parsed.arguments &&
+        typeof parsed.arguments === 'object' &&
+        !Array.isArray(parsed.arguments)
+      ) {
+        calls.push({
+          id: typeof parsed.id === 'string' && parsed.id ? parsed.id : `devin_call_${++sequence}`,
+          name: parsed.name,
+          arguments: parsed.arguments as Record<string, unknown>,
+        });
+      } else {
+        text += raw;
+      }
+    } catch {
+      text += raw;
+    }
+    cursor = end + TOOL_END.length;
+  }
+  return { text: text.trim(), calls };
+}
+
+function numberField(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** Parse the subset of ATIF usage exported by the CLI. Missing usage is zero; zero is then fail-closed in metering. */
+function parseUsage(raw: string): {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  responseModel?: string;
+} {
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let responseModel: string | undefined;
+  try {
+    const doc = JSON.parse(raw) as { agent?: unknown; steps?: unknown };
+    const agentModel = typeof record(doc.agent).model_name === 'string' ? String(record(doc.agent).model_name) : '';
+    for (const item of Array.isArray(doc.steps) ? doc.steps : []) {
+      const step = record(item);
+      const metadata = record(step.metadata);
+      if (metadata.is_user_input === true || step.source === 'user') continue;
+      const native = record(metadata.metrics);
+      const standard = record(step.metrics);
+      if (typeof metadata.generation_model === 'string') responseModel = metadata.generation_model;
+      if (Object.keys(native).length) {
+        const model = (responseModel ?? agentModel).toLowerCase();
+        const additive = model.includes('claude') || model.includes('fable') || model.includes('anthropic');
+        const stepInput = numberField(native.input_tokens);
+        const stepOutput = numberField(native.output_tokens);
+        const stepWrite = numberField(native.cache_creation_tokens);
+        const stepRead = numberField(native.cache_read_tokens);
+        input += additive ? stepInput : Math.max(0, stepInput - stepRead - stepWrite);
+        output += stepOutput;
+        cacheRead += stepRead;
+        cacheWrite += stepWrite;
+      } else if (Object.keys(standard).length) {
+        const prompt = numberField(standard.prompt_tokens);
+        const extra = record(standard.extra);
+        const read = Math.max(numberField(standard.cached_tokens), numberField(extra.cache_read_input_tokens));
+        const write = numberField(extra.cache_creation_input_tokens);
+        input += Math.max(0, prompt - read - write);
+        output += numberField(standard.completion_tokens);
+        cacheRead += read;
+        cacheWrite += write;
+      }
+    }
+  } catch {}
+  return { input, output, cacheRead, cacheWrite, ...(responseModel ? { responseModel } : {}) };
+}
+
+async function executePrompt(
+  prompt: string,
+  modelUid: string,
+  signal: AbortSignal | undefined,
+  workspace: string,
+): Promise<{ reply: string; usage: ReturnType<typeof parseUsage>; stderr: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'oms-devin-turn-'));
+  try {
+    const promptPath = join(dir, 'prompt.txt');
+    const exportPath = join(dir, 'trajectory.json');
+    await mkdir(join(dir, '.devin'), { recursive: true });
+    await writeFile(
+      join(dir, '.devin/config.json'),
+      JSON.stringify({
+        permissions: { deny: ['exec', 'read', 'write', 'edit', 'fetch', 'browser', 'mcp'], ask: [], allow: [] },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(promptPath, prompt, { mode: 0o600 });
+    const result = await runDevin(
+      [
+        '-p',
+        '--prompt-file',
+        promptPath,
+        '--model',
+        modelUid,
+        '--export',
+        exportPath,
+        '--permission-mode',
+        'normal',
+        '--respect-workspace-trust',
+        'false',
+      ],
+      { cwd: dir, timeoutMs: 10 * 60_000, signal, workspace },
+    );
+    if (result.code !== 0)
+      throw new Error((result.stderr || result.stdout).trim().slice(0, 800) || `devin exited ${result.code}`);
+    let exported = '';
+    try {
+      exported = await import('node:fs/promises').then((fs) => fs.readFile(exportPath, 'utf8'));
+    } catch {}
+    return { reply: extractReply(result.stdout), usage: parseUsage(exported), stderr: result.stderr };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export function streamDevin(
+  model: Model<Api>,
+  context: TranscriptContext,
+  options?: SimpleStreamOptions,
+  workspace = process.cwd(),
+): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  void (async () => {
+    const output: AssistantMessage = {
+      role: 'assistant',
+      content: [],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: Date.now(),
+    };
+    try {
+      stream.push({ type: 'start', partial: output });
+      const { prompt, tools } = flatten(context);
+      const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
+      const result = await executePrompt(prompt, modelUid, options?.signal, workspace);
+      if (!result.reply) throw new Error('Devin returned an empty response');
+      const parsed = parseCompletion(result.reply, tools);
+      if (parsed.text) {
+        output.content.push({ type: 'text', text: parsed.text });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: output });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: parsed.text, partial: output });
+        stream.push({ type: 'text_end', contentIndex: 0, content: parsed.text, partial: output });
+      }
+      for (const call of parsed.calls) {
+        output.content.push({ type: 'toolCall', id: call.id, name: call.name, arguments: call.arguments as never });
+        const contentIndex = output.content.length - 1;
+        stream.push({ type: 'toolcall_start', contentIndex, partial: output });
+        stream.push({
+          type: 'toolcall_end',
+          contentIndex,
+          toolCall: { type: 'toolCall', id: call.id, name: call.name, arguments: call.arguments as never },
+          partial: output,
+        });
+      }
+      output.stopReason = parsed.calls.length ? 'toolUse' : 'stop';
+      output.usage.input = result.usage.input;
+      output.usage.output = result.usage.output;
+      output.usage.cacheRead = result.usage.cacheRead;
+      output.usage.cacheWrite = result.usage.cacheWrite;
+      output.usage.totalTokens =
+        result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite;
+      calculateCost(model, output.usage);
+      stream.push({ type: 'done', reason: output.stopReason as 'stop' | 'toolUse', message: output });
+      stream.end();
+    } catch (error) {
+      output.stopReason = options?.signal?.aborted ? 'aborted' : 'error';
+      output.errorMessage = error instanceof Error ? error.message : String(error);
+      stream.push({ type: 'error', reason: output.stopReason as 'aborted' | 'error', error: output });
+      stream.end();
+    }
+  })();
+  return stream;
+}

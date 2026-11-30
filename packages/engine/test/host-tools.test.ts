@@ -72,6 +72,46 @@ test('real host tools use task paths, protect verifier/.git and gate shell comma
   }
 });
 
+test('host commands read the current shared-session commit identity as each command starts', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'oms-host-attribution-')));
+  const control = mkdtempSync(join(tmpdir(), 'oms-host-attribution-control-'));
+  let identity = { name: 'First User', email: 'first@example.test' };
+  const tools = createSandboxTools({
+    backend: hostBackend(),
+    approvalPolicy: 'allow',
+    taskName: 'host-attribution',
+    mounts: {
+      projectMount: { hostPath: root, containerPath: '/work', mode: 'rw' as const },
+      extraMounts: [],
+      readOnlyMounts: [],
+      volumes: [],
+      shadowMounts: [],
+    },
+    leaseDir: root,
+    sourceControlDir: control,
+    surfnetPort: 8899,
+    signal: new AbortController().signal,
+    commitAttribution: () => ({ identity, coAuthors: [] }),
+  });
+  const print = [
+    '/bin/sh',
+    '-c',
+    'printf "%s|%s|%s|%s" "$GIT_AUTHOR_NAME" "$GIT_AUTHOR_EMAIL" "$GIT_COMMITTER_NAME" "$GIT_COMMITTER_EMAIL"',
+  ];
+  try {
+    assert.equal((await tools.execute(print)).stdout, 'First User|first@example.test|First User|first@example.test');
+    identity = { name: 'Second User', email: 'second@example.test' };
+    assert.equal(
+      (await tools.execute(print)).stdout,
+      'Second User|second@example.test|Second User|second@example.test',
+    );
+  } finally {
+    await tools.dispose();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(control, { recursive: true, force: true });
+  }
+});
+
 test('a host command finds the trusted Surfpool through SURFPOOL_BINARY only when one is configured', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'oms-host-surfpool-')));
   const control = mkdtempSync(join(tmpdir(), 'oms-host-surfpool-control-'));
