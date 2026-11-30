@@ -272,7 +272,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
         const created = await createTaskTerminal({
           columns,
           rows,
-          run: runOptions(['/bin/sh', '-i'], lifetimeSignal, Math.min(remaining, 2_147_483_647)),
+          run: runOptions(['/bin/sh', '-i'], lifetimeSignal, Math.min(remaining, 2_147_483_647), true),
         });
         terminal = created;
         void created.exited.then(
