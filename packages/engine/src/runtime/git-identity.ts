@@ -9,6 +9,19 @@ export interface WorkspaceGitIdentity {
   email?: string;
 }
 
+/** The author for the turn, plus the other people whose sent messages belong in commit trailers. */
+export interface CommitAttribution {
+  identity: WorkspaceGitIdentity;
+  coAuthors: Required<WorkspaceGitIdentity>[];
+  /** Why the author is not the prompting participant's own identity. */
+  fallbackNotice?: string;
+}
+export type CommitAttributionSource = () => CommitAttribution;
+
+export const staticCommitAttribution =
+  (identity: WorkspaceGitIdentity): CommitAttributionSource =>
+  () => ({ identity, coAuthors: [] });
+
 function configured(root: string, key: 'user.name' | 'user.email', inherited: NodeJS.ProcessEnv): string | undefined {
   try {
     const environment: NodeJS.ProcessEnv = { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' };

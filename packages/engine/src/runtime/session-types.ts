@@ -15,6 +15,7 @@ import type { NativeChatControls } from './claude-code.ts';
 import type { EdgeCheckSummary } from './edge-check.ts';
 import type { Helpers } from './helpers/index.ts';
 import type { HostApproval, HostApprovalPolicy, HostTrust } from './host-approval.ts';
+import type { CommitAttributionSource } from './git-identity.ts';
 import type { KnowledgeConfig } from './knowledge-service.ts';
 import type { OmsAccountControls } from './oms-account.ts';
 import type { ProviderControls } from './provider-controls.ts';
@@ -68,6 +69,8 @@ export interface CommonSessionOptions {
   knowledgeHint?: boolean;
   /** The Co-Authored-By trailer rule for commits the agent creates. Defaults on; false removes it. */
   coAuthorTrailer?: boolean;
+  /** Trusted CLI-shared-session attribution, read again for each turn and command. Never repository-controlled. */
+  commitAttribution?: CommitAttributionSource;
   /** The search_docs rule and the top task-matched doc snippets in the first user turn (headless). Defaults on whenever a knowledge credential exists. */
   knowledgeInject?: boolean;
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */

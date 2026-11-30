@@ -14,6 +14,7 @@ import {
   knowledgeHint,
   omsChatPrompt,
   omsSystemPrompt,
+  sharedCommitAttributionHint,
   WEB_PROMPT,
   WEB_PROMPT_NO_KNOWLEDGE,
 } from './system-prompt.ts';
@@ -69,15 +70,18 @@ export function createSessionHooks(
       event.systemPromptOptions.cwd = taskRoot;
       promptBytes = Buffer.byteLength(event.systemPrompt);
       if (env.executionMode === 'bounded' && event.messageType === 'user') turn.id = randomUUID();
-      if (env.contract && ctx.model?.provider === 'claude-code') {
-        const additions = [CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter(
-          (text) => !event.systemPrompt.includes(text),
+      const additions: string[] = [];
+      if (env.contract && ctx.model?.provider === 'claude-code')
+        additions.push(
+          ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter((text) => !event.systemPrompt.includes(text)),
         );
-        if (additions.length) {
-          const systemPrompt = [event.systemPrompt, ...additions].join('\n\n');
-          promptBytes = Buffer.byteLength(systemPrompt);
-          return { systemPrompt };
-        }
+      const attribution = options.commitAttribution?.();
+      const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';
+      if (attributionHint) additions.push(attributionHint);
+      if (additions.length) {
+        const systemPrompt = [event.systemPrompt, ...additions].join('\n\n');
+        promptBytes = Buffer.byteLength(systemPrompt);
+        return { systemPrompt };
       }
     });
     pi.on('context', (event) => {

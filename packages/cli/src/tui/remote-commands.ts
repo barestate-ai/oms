@@ -32,6 +32,7 @@ import { refuse, type Prepared } from './prepared.ts';
 import { shortModelName, type StatusChip } from './status-row.ts';
 import { displayText, type Conversation, type ConversationEntry } from './transcript.ts';
 import type { CommandContext } from './commands.ts';
+import type { CommitAttributionTracker } from '../remote/attribution.ts';
 
 /** The most of one tool's output a remote view is sent. */
 const OUTPUT_CHARS = 4000;
@@ -82,7 +83,7 @@ export interface RemoteHostDeps {
   conversation: Conversation;
   busy(): boolean;
   /** Send a message to the agent as the person at the keyboard would. Returns why not, when it cannot be sent now. */
-  send(text: string): string | undefined;
+  send(text: string, from: Person): string | undefined;
   cancel(): void;
   /** The approval on screen, if any. */
   approval(): ShownApproval | undefined;
@@ -92,6 +93,7 @@ export interface RemoteHostDeps {
   render(): void;
   /** The agent's sync tool, offered while the session is shared. */
   syncTool?: SyncTool | undefined;
+  attribution?: CommitAttributionTracker | undefined;
 }
 
 export interface RemoteHost {
@@ -248,6 +250,8 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       async onSync({ items }): Promise<SyncAnswer> {
         if (!(await consent(joined.host, items.length, never))) return { ok: false, reason: `${me} said no.` };
         const mine = collectItems(manager, joined.synced);
+        const host = peer?.people().find((person) => person.kind === 'terminal');
+        if (host) deps.attribution?.synced({ ...host, role: 'guest' }, items);
         ingest(joined.host, items);
         markJoined(mine.leaf);
         return { ok: true, items: mine.items };
@@ -271,6 +275,8 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       const mine = collectItems(manager, joined.synced);
       const answer = await peer.sync(mine.items);
       if (!answer.ok) return answer.reason;
+      const host = peer.people().find((person) => person.kind === 'terminal');
+      if (host) deps.attribution?.synced({ ...host, role: 'guest' }, answer.items);
       ingest(joined.host, answer.items);
       markJoined(mine.leaf);
       return outcome(joined.host, mine.items.length, answer.items.length);
@@ -313,6 +319,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       sessionId,
       title,
       hostName: me,
+      hostGitIdentity: deps.attribution?.host(),
       network,
       state,
       save: saveState,
@@ -340,11 +347,11 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
             signal,
           ),
         send(from: Person, text: string) {
-          if (from.role !== 'guest') return deps.send(text);
+          if (from.role !== 'guest') return deps.send(text, from);
           // With approvals off, a guest's message could run anything here unseen.
           if (harness.kind === 'chat' && harness.yolo.enabled())
             return 'The host has approvals off, so guests can only watch.';
-          return deps.send(`[${from.name}] ${text}`);
+          return deps.send(`[${from.name}] ${text}`, from);
         },
         cancel: () => deps.cancel(),
         answer(_from, id, answer) {
@@ -362,6 +369,7 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
           const theirs = cleanItems(raw);
           if (!(await consent(from.name, theirs.length, never))) return { ok: false, reason: `${me} said no.` };
           const mine = collectItems(manager, state.synced?.[from.id]);
+          deps.attribution?.synced(from, theirs);
           ingest(from.name, theirs);
           mark(from.id, mine.leaf);
           return { ok: true, items: mine.items };

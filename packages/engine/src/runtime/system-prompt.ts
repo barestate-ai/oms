@@ -157,6 +157,27 @@ export function coAuthorTrailerHint(options: { coAuthorTrailer?: boolean }): str
   return options.coAuthorTrailer === false ? '' : ` ${CO_AUTHOR_TRAILER_RULE}`;
 }
 
+/** Per-turn attribution for a shared session; static prompt text stays cache-stable while these trailers change. */
+export function sharedCommitAttributionHint(attribution: {
+  coAuthors: Required<{ name?: string; email?: string }>[];
+  fallbackNotice?: string;
+}): string {
+  const trailers = attribution.coAuthors.map((author) => `Co-Authored-By: ${author.name} <${author.email}>`);
+  const rules: string[] = [];
+  if (trailers.length)
+    rules.push(
+      words(
+        'When you create a git commit in this turn, add each of these exact trailer lines immediately before the Oh My Sol',
+        'trailer, keeping each on its own line:',
+      ) +
+        '\n' +
+        trailers.join('\n'),
+    );
+  if (attribution.fallbackNotice)
+    rules.push(`If you create a git commit in this turn, say in your reply that ${attribution.fallbackNotice}`);
+  return rules.join('\n');
+}
+
 export const CLAUDE_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
