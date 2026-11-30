@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -18,6 +27,7 @@ const success: SandboxResult = {
 function fixture(t: TestContext, anchor = true) {
   const project = mkdtempSync(join(tmpdir(), 'oms-verify-test-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));
+  const projectRoot = realpathSync(project);
   if (anchor) writeFileSync(join(project, 'Anchor.toml'), '[provider]\ncluster="mainnet"\n');
   const commands: string[][] = [];
   const rpcCalls: unknown[][] = [];
@@ -48,7 +58,7 @@ function fixture(t: TestContext, anchor = true) {
         },
         sandbox: {
           async run(argv, opts) {
-            assert.equal(opts.codeRoot, project);
+            assert.equal(opts.codeRoot, projectRoot);
             assert.equal(opts.surfnetPort, 9876);
             commands.push(argv);
             return success;
@@ -57,7 +67,7 @@ function fixture(t: TestContext, anchor = true) {
       };
     },
     async runBuild(options) {
-      assert.equal(options.cwd, project);
+      assert.equal(options.cwd, projectRoot);
       assert.equal(options.unsandboxed, true);
       assert.equal(options.env?.SOLANA_RPC_URL, 'http://127.0.0.1:9876');
       wallet = options.env?.ANCHOR_WALLET;
