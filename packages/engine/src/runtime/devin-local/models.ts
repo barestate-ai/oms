@@ -205,15 +205,15 @@ export function currentDevinModels(): ProviderModelConfig[] {
   return activeModels;
 }
 
-export async function refreshDevinModels(signal?: AbortSignal): Promise<ProviderModelConfig[]> {
-  const catalog = await loadCliCatalog(signal);
+export async function refreshDevinModels(signal?: AbortSignal, cwd = process.cwd()): Promise<ProviderModelConfig[]> {
+  const catalog = await loadCliCatalog(signal, cwd);
   activeModels = modelsFromCatalog(catalog);
   return activeModels;
 }
 
-async function loadCliCatalog(signal?: AbortSignal): Promise<DevinCatalog | null> {
+async function loadCliCatalog(signal: AbortSignal | undefined, cwd: string): Promise<DevinCatalog | null> {
   const { stdout, code, stderr } = await runDevin(['models', 'list', '--format', 'json'], {
-    cwd: process.cwd(),
+    cwd,
     timeoutMs: 20_000,
     signal,
   });

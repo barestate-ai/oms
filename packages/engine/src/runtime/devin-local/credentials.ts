@@ -38,7 +38,7 @@ export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliSta
   try {
     const result = await runDevin(['auth', 'status'], { cwd: dir, timeoutMs: 10_000, signal });
     const configured = result.code === 0;
-    if (configured) await refreshDevinModels(signal).catch(() => undefined);
+    if (configured) await refreshDevinModels(signal, dir).catch(() => undefined);
     status = {
       installed: true,
       configured,
