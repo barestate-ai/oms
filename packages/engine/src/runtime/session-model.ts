@@ -146,7 +146,7 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
-  registerDevinLocalProvider(modelRuntime);
+  registerDevinLocalProvider(modelRuntime, codeRoot);
   if (options.modelProxy) {
     for (const provider of modelRuntime.getProviders()) {
       if (provider.id !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider.id);

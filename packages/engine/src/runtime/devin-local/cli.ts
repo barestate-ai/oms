@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { statSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -42,25 +42,36 @@ function fixedCandidates(): string[] {
   ];
 }
 
-let cached: string | null | undefined;
-
 /** Resolve the operator-installed CLI. Repository/PATH shim discovery never trusts binaries inside the workspace. */
 export function findDevinBin(workspace = process.cwd()): string | null {
   const explicit = process.env.DEVIN_CLI;
   if (explicit) return isAbsolute(explicit) && isFile(explicit) ? explicit : null;
-  if (cached !== undefined) return cached;
   for (const candidate of fixedCandidates()) {
     if (isFile(candidate) && !insideWorkspace(candidate, workspace)) {
-      cached = candidate;
       return candidate;
     }
+  }
+  const locator = process.platform === 'win32' ? 'where.exe' : '/usr/bin/which';
+  const names = process.platform === 'win32' ? ['devin.exe', 'devin.cmd', 'devin'] : ['devin'];
+  for (const name of names) {
+    try {
+      const result = execFileSync(locator, [name], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }) as string;
+      for (const line of result.split(/\r?\n/)) {
+        const path = line.trim();
+        if (path && isFile(path) && !insideWorkspace(path, workspace) && !insideWorkspace(path, process.cwd())) {
+          return path;
+        }
+      }
+    } catch {}
   }
   return null;
 }
 
-export function clearDevinBinCache(): void {
-  cached = undefined;
-}
+export function clearDevinBinCache(): void {}
 
 export interface DevinRunResult {
   stdout: string;
@@ -109,10 +120,11 @@ export async function runDevin(
     timeoutMs: number;
     signal?: AbortSignal;
     maxOutputBytes?: number;
+    workspace?: string;
   },
 ): Promise<DevinRunResult> {
   if (options.signal?.aborted) throw new Error('Devin request cancelled');
-  const bin = findDevinBin();
+  const bin = findDevinBin(options.workspace ?? process.cwd());
   if (!bin) throw new Error('Devin CLI not found. Install it and run `devin auth login`.');
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(bin, args, {

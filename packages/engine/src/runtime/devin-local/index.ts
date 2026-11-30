@@ -13,7 +13,7 @@ export const DEVIN_LOCAL_API = 'devin-local';
  * copies, or stores its credentials. Catalog discovery is explicit operator action,
  * never implicit startup execution.
  */
-export function registerDevinLocalProvider(modelRuntime: ModelRuntime): void {
+export function registerDevinLocalProvider(modelRuntime: ModelRuntime, workspace = process.cwd()): void {
   const models = () =>
     currentDevinModels().map((model) => ({
       ...model,
@@ -39,7 +39,7 @@ export function registerDevinLocalProvider(modelRuntime: ModelRuntime): void {
       },
     },
     getModels: models,
-    stream: streamDevin,
-    streamSimple: streamDevin,
+    stream: (model, context, options) => streamDevin(model, context, options as never, workspace),
+    streamSimple: (model, context, options) => streamDevin(model, context, options as never, workspace),
   } as Provider);
 }
