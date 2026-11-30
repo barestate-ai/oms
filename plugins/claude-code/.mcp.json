@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "oms": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/oms-mcp"
+    }
+  }
+}

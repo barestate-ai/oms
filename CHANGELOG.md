@@ -14,6 +14,13 @@
 - `oms exec "<prompt>"` runs one prompt without the interface, for scripts and CI: the reply goes to stdout (`--json` for details) and progress to stderr. Commands that would need approval are refused unless you pass `--yolo`.
 - Set `OMS_UPDATE_CHECK=1` to be told about a newer release after you close OMS. It stays off by default.
 
+## 0.1.5
+
+- `oms verify` builds and tests Solana projects on a fresh local Surfpool chain.
+- `oms mcp` serves the verifier, offline diagnosis and program references, and hosted Solana knowledge over stdio.
+- `oms diagnose -` explains a Solana failure from standard input; `oms program` shows the bundled program reference.
+- The Oh My Sol Claude Code plugin checks changed Solana projects before stopping and explains failed Solana Bash commands.
+
 ## 0.1.4
 
 - `oms update` installs the latest release the way you installed OMS (curl installer, npm or Homebrew), `oms update --check` only reports, and `oms update --version <x.y.z>` picks one. `oms version` prints the version.

@@ -1,0 +1,53 @@
+#!/bin/sh
+export OMS_CLIENT=claude-plugin
+
+hint() {
+  printf '%s\n' 'Oh My Sol MCP needs Node >= 22.19. Install OMS: curl -fsSL https://barestate.xyz/oms/install | sh' >&2
+}
+
+version_at_least() {
+  actual=${1#v}
+  actual=${actual%%+*}
+  core=${actual%%-*}
+  case "$core" in ''|*[!0-9.]*) return 1;; esac
+
+  left=$core
+  right=$2
+  result=equal
+  for part in major minor patch; do
+    a=${left%%.*}
+    b=${right%%.*}
+    if [ "$part" = patch ]; then
+      case "$left" in *.*) return 1;; esac
+    else
+      case "$left" in *.*) ;; *) return 1;; esac
+    fi
+    [ -n "$a" ] || return 1
+    if [ "$a" -gt "$b" ] 2>/dev/null; then order=greater
+    elif [ "$a" -lt "$b" ] 2>/dev/null; then order=less
+    else order=equal
+    fi
+    if [ "$result" = equal ]; then result=$order; fi
+    left=${left#*.}
+    right=${right#*.}
+  done
+  [ "$result" = greater ] || { [ "$result" = equal ] && [ "$actual" = "$core" ]; }
+}
+
+if ! IFS= read -r pin < "${0%/*}/oms-pin"; then
+  hint
+  exit 1
+fi
+if installed=$(oms --version 2>/dev/null) && version_at_least "$installed" "$pin"; then
+  exec oms mcp
+fi
+if command -v npx >/dev/null 2>&1 &&
+   node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' 2>/dev/null; then
+  npx -y "@barestate/oms@$pin" mcp
+  status=$?
+  [ "$status" -ne 0 ] || exit 0
+else
+  status=1
+fi
+hint
+exit "$status"
