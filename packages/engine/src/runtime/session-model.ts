@@ -19,6 +19,7 @@ import {
   createClaudeCodeProvider,
   type NativeChatControls,
 } from './claude-code.ts';
+import { registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
@@ -145,6 +146,7 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
+  registerDevinLocalProvider(modelRuntime);
   if (options.modelProxy) {
     for (const provider of modelRuntime.getProviders()) {
       if (provider.id !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider.id);
