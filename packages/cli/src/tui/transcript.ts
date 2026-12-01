@@ -22,7 +22,14 @@ import {
   userBand,
 } from './transcript-render.ts';
 
-export { copyableText } from './transcript-render.ts';
+export {
+  continuationOf,
+  copyableText,
+  joinTranscriptRows,
+  WRAPPED_AT_SPACE,
+  WRAPPED_IN_WORD,
+  type Join,
+} from './transcript-render.ts';
 
 const ENTRY_CHARS = 12_000;
 const HISTORY_CHARS = 192_000;

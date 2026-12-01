@@ -238,7 +238,7 @@ Inside OMS:
 | `/login` | Sign in with GitHub for Solana knowledge |
 | `/help`, `/exit` | Every command and key, and quit |
 
-Keys: Enter sends, Shift+Enter adds a line, Esc cancels, PgUp and PgDn scroll, Ctrl+K opens the command menu. Ctrl+C cancels running work, and pressing it twice at an idle prompt quits, as do Ctrl+D on an empty prompt and Ctrl+Q. `/help keys` lists the rest.
+Keys: Enter sends, Shift+Enter adds a line, Esc cancels, PgUp and PgDn scroll, Ctrl+K opens the command menu. Ctrl+C cancels running work, and pressing it twice at an idle prompt quits, as do Ctrl+D on an empty prompt and Ctrl+Q. Dragging over text copies it, and in terminals that show links a click on a web address opens it in your browser; sign-in pages open by themselves (over SSH they are shown to copy). `/help keys` lists the rest.
 
 ## Develop
 

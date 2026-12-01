@@ -1,8 +1,6 @@
 import {
   CURSOR_MARKER,
-  Input,
   SelectList,
-  decodeKittyPrintable,
   hyperlink,
   matchesKey,
   renderFakeCursor,
@@ -15,6 +13,7 @@ import { copyToClipboard } from '@earendil-works/pi-coding-agent';
 import type { AuthEvent, AuthInteraction, AuthPrompt } from '@earendil-works/pi-ai';
 import type { OmsSession, ProviderModelChoice, WebSearchControls } from '@oms/engine';
 import { glyphsFor } from './glyphs.ts';
+import { LineInput } from './line-input.ts';
 import { colorText, getTheme, THEME_IDS, type OmsTheme } from './theme.ts';
 import { displayText } from './transcript.ts';
 
@@ -51,8 +50,30 @@ interface SetupOptions {
   /** The theme picker shows a theme as the cursor reaches it; closing without choosing restores the chosen one. */
   previewTheme?: (id: string) => void;
   copyAuthUrl?: (url: string) => Promise<void>;
+  /** Opens a sign-in address in the browser: false when it was not tried; `failed` runs when it could not start. */
+  openUrl?: (url: string, failed: () => void) => boolean;
 }
 const line = (value: string) => displayText(value, 400).replace(/\s+/g, ' ').trim();
+/** Keys that move the caret, which a masked field ignores: its caret is not drawn. */
+const CARET_KEYS = [
+  'left',
+  'right',
+  'home',
+  'end',
+  'up',
+  'down',
+  'ctrl+a',
+  'ctrl+b',
+  'ctrl+f',
+  'ctrl+e',
+  'alt+b',
+  'alt+f',
+  'alt+left',
+  'alt+right',
+  'ctrl+left',
+  'ctrl+right',
+] as const;
+const FIELD_LABEL = { text: 'Text: ', secret: 'Secret: ', manual_code: 'Code: ' } as const;
 
 /** Operator-only setup. No auth entry uses the task prompt, transcript, or undo history. */
 export class SetupPane {
@@ -60,7 +81,7 @@ export class SetupPane {
   readonly input: Component & Focusable;
   private readonly harness: SetupHarness;
   private readonly options: SetupOptions;
-  private readonly search = new Input({ prompt: 'Filter: ' });
+  private readonly search = new LineInput({ prompt: 'Filter: ' });
   private readonly controller = new AbortController();
   private stage: 'providers' | 'models' | 'auth' | 'theme' | 'search' | 'welcome';
   private choices: Choice[] = [];
@@ -73,15 +94,28 @@ export class SetupPane {
   private listRows = 0;
   private filter = '';
   private provider: string | undefined;
+  /** What the title calls the provider: its name, never its id. */
+  private providerName = '';
   private method: 'api_key' | 'oauth' | undefined;
-  private key = '';
-  private replaceKey = false;
+  /** The field for the open text, secret or code prompt; made per prompt so its undo history goes with it. */
+  private field: LineInput | undefined;
+  /** Ctrl+A in a masked field: the next key replaces everything typed so far. */
+  private replaceAll = false;
   private pending = false;
   private disposed = false;
   private message = '';
   private note = '';
   private authLines: string[] = [];
   private authUrl: string | undefined;
+  /** The device code a provider asked for; Ctrl+X copies it instead of the link. */
+  private authCode: string | undefined;
+  /** The sign-in address last handed to the browser, so a repeated event never opens a second tab. */
+  private openedUrl: string | undefined;
+  private browserOpened = false;
+  /** The first link of a provider's note; Ctrl+X copies it, but it is not a sign-in page, so nothing opens. */
+  private infoUrl: string | undefined;
+  /** The provider's latest progress line. */
+  private progress = '';
   private authScroll = 0;
   private authDetailRows = 1;
   private prompt: AuthPrompt | undefined;
@@ -131,13 +165,25 @@ export class SetupPane {
       focused: false,
       invalidate() {},
       render: (width) => {
-        if (this.stage === 'auth' && this.prompt?.type !== 'select') {
-          const value = this.prompt?.type === 'text' ? displayText(this.key, 16_384) : this.key ? '•••••••• ' : '';
+        const { field, prompt } = this;
+        if (this.stage === 'auth' && prompt?.type !== 'select') {
+          if (!field || !prompt)
+            return [
+              this.pending
+                ? colorText(
+                    this.options.theme(),
+                    'muted',
+                    truncateToWidth('Waiting for the sign-in to finish…', width, ''),
+                  )
+                : '',
+            ];
+          field.focused = this.input.focused;
+          if (prompt.type === 'text' || !field.getValue()) return field.render(width);
+          // Secrets and codes never reach the screen: a fixed mask stands in once anything is typed.
           return [
             truncateToWidth(
-              `${this.prompt?.type === 'text' ? 'Text' : this.prompt?.type === 'secret' ? 'Secret' : 'Code'}: ` +
-                value +
-                (this.input.focused && this.prompt ? CURSOR_MARKER + renderFakeCursor(' ') : ''),
+              `${FIELD_LABEL[prompt.type]}•••••••• ` +
+                (this.input.focused ? CURSOR_MARKER + renderFakeCursor(' ') : ''),
               width,
               '',
             ),
@@ -157,25 +203,39 @@ export class SetupPane {
   }
 
   get label(): string {
-    if (this.stage === 'auth' || this.stage === 'models') return line(this.provider ?? '');
+    if (this.stage === 'auth' || this.stage === 'models') return this.providerName;
     if (this.stage === 'search') return 'Web search';
     if (this.stage === 'welcome') return 'Setup';
     return this.options.mode === 'model' ? 'Model' : this.options.mode === 'theme' ? 'Theme' : 'Sign in';
   }
   get hint(): string {
     if (this.stage === 'auth') {
-      if (this.prompt?.type === 'select') return '↑↓ choose · enter select · ctrl+x copy link · esc cancel';
-      return this.prompt
-        ? 'enter submit · ctrl+x copy link · pgup/pgdn scroll · esc cancel'
-        : 'ctrl+x copy link · pgup/pgdn scroll · esc cancel';
+      // Copy is offered only when there is something to copy; Ctrl+U clear takes its place otherwise,
+      // since both together push the row past 80 columns.
+      const copy = this.authCode ? 'ctrl+x copy code' : this.authUrl || this.infoUrl ? 'ctrl+x copy link' : '';
+      const keys =
+        this.prompt?.type === 'select'
+          ? ['↑↓ choose', 'enter select', copy]
+          : [...(this.prompt ? ['enter submit', copy || 'ctrl+u clear'] : [copy]), 'pgup/pgdn scroll'];
+      return [...keys, 'esc cancel'].filter(Boolean).join(' · ');
     }
     return this.stage === 'theme' ? '↑↓ preview · enter choose · esc cancel' : '↑↓ choose · enter select · esc back';
+  }
+  /** True while a sign-in field takes typing, so keys such as Ctrl+K edit it instead of opening something else. */
+  get typing(): boolean {
+    return this.stage === 'auth' && this.prompt !== undefined && this.prompt.type !== 'select';
+  }
+
+  /** The title names the provider; search and import pass their own name. */
+  private setProvider(id: string | undefined, name?: string): void {
+    this.provider = id;
+    this.providerName = line(name ?? this.harness.listProviders().find((item) => item.id === id)?.name ?? id ?? '');
   }
 
   private showSearchProviders(): void {
     const search = this.options.webSearch!;
     this.stage = 'search';
-    this.provider = undefined;
+    this.setProvider(undefined, '');
     this.message = '';
     const rows = search.choices();
     this.setChoices(
@@ -214,7 +274,7 @@ export class SetupPane {
       let key: string | undefined;
       if (choice.keySource === 'saved' || id === 'tinyfish') {
         this.stage = 'auth';
-        this.provider = choice.label;
+        this.setProvider(choice.label, choice.label);
         const access = await this.authPrompt({
           type: 'select',
           message: 'Choose search access',
@@ -231,7 +291,7 @@ export class SetupPane {
           key = await this.authPrompt({ type: 'secret', message: `Paste your ${choice.label} API key` });
       } else if (choice.needsKey && !choice.keySource) {
         this.stage = 'auth';
-        this.provider = choice.label;
+        this.setProvider(choice.label, choice.label);
         key = await this.authPrompt({ type: 'secret', message: `Paste your ${choice.label} API key` });
       }
       this.controller.signal.throwIfAborted();
@@ -343,7 +403,7 @@ export class SetupPane {
 
   private showModels(provider: string): void {
     this.stage = 'models';
-    this.provider = provider;
+    this.setProvider(provider);
     this.models.clear();
     this.setChoices(
       this.harness
@@ -437,7 +497,7 @@ export class SetupPane {
                 : 'Choose how to sign in'
               : this.stage === 'models'
                 ? 'Choose a model'
-                : `Connect ${line(this.provider ?? '')}`;
+                : `Connect ${this.providerName}`;
     const lines = [colorText(palette, 'accent', truncateToWidth(title, width, ''))];
     if (this.stage === 'providers' && this.options.mode === 'model' && this.shortlistProviders)
       lines.push(
@@ -453,13 +513,10 @@ export class SetupPane {
       );
     if (this.note) lines.push(...wrapTextWithAnsi(colorText(palette, 'muted', line(this.note)), Math.max(1, width)));
     if (this.stage === 'auth' && this.authUrl) {
-      lines.push(
-        colorText(
-          palette,
-          'accent',
-          hyperlink(truncateToWidth('Open this link to sign in · ctrl+x copy', width, ''), this.authUrl),
-        ),
-      );
+      const heading = this.browserOpened
+        ? 'Opened in your browser · finish signing in there'
+        : 'Open this link to sign in · ctrl+x copy';
+      lines.push(colorText(palette, 'accent', hyperlink(truncateToWidth(heading, width, ''), this.authUrl)));
     }
     if (this.message) lines.push(...wrapTextWithAnsi(colorText(palette, 'warning', this.message), Math.max(1, width)));
     if (this.provider === 'claude-code') {
@@ -476,6 +533,7 @@ export class SetupPane {
         ...[
           ...(this.authUrl ? [hyperlink(this.authUrl, this.authUrl)] : []),
           ...this.authLines,
+          ...(this.progress ? [this.progress] : []),
           ...(this.prompt && this.prompt.type !== 'select' ? [line(this.prompt.message)] : []),
         ].flatMap((text) => wrapTextWithAnsi(colorText(palette, 'muted', text), Math.max(1, width))),
       );
@@ -534,8 +592,7 @@ export class SetupPane {
     signal.throwIfAborted();
     this.prompt = prompt;
     this.authScroll = 0;
-    this.key = '';
-    this.replaceKey = false;
+    this.dropField();
     if (prompt.type === 'select')
       this.setChoices(
         prompt.options.map((option) => ({
@@ -544,13 +601,20 @@ export class SetupPane {
           description: line(option.description ?? ''),
         })),
       );
+    else
+      this.field = new LineInput({
+        prompt: FIELD_LABEL[prompt.type],
+        // An example, marked as one so it is not taken for something already typed.
+        placeholder: prompt.placeholder ? `e.g. ${line(prompt.placeholder)}` : '',
+        placeholderStyle: (text) => colorText(this.options.theme(), 'muted', text),
+      });
     // ES2023 baseline does not include Promise.withResolvers.
     return new Promise<string>((resolve, reject) => {
       const clear = () => {
         signal.removeEventListener('abort', abort);
         this.prompt = undefined;
         this.answer = undefined;
-        this.key = '';
+        this.dropField();
         if (!this.disposed) this.options.render();
       };
       const abort = () => {
@@ -577,24 +641,45 @@ export class SetupPane {
   }
 
   private async copyAuthUrl(): Promise<void> {
-    if (!this.authUrl) return;
+    const text = this.authCode ?? this.authUrl ?? this.infoUrl;
+    if (!text) return;
     try {
-      await (this.options.copyAuthUrl ?? copyToClipboard)(this.authUrl);
-      if (!this.disposed) this.message = 'Link copied';
+      await (this.options.copyAuthUrl ?? copyToClipboard)(text);
+      if (!this.disposed) this.message = this.authCode ? 'Code copied' : 'Link copied';
     } catch {
       if (!this.disposed) this.message = "Couldn't copy · select the link instead";
     }
     if (!this.disposed) this.options.render();
   }
 
+  /** Open the sign-in page once per address. Over SSH, or where no browser starts, the link stays to open by hand. */
+  private openAuthUrl(url: string): void {
+    if (this.openedUrl === url) return;
+    this.openedUrl = url;
+    this.browserOpened =
+      this.options.openUrl?.(url, () => {
+        if (this.disposed || this.openedUrl !== url) return;
+        this.browserOpened = false;
+        this.message = "Couldn't open a browser · open the link yourself (ctrl+x copies it)";
+        this.options.render();
+      }) ?? false;
+  }
+
   private notify(event: AuthEvent): void {
     if (this.disposed) return;
     if (event.type === 'auth_url') {
       this.setAuthUrl(event.url);
-      this.authLines = [line(event.instructions ?? '')].filter(Boolean);
+      this.authCode = undefined;
+      this.openAuthUrl(event.url);
+      // The provider's own line promises a browser window; drop it when none was opened.
+      this.authLines = [line(event.instructions ?? '')].filter(
+        (text) => text && (this.browserOpened || !/browser window should open/i.test(text)),
+      );
     } else if (event.type === 'device_code') {
       this.setAuthUrl(event.verificationUri);
-      this.authLines = [`Device code: ${line(event.userCode)}`];
+      this.authCode = line(event.userCode);
+      this.openAuthUrl(event.verificationUri);
+      this.authLines = [`Device code: ${this.authCode}`];
     } else if (event.type === 'info') {
       this.authLines = [
         line(event.message),
@@ -602,9 +687,13 @@ export class SetupPane {
           if (/[\s\p{Cc}\p{Cf}]/u.test(link.url) || !['http:', 'https:'].includes(new URL(link.url).protocol)) {
             throw new Error('Invalid provider information URL');
           }
-          return hyperlink(link.label ? line(link.label) : link.url, link.url);
+          // The address is shown beside its label, as pi's login dialog does, so it can be read and typed elsewhere.
+          return hyperlink(link.label ? `${line(link.label)}: ${link.url}` : link.url, link.url);
         }),
       ];
+      this.infoUrl = event.links?.[0]?.url;
+    } else if (event.type === 'progress') {
+      this.progress = line(event.message);
     }
     // Progress must not erase the URL/code that the operator still needs.
     this.options.render();
@@ -692,7 +781,7 @@ export class SetupPane {
 
   private async importEnvironment(path: string): Promise<void> {
     this.stage = 'auth';
-    this.provider = 'environment import';
+    this.setProvider('environment import', 'environment import');
     this.method = 'api_key';
     this.pending = true;
     this.search.setValue('');
@@ -720,7 +809,7 @@ export class SetupPane {
       if (!this.disposed) this.message = 'Import failed · file must be yours, mode 0600, with KEY=value lines';
     } finally {
       this.pending = false;
-      this.key = '';
+      this.dropField();
       if (!this.disposed) this.options.render();
     }
   }
@@ -728,12 +817,15 @@ export class SetupPane {
   private async login(provider: string, method: 'api_key' | 'oauth'): Promise<void> {
     this.note = '';
     this.stage = 'auth';
-    this.provider = provider;
+    // The title repeats the row that was picked ("Codex (ChatGPT subscription)"), not the provider's catalog name.
+    this.setProvider(
+      provider,
+      this.choices.find((choice) => choice.value === JSON.stringify([provider, method]))?.label,
+    );
     this.method = method;
     this.pending = true;
     this.message = '';
-    this.authLines = [];
-    this.authUrl = undefined;
+    this.clearAuth();
     this.options.render();
     const interaction: AuthInteraction = {
       signal: this.controller.signal,
@@ -743,13 +835,12 @@ export class SetupPane {
     try {
       await this.harness.loginProvider(provider, method, interaction);
       if (!this.disposed && !this.controller.signal.aborted) {
-        this.authLines = [];
-        this.authUrl = undefined;
+        this.clearAuth();
         this.showModels(provider);
         this.options.notice(
           provider === 'claude-code'
             ? 'Claude Code is ready · pick a model'
-            : `Connected to ${line(this.harness.listProviders().find((item) => item.id === provider)?.name ?? provider)} · pick a model`,
+            : `Connected to ${this.providerName} · pick a model`,
         );
       }
     } catch {
@@ -761,14 +852,19 @@ export class SetupPane {
       }
     } finally {
       this.pending = false;
-      this.key = '';
+      this.dropField();
       if (!this.disposed) this.options.render();
     }
   }
 
   handleInput(data: string): void {
     if (this.disposed) return;
-    if (matchesKey(data, 'escape') || (this.stage !== 'auth' && matchesKey(data, 'left') && !this.search.getValue())) {
+    // Ctrl+C backs out like Escape, as in pi's own lists, rather than arming a quit behind the panel.
+    if (
+      matchesKey(data, 'escape') ||
+      matchesKey(data, 'ctrl+c') ||
+      (this.stage !== 'auth' && matchesKey(data, 'left') && !this.search.getValue())
+    ) {
       if (this.stage === 'providers' && this.expandedProviders) {
         this.expandedProviders = false;
         this.setChoices(this.choices);
@@ -776,7 +872,7 @@ export class SetupPane {
         return;
       }
       this.controller.abort();
-      this.key = '';
+      this.dropField();
       this.options.close();
       return;
     }
@@ -794,32 +890,37 @@ export class SetupPane {
     }
     if (this.pending && !this.prompt) return;
     if (this.stage === 'auth' && this.prompt?.type !== 'select') {
-      if (!this.prompt) return;
+      const field = this.field;
+      if (!field || !this.prompt) return;
       if (matchesKey(data, 'enter')) {
-        if (this.key || this.prompt.type === 'text') this.answer?.(this.key);
+        // A copied key or code often carries spaces at its ends; LineInput already turns pasted line breaks into spaces.
+        const value = field.getValue().trim();
+        if (value || this.prompt.type === 'text') this.answer?.(value);
         return;
       }
-      if (matchesKey(data, 'ctrl+u')) {
-        this.key = '';
-        this.replaceKey = false;
-      } else if (matchesKey(data, 'ctrl+a')) this.replaceKey = true;
-      else if (matchesKey(data, 'backspace') || matchesKey(data, 'delete')) {
-        this.key = this.replaceKey ? '' : this.key.slice(0, -1);
-        this.replaceKey = false;
+      // A masked key or code shows no caret, so it stays at the end: moving keys do nothing there, and Ctrl+A marks the
+      // whole value for the next key to replace, as the field always did.
+      const masked = this.prompt.type !== 'text';
+      if (masked && CARET_KEYS.some((key) => matchesKey(data, key))) {
+        this.replaceAll = matchesKey(data, 'ctrl+a') && field.getValue() !== '';
+        return;
+      }
+      if (masked && this.replaceAll) field.setValue('');
+      this.replaceAll = false;
+      // pi's Ctrl+U deletes only up to the caret; here it clears the whole field, as the hint says.
+      if (matchesKey(data, 'ctrl+u') || (masked && field.getValue() === '' && matchesKey(data, 'backspace'))) {
+        field.setValue('');
       } else {
-        const value =
-          data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')
-            ? data.slice(6, -6)
-            : (decodeKittyPrintable(data) ?? data);
-        if (
-          value &&
-          !/[\p{Cc}\p{Cf}]/u.test(value) &&
-          (this.replaceKey ? 0 : this.key.length) + value.length <= 16_384
-        ) {
-          this.key = (this.replaceKey ? '' : this.key) + value;
-          this.replaceKey = false;
-          this.message = '';
-        }
+        if (masked) field.handleInput('\x05');
+        const before = field.getValue();
+        field.handleInput(data);
+        const value = field.getValue();
+        // Control and format characters (bidi overrides, zero-width marks) are refused as before; so is an oversized
+        // paste, but aloud.
+        if (value.length > 16_384 || /[\p{Cc}\p{Cf}]/u.test(value)) {
+          field.setValue(before);
+          if (value.length > 16_384) this.message = 'That is too long for this field';
+        } else if (value !== before) this.message = '';
       }
     } else if (matchesKey(data, 'pageUp') || matchesKey(data, 'pageDown')) {
       const list = this.ensureList();
@@ -843,8 +944,21 @@ export class SetupPane {
   dispose(): void {
     this.disposed = true;
     this.controller.abort();
-    this.key = '';
+    this.dropField();
+    this.clearAuth();
+  }
+
+  /** Wipe the field and let it go, with its undo history and kill ring. */
+  private dropField(): void {
+    this.field?.setValue('');
+    this.field = undefined;
+    this.replaceAll = false;
+  }
+
+  private clearAuth(): void {
     this.authLines = [];
-    this.authUrl = undefined;
+    this.authUrl = this.authCode = this.openedUrl = this.infoUrl = undefined;
+    this.browserOpened = false;
+    this.progress = '';
   }
 }

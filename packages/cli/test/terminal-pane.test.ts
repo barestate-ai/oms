@@ -1,8 +1,11 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { stripTerminalSequences } from '@earendil-works/pi-tui';
+import { renderLayoutFrame } from '@earendil-works/pi-tui/dist/layout.js';
 import type { HarnessSession, TaskTerminal } from '@oms/engine';
 import { TerminalPane } from '../src/tui/terminal-pane.ts';
+import { MAX_TERMINAL_INPUT_BYTES } from '../src/tui/terminal-view.ts';
 import { getTheme } from '../src/tui/theme.ts';
 import { barrier } from '../test-support/interface-terminal.ts';
 import type { SandboxResult } from '@oms/sandbox';
@@ -145,6 +148,38 @@ test('authoritative terminal cleanup failure cannot advertise or attempt a fake 
     assert.equal(attempts, 1);
     assert.equal(starts, 1);
   } finally {
+    await pane.dispose();
+  }
+});
+
+test('a paste over 64 KiB is not sent, and the pane says so until the next key goes through', async () => {
+  const exit = barrier<SandboxResult>();
+  const sent: string[] = [];
+  const terminal: TaskTerminal = {
+    write: (data) => void sent.push(Buffer.from(data).toString()),
+    resize() {},
+    subscribe: () => () => {},
+    exited: exit.promise,
+    close: async () => {},
+  };
+  const pane = new TerminalPane(
+    { startTerminal: async () => terminal },
+    { theme: () => getTheme('gruvbox')!, columns: () => 40, rows: () => 6, render() {}, notice() {} },
+  );
+  const screen = () =>
+    renderLayoutFrame(pane.body, 40, 6, () => {})
+      .lines.map((line) => stripTerminalSequences(line))
+      .join('\n');
+  try {
+    await pane.start();
+    pane.focus.handleInput?.(`\x1b[200~${'x'.repeat(MAX_TERMINAL_INPUT_BYTES)}\x1b[201~`);
+    assert.deepEqual(sent, []);
+    assert.match(screen(), /Paste over 64 KiB not sent/);
+    pane.focus.handleInput?.('a');
+    assert.deepEqual(sent, ['a']);
+    assert.doesNotMatch(screen(), /Paste over 64 KiB/);
+  } finally {
+    exit.resolve({ exitCode: 0, stdout: '', stderr: '', cancelled: false, timedOut: false, truncated: false });
     await pane.dispose();
   }
 });

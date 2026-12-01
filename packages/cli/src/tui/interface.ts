@@ -9,9 +9,13 @@ import {
   Input,
   matchesKey,
   isKeyRelease,
+  decodeKittyPrintable,
   stripTerminalSequences,
   truncateToWidth,
   wrapTextWithAnsi,
+  getOsc8LinkAtColumn,
+  sliceByColumn,
+  visibleWidth,
   getKeybindings,
   setKeybindings,
   KeybindingsManager,
@@ -22,8 +26,10 @@ import {
   type KeybindingsConfig,
 } from '@earendil-works/pi-tui';
 import { LAYOUT_NODE } from '@earendil-works/pi-tui/dist/layout-node.js';
+import { getLayoutBoxesAt, getScrollViewBox } from '@earendil-works/pi-tui/dist/layout.js';
 import type { OmsSession } from '@oms/engine';
-import { createFileEditorPane } from './file-editor.ts';
+import { createFileEditorPane, type EditorClipboard } from './file-editor.ts';
+import { MAX_DOCUMENT_BYTES } from './document.ts';
 import {
   acceptsArgument,
   canRunWhileBusy,
@@ -61,8 +67,11 @@ import {
   approvalFullyShown,
   confirmationCard,
   Panel,
+  PANEL_INSET,
   type ApprovalRequest,
 } from './panel.ts';
+import { openInBrowser } from './open-url.ts';
+import { LineInput } from './line-input.ts';
 import { argumentUsage, popupStart, POPUP_ROWS, slashChoices, slashPopup } from './slash-popup.ts';
 import { SpinnerRow, toolVerb } from './spinner.ts';
 import {
@@ -79,7 +88,14 @@ import {
 } from './status-row.ts';
 import { WorkbenchIde } from './ide.ts';
 import type { HelperDisplay } from './display-tools.ts';
-import { Conversation, copyableText, describeValue, displayText, singleLine } from './transcript.ts';
+import {
+  Conversation,
+  copyableText,
+  describeValue,
+  displayText,
+  joinTranscriptRows,
+  singleLine,
+} from './transcript.ts';
 import { nativeChatDisplayHistory } from './claude-chat.ts';
 import type { CommandOutput, Prepared } from './prepared.ts';
 import { sessionLabel } from './inspect-commands.ts';
@@ -104,13 +120,89 @@ export function selectionClipboardText(text: string, inTranscript: boolean): str
 }
 
 /** Clipboard writer for copy-on-select: true on success, otherwise the reason shown to the user. */
-async function copySelectionText(text: string, inTranscript: boolean): Promise<boolean | string> {
+async function copySelectionText(
+  text: string,
+  inTranscript: boolean,
+  copy: (text: string) => Promise<void> = copyToClipboard,
+): Promise<boolean | string> {
   try {
-    await copyToClipboard(selectionClipboardText(text, inTranscript));
+    await copy(selectionClipboardText(text, inTranscript));
     return true;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/**
+ * A selection whose every row lies in one link is that link cut by wrapping: copy it without the row breaks.
+ * `rows` pairs each selected row's text with the link under its first selected cell.
+ */
+export function joinWrappedLink(rows: ReadonlyArray<{ text: string; link: string | undefined }>): string | undefined {
+  const pieces = rows.filter((row) => row.text.trim() !== '');
+  const link = pieces[0]?.link;
+  if (pieces.length < 2 || !link || pieces.some((row) => row.link !== link)) return undefined;
+  const joined = pieces.map((row) => row.text.trim()).join('');
+  return link.includes(joined) ? joined : undefined;
+}
+
+/** The web address around a cell of a plain row, as cell columns: brackets and closing punctuation are left out. */
+export function webAddressAt(line: string, column: number): { start: number; end: number } | undefined {
+  for (const token of line.matchAll(/\S+/g)) {
+    const start = visibleWidth(line.slice(0, token.index));
+    if (column < start || column >= start + visibleWidth(token[0])) continue;
+    const found = /[a-z][\w+.-]*:\/\/[^\s'"<>]*[^\s'"<>.,;:!?)\]]/i.exec(token[0]);
+    if (!found) return undefined;
+    const from = start + visibleWidth(token[0].slice(0, found.index));
+    return { start: from, end: from + visibleWidth(found[0]) };
+  }
+  return undefined;
+}
+
+/** How long a link with a hidden address waits for its second click. */
+const HIDDEN_LINK_MS = 10_000;
+/** pi-tui's double-click time: a click on a link waits this long before opening it. */
+const DOUBLE_CLICK_MS = 500;
+const TOKEN =
+  /\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|([\s\S])/g;
+/** The visible text of a drawn row that is inside a link to `url`; empty when none of it is. */
+export function linkCells(line: string, url: string): string {
+  let current: string | undefined;
+  let text = '';
+  for (const [, target, character] of line.matchAll(TOKEN)) {
+    if (target !== undefined) current = target || undefined;
+    else if (character !== undefined && current === url) text += character;
+  }
+  return text;
+}
+
+type SelectionPoint = { row: number; col: number; scrollView?: unknown };
+type SelectionBounds = { start: SelectionPoint; end: SelectionPoint };
+/** The parts of pi-tui's renderer the selection fixes read or wrap. pi-tui is pinned at 1.4.0; tests cover both. */
+interface RendererInternals {
+  getSelectionBounds(): SelectionBounds | undefined;
+  selectionAnchor?: SelectionPoint;
+  selectionGranularity?: 'character' | 'word' | 'line';
+  handleSelectionMouseEvent(event: { button: number; x: number; y: number; release: boolean }): void;
+  getSelectionColumns(
+    line: string,
+    row: number,
+    selection: SelectionBounds,
+    minColumn?: number,
+    maxColumn?: number,
+  ): { start: number; end: number };
+  getScrollSelectionPoint(scrollView: ScrollView, x: number, y: number): SelectionPoint | undefined;
+  getWordSelection(
+    point: SelectionPoint,
+  ): { start: SelectionPoint; end: SelectionPoint & { boundary?: boolean } } | undefined;
+  getSelectionSourceLine(point: SelectionPoint): string;
+  renderedOverlayLayouts?: Array<{
+    entry: { component: Component };
+    col: number;
+    row: number;
+    width: number;
+    height: number;
+  }>;
+  currentLayout?: Parameters<typeof getScrollViewBox>[0];
 }
 
 type ActionKind = 'agent' | 'command' | 'verification' | 'review';
@@ -140,6 +232,8 @@ const FAILED_WHAT: Record<ActionKind, string> = {
   review: 'Review',
 };
 const CANCELLING = 'Cancelling…';
+/** How long an approval card ignores its letter keys after it could have caught one meant for something else. */
+const APPROVAL_GUARD_MS = 700;
 /** One press of Ctrl+C on an idle prompt arms quitting for this long. */
 const QUIT_ARMED_MS = 2000;
 
@@ -189,28 +283,214 @@ class InterfaceRenderer extends TuiAltScreen {
     palette: () => OmsTheme,
     prepareFrame: () => void,
     mouseFocus: (component: Component) => Component,
+    links: {
+      /** Open a clicked web link; `shown` is false when its text does not show the address it goes to. */
+      open(url: string, shown: boolean): void;
+      copy(text: string): Promise<void>;
+      /** Show a short note; false when the status row cannot show it now. */
+      say(message: string): boolean;
+    },
   ) {
     // Selecting text copies it, like most coding CLIs; the terminal's own selection is captured by mouse mode.
     const self: { renderer?: InterfaceRenderer } = {};
     super(terminal, true, undefined, {
       mouse: true,
       copyOnSelect: true,
-      copySelection: (text) => copySelectionText(text, self.renderer?.selectionStartsInTranscript() ?? false),
+      copySelection: (text) =>
+        copySelectionText(
+          // Rows outside a panel's text (its border rows) come back empty: drop them from the ends.
+          self.renderer?.wrappedLinkText() ??
+            self.renderer?.linkUnderWord() ??
+            self.renderer?.transcriptText() ??
+            text.replace(/^\n+|\n+$/g, ''),
+          self.renderer?.selectionStartsInTranscript() ?? false,
+          links.copy,
+        ),
+      // A click on a link (an OSC 8 hyperlink, such as a sign-in address) opens it.
+      openUrl: (url) => self.renderer?.clickLink(url),
     });
     self.renderer = this;
     this.fail = fail;
     this.palette = palette;
     this.prepareFrame = prepareFrame;
     this.mouseFocus = mouseFocus;
+    this.say = links.say;
+    this.links = links;
+    const internals = this as unknown as RendererInternals;
+    // Where the last press landed, for the selection clamp and for links: pi keeps only the selection's anchor, which a
+    // triple click moves to the start of the row.
+    const select = internals.handleSelectionMouseEvent.bind(this);
+    internals.handleSelectionMouseEvent = (event) => {
+      if (!event.release && (event.button & 32) === 0 && (event.button & 3) === 0)
+        this.lastPress = { row: event.y, col: event.x };
+      select(event);
+    };
+    // A selection outside the conversation stays in the area it began in, in what is highlighted and in what is
+    // copied: a floating panel's text (no border, padding or rows behind it), or one pane, row or field of the screen.
+    const columns = internals.getSelectionColumns.bind(this);
+    internals.getSelectionColumns = (line, row, selection, minColumn = 0, maxColumn = visibleWidth(line)) => {
+      // The press that began the drag, which may be the later end of the selection.
+      const anchor = internals.selectionAnchor ?? selection.start;
+      const box = anchor.scrollView ? undefined : this.selectionArea(this.lastPress ?? anchor);
+      if (!box) return columns(line, row, selection, minColumn, maxColumn);
+      if (row < box.top || row >= box.bottom) return { start: 0, end: 0 };
+      return columns(line, row, selection, Math.max(minColumn, box.left), Math.min(maxColumn, box.right));
+    };
+    // A drag in the empty space below a short conversation lands at the end of its last line, so it copies nothing
+    // rather than a scrap of that line.
+    const point = internals.getScrollSelectionPoint.bind(this);
+    internals.getScrollSelectionPoint = (view, x, y) => {
+      const found = point(view, x, y);
+      const layout = internals.currentLayout;
+      const box = layout && getScrollViewBox(layout, view);
+      const lines = box?.scrollContentLines;
+      if (!found || !box || !lines?.length || view.scrollTop + y - box.rect.y <= lines.length - 1) return found;
+      return { ...found, col: visibleWidth(lines[found.row] ?? '') };
+    };
+    // A double click on a web address takes all of it, not the piece between its slashes and question marks.
+    const word = internals.getWordSelection.bind(this);
+    internals.getWordSelection = (at) => {
+      const found = word(at);
+      const link = found && webAddressAt(stripTerminalSequences(internals.getSelectionSourceLine(at)), at.col);
+      return link ? { start: { ...at, col: link.start }, end: { ...at, col: link.end, boundary: true } } : found;
+    };
+  }
+  private readonly say: (message: string) => boolean;
+  private readonly links: { open(url: string, shown: boolean): void };
+  /** The screen cell of the last press that reached text selection. */
+  private lastPress: { row: number; col: number } | undefined;
+  private linkTimer: NodeJS.Timeout | undefined;
+  /**
+   * Copy and link notes go to the status row, one at a time, instead of stacking over the header and into copies.
+   * While an approval card holds the status row, they float as before.
+   */
+  override flash(message: string, durationMs?: number): void {
+    if (!this.say(message)) super.flash(message, durationMs);
+  }
+  /**
+   * A clicked link opens once the double-click time has passed with no second press, so a double click selects and
+   * copies it instead of opening it.
+   */
+  clickLink(url: string): void {
+    const press = this.lastPress;
+    clearTimeout(this.linkTimer);
+    this.linkTimer = setTimeout(() => {
+      if (this.lastPress === press) this.links.open(url, !!press && this.linkShown(url, press));
+    }, DOUBLE_CLICK_MS);
+    this.linkTimer.unref();
+  }
+  /** Whether a link shows where it goes: one OMS drew in its own panel, or one whose text is its address. */
+  private linkShown(url: string, press: { row: number; col: number }): boolean {
+    if (this.overlayAt(press)) return true;
+    const screen = this.getScreenLines();
+    let first = press.row;
+    while (first > 0 && linkCells(screen[first - 1] ?? '', url) !== '') first--;
+    let text = '';
+    for (let row = first; row < screen.length; row++) {
+      const cells = linkCells(screen[row] ?? '', url);
+      if (!cells) break;
+      text += cells.trim();
+    }
+    return text === url;
+  }
+  private overlayAt(point: { row: number; col: number }) {
+    return (this.internals().renderedOverlayLayouts ?? []).find(
+      (layout) =>
+        point.col >= layout.col &&
+        point.col < layout.col + layout.width &&
+        point.row >= layout.row &&
+        point.row < layout.row + layout.height,
+    );
+  }
+  /** A double click inside a link that wraps onto other rows copies the whole link, not the piece on one row. */
+  linkUnderWord(): string | undefined {
+    const internals = this.internals();
+    const bounds = internals.getSelectionBounds?.();
+    if (internals.selectionGranularity !== 'word' || !bounds || bounds.start.row !== bounds.end.row) return undefined;
+    const layout = internals.currentLayout;
+    const view = bounds.start.scrollView as ScrollView | undefined;
+    const line = view
+      ? layout && getScrollViewBox(layout, view)?.scrollContentLines?.[bounds.start.row]
+      : this.getScreenLines()[bounds.start.row];
+    const link = line && getOsc8LinkAtColumn(line, bounds.start.col);
+    const word =
+      line && stripTerminalSequences(sliceByColumn(line, bounds.start.col, bounds.end.col - bounds.start.col, true));
+    return link && word && /^https?:/i.test(link) && link !== word && link.includes(word) ? link : undefined;
   }
   /** The conversation's scroll view, set once it exists. */
   transcriptView: unknown;
+  private internals(): RendererInternals {
+    return this as unknown as RendererInternals;
+  }
   /** Whether the current selection began inside the conversation. The renderer keeps its bounds in a private method. */
   selectionStartsInTranscript(): boolean {
-    const bounds = (
-      this as unknown as { getSelectionBounds(): { start: { scrollView?: unknown } } | undefined }
-    ).getSelectionBounds?.();
+    const bounds = this.internals().getSelectionBounds?.();
     return !!bounds && this.transcriptView !== undefined && bounds.start.scrollView === this.transcriptView;
+  }
+  /**
+   * The area a selection begun at a screen cell keeps to: the text of the floating panel drawn there (inside a Panel's
+   * border and padding), or else the smallest part of the screen's layout under the cell.
+   */
+  private selectionArea(
+    point: SelectionPoint,
+  ): { top: number; bottom: number; left: number; right: number } | undefined {
+    const internals = this.internals();
+    const layouts = internals.renderedOverlayLayouts ?? [];
+    for (let index = layouts.length - 1; index >= 0; index--) {
+      const layout = layouts[index]!;
+      if (point.col < layout.col || point.col >= layout.col + layout.width) continue;
+      if (point.row < layout.row || point.row >= layout.row + layout.height) continue;
+      const inset = layout.entry.component instanceof Panel ? PANEL_INSET : 0;
+      return {
+        top: layout.row + (inset ? 1 : 0),
+        bottom: layout.row + layout.height - (inset ? 1 : 0),
+        left: layout.col + inset,
+        right: layout.col + layout.width - inset,
+      };
+    }
+    if (this.hasOverlay() || !internals.currentLayout) return undefined;
+    const area = getLayoutBoxesAt(internals.currentLayout, point.col, point.row)[0]?.clip;
+    return area && { top: area.y, bottom: area.y + area.height, left: area.x, right: area.x + area.width };
+  }
+  /** A conversation selection, with rows that soft wrapping split joined back into the lines they were. */
+  transcriptText(): string | undefined {
+    const internals = this.internals();
+    const bounds = internals.getSelectionBounds?.();
+    const layout = internals.currentLayout;
+    if (!bounds || !layout || !this.selectionStartsInTranscript()) return undefined;
+    const lines = getScrollViewBox(layout, bounds.start.scrollView as ScrollView)?.scrollContentLines;
+    if (!lines) return undefined;
+    const rows = [];
+    for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+      const raw = lines[row] ?? '';
+      const { start, end } = internals.getSelectionColumns(raw, row, bounds);
+      rows.push({
+        raw,
+        text: stripTerminalSequences(sliceByColumn(raw, start, Math.max(0, end - start), true)).trimEnd(),
+      });
+    }
+    return joinTranscriptRows(rows);
+  }
+  /** A selection inside one wrapped link (a long sign-in address) is copied as the whole address, without row breaks. */
+  wrappedLinkText(): string | undefined {
+    const internals = this.internals();
+    const bounds = internals.getSelectionBounds?.();
+    if (!bounds) return undefined;
+    // A selection in a scrolling view counts rows of its content; anywhere else, rows of the screen.
+    const view = bounds.start.scrollView as ScrollView | undefined;
+    const layout = internals.currentLayout;
+    const lines = view ? layout && getScrollViewBox(layout, view)?.scrollContentLines : this.getScreenLines();
+    if (!lines) return undefined;
+    const rows = [];
+    for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+      const line = lines[row] ?? '';
+      const { start, end } = internals.getSelectionColumns(line, row, bounds);
+      if (end <= start) continue;
+      const text = stripTerminalSequences(sliceByColumn(line, start, end - start, true));
+      // The link under the row's first character, past any indent.
+      rows.push({ text, link: getOsc8LinkAtColumn(line, start + text.length - text.trimStart().length) });
+    }
+    return joinWrappedLink(rows);
   }
   /** Rows painted last frame, by their unpainted text; most rows do not change between frames. */
   private painted = new Map<string, string>();
@@ -290,9 +570,33 @@ export async function runOmsInterface(
     version?: string;
     /** A folder chat's connectors (GitHub, Docker, AWS and more): the /connectors pane, their approvals and the sign-in tip. */
     connectors?: Connectors;
+    /** Opens a sign-in page or a clicked link: false when it was not tried. The browser by default. */
+    openUrl?: (url: string, failed: () => void) => boolean;
+    /** Writes copied text. The system clipboard by default. */
+    clipboard?: (text: string) => Promise<void>;
   } = {},
 ): Promise<void> {
   const terminal = options.terminal ?? new ProcessTerminal();
+  // Only the interface on this process's own terminal opens the browser; one drawn on a given terminal (a test) never does.
+  /** The last link with a hidden address that was clicked once, and when. */
+  let hiddenLink: { url: string; at: number } | undefined;
+  const openUrl =
+    options.openUrl ??
+    (options.terminal ? () => false : (url: string, failed: () => void) => openInBrowser(url, { failed }));
+  // As with the browser, the interface on a given terminal (a test) copies to nowhere unless it is given a clipboard.
+  const clipboard = options.clipboard ?? (options.terminal ? async () => {} : copyToClipboard);
+  /** The code editors copy and paste through the same clipboard when one is given; the system's otherwise. */
+  let editorCopied = '';
+  const editorClipboard: EditorClipboard | undefined =
+    options.clipboard || options.terminal
+      ? {
+          write: async (text) => {
+            editorCopied = text;
+            await clipboard(text);
+          },
+          read: async () => editorCopied || undefined,
+        }
+      : undefined;
   const display = { depth: detectColorDepth(), backdrop: options.background ?? 'theme' } as const;
   // A 16-color terminal cannot draw the tinted themes: it gets the Terminal theme, which uses the terminal's own colors.
   let theme = getTheme(display.depth === '16' ? 'terminal' : (options.theme ?? DEFAULT_THEME_ID), display);
@@ -310,6 +614,8 @@ export async function runOmsInterface(
   for (const id of Object.keys(TUI_KEYBINDINGS)) {
     if (id.startsWith('tui.altScreen.')) ownedBindings[id] = [];
   }
+  // Ctrl+Z undoes in every field, as it does in the composer and the editors; pi's own fields use only Ctrl+-.
+  ownedBindings['tui.editor.undo'] = ['ctrl+z', 'ctrl+-'];
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
   const finished = new Promise<void>((yes, no) => {
@@ -339,12 +645,20 @@ export async function runOmsInterface(
   /** Sandbox and connector approvals share one card above the composer, asked one at a time. */
   const approvals = createApprovalQueue({
     changed: () => syncApprovalUi(),
+    // A card that comes up while the person is typing their next message would take the next letter as its answer.
+    shown: () => {
+      if (Date.now() - typedAt < APPROVAL_GUARD_MS * 2) typingGuardUntil = Date.now() + APPROVAL_GUARD_MS;
+    },
     answered: () => {
-      approvalGuardUntil = Date.now() + 700;
+      approvalGuardUntil = Date.now() + APPROVAL_GUARD_MS;
     },
   });
   /** A card that appears right after an answer ignores Allow until this time, so a repeated key cannot approve it unseen. */
   let approvalGuardUntil = 0;
+  /** A card that came up mid-typing ignores all its letters until this time, so "can you" cannot answer it. */
+  let typingGuardUntil = 0;
+  /** When the person last typed a character anywhere (the composer, an editor, the shell); Enter ends the typing. */
+  let typedAt = 0;
   /** The card on screen: how far its command is scrolled, and whether its last row has been shown (Allow opens then). */
   let approvalShown:
     { shown: NonNullable<ReturnType<typeof approvals.current>>; offset: number; read: boolean } | undefined;
@@ -406,6 +720,35 @@ export async function runOmsInterface(
       }
       return component;
     },
+    {
+      open(url, shown) {
+        let address: URL;
+        try {
+          address = new URL(url);
+        } catch {
+          return;
+        }
+        // Only a web link opens from a click: a file:// path from a tool row, or any other scheme, does nothing.
+        if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) return;
+        // A link whose text hides its address (one the model wrote, say) names it first; a second click opens it.
+        if (!shown && !(hiddenLink?.url === url && Date.now() - hiddenLink.at < HIDDEN_LINK_MS)) {
+          hiddenLink = { url, at: Date.now() };
+          renderer.flash(`That link goes to ${singleLine(url, 160)} · click it again to open`);
+          return;
+        }
+        hiddenLink = undefined;
+        const failed = () => renderer.flash("Couldn't open a browser · select the link to copy it");
+        if (openUrl(url, failed)) renderer.flash(`Opening ${address.host}…`);
+        else renderer.flash('No browser here · select the link to copy it');
+      },
+      copy: clipboard,
+      // The status row is the approval card's while one is up; the note then floats as pi draws it.
+      say: (message) => {
+        if (approvals.current() || confirmation) return false;
+        toast(message);
+        return true;
+      },
+    },
   );
   const requestRender = () => {
     if (!disposed) renderer.requestRender();
@@ -435,13 +778,18 @@ export async function runOmsInterface(
     focus !== 'terminal' &&
     !externalCancellation &&
     (active ? active.cancellable && !active.cancellation : true);
+  /** Copy as a mouse selection in the conversation does, with the same note. */
+  const copyAndFlash = (text: string) =>
+    void copySelectionText(text, false, clipboard).then((result) =>
+      renderer.flash(result === true ? 'Copied!' : typeof result === 'string' ? result : 'Copy failed'),
+    );
   const input = createFileEditorPane(
     '',
     () => {
       if (input.document.text !== dismissedCommands) dismissedCommands = undefined;
       requestRender();
     },
-    { wrap: true },
+    { wrap: true, copyOnSelect: copyAndFlash },
   );
   const ide = new WorkbenchIde(harness, {
     theme: () => theme!,
@@ -467,7 +815,9 @@ export async function runOmsInterface(
     awaiting: () => !!approvals.current(),
     startedAt: Date.now(),
     connectors: () => sidebarSection(options.connectors, () => openConnectors()),
-    copy: (text) => void copySelectionText(text, false),
+    copy: (text) => void copySelectionText(text, false, clipboard),
+    copyOnSelect: copyAndFlash,
+    ...(editorClipboard ? { clipboard: editorClipboard } : {}),
     focusChanged: () => {
       if (view === 'workbench' && focus === 'editor') setFocus('editor');
     },
@@ -837,6 +1187,8 @@ export async function runOmsInterface(
               : {}),
             selectTheme: changeTheme,
             previewTheme,
+            copyAuthUrl: clipboard,
+            openUrl,
           });
     if (draft !== undefined) clearDraft(draft);
     notice = '';
@@ -857,6 +1209,7 @@ export async function runOmsInterface(
       close: closeSetup,
       bodyRows: () => setupPanel.bodyRows(),
       tip: () => connectorTip('login'),
+      copy: clipboard,
     });
     clearDraft(draft);
     showPanel(pane);
@@ -869,6 +1222,8 @@ export async function runOmsInterface(
       render: requestRender,
       close: closeSetup,
       bodyRows: () => setupPanel.bodyRows(),
+      openUrl,
+      copy: clipboard,
     });
     clearDraft(draft);
     notice = '';
@@ -902,7 +1257,7 @@ export async function runOmsInterface(
   }
   function openPalette(prefill?: string): void {
     if (setup) closeSetup();
-    setPalette(paletteInput && prefill === undefined ? undefined : new Input({ prompt: `${glyphs.prompt} ` }));
+    setPalette(paletteInput && prefill === undefined ? undefined : new LineInput({ prompt: `${glyphs.prompt} ` }));
     paletteInput?.handleInput('/');
     if (prefill !== undefined && paletteInput) {
       paletteInput.setValue(prefill.startsWith('/') ? prefill : `/${prefill}`);
@@ -1966,7 +2321,16 @@ export async function runOmsInterface(
     try {
       repairHiddenFocus();
       if (isKeyRelease(data)) return { consume: true };
+      // Any key but Ctrl+C drops a finished mouse selection (it was copied on release), so a later Ctrl+C cancels.
+      if (!matchesKey(data, 'ctrl+c') && renderer.hasActiveSelection()) {
+        renderer.resetTextSelection();
+        requestRender();
+      }
       const pending = approvals.current();
+      // An approval card that comes up mid-word holds off its letter keys; one that comes up after Enter does not.
+      // Keys that answer a card are not typing.
+      if (!pending && matchesKey(data, 'enter')) typedAt = 0;
+      else if (!pending && !/[\x00-\x1f\x7f]/.test(decodeKittyPrintable(data) ?? data)) typedAt = Date.now();
       if (pending) {
         const scroll = matchesKey(data, 'up')
           ? -1
@@ -1986,12 +2350,21 @@ export async function runOmsInterface(
           view.offset = Math.max(0, Math.min(approvalMaxOffset(), view.offset + scroll));
           approvalRead();
           requestRender();
+        } else if (Date.now() < typingGuardUntil && !/[\x00-\x1f\x7f]/.test(decodeKittyPrintable(data) ?? data)) {
+          // Letters typed on into a card that came up mid-typing answer nothing, and keep it waiting until the typing
+          // stops for a moment; Esc still denies at once.
+          typingGuardUntil = Date.now() + APPROVAL_GUARD_MS;
         } else if (data.toLowerCase() === 'y' || (data.toLowerCase() === 's' && pending.session))
           answerApproval(data.toLowerCase() as 'y' | 's');
         else if (data.toLowerCase() === 'n' || matchesKey(data, 'escape')) answerApproval('n');
         else if (matchesKey(data, 'ctrl+q')) {
           pending.answer(false);
           quit();
+        } else if (matchesKey(data, 'ctrl+c') && renderer.hasActiveSelection()) {
+          // A selection (the command on the card, say) is copied; the card stays.
+          void renderer.copyActiveSelectionToClipboard();
+          renderer.resetTextSelection();
+          requestRender();
         } else if (matchesKey(data, 'ctrl+c')) {
           // Ctrl+C cancels the work that is waiting on the answer.
           pending.answer(false);
@@ -2015,8 +2388,43 @@ export async function runOmsInterface(
         quit();
         return { consume: true };
       }
+      const ctrlC = matchesKey(data, 'ctrl+c');
+      // A selection just made on screen: Ctrl+C copies it again and drops it, whatever has focus (an editor would copy
+      // its own line over it, a shell would get an interrupt). Any other key drops a selection, so this one is fresh.
+      if (ctrlC && renderer.hasActiveSelection()) {
+        void renderer.copyActiveSelectionToClipboard();
+        renderer.resetTextSelection();
+        disarmQuit();
+        requestRender();
+        return { consume: true };
+      }
       // Ctrl+C belongs to the shell and the editor when they have focus; anywhere else it cancels work, and twice quits.
-      const interruptKey = matchesKey(data, 'ctrl+c') && focus !== 'terminal' && focus !== 'editor';
+      let interruptKey = ctrlC && focus !== 'terminal' && focus !== 'editor';
+      // Text selected in the composer is copied when nothing is running; running work is stopped first.
+      const draftSelection =
+        interruptKey && focus === 'input' && !setup && !paletteInput && !canInterrupt()
+          ? input.document.selectedText
+          : '';
+      if (draftSelection) {
+        copyAndFlash(draftSelection);
+        input.document.select(input.document.cursor, input.document.cursor);
+        disarmQuit();
+        requestRender();
+        return { consume: true };
+      }
+      if (ctrlC && (paletteInput || setup)) {
+        if (interruptKey && canInterrupt()) {
+          // Work is running: Ctrl+C stops it, and the palette goes with it.
+          if (paletteInput) {
+            setPalette(undefined);
+            setFocus(focus);
+          }
+        } else {
+          // Nothing to stop: Ctrl+C backs out as Esc does; the quit warning would be hidden behind the palette or panel.
+          data = '\x1b';
+          interruptKey = false;
+        }
+      }
       if (!interruptKey) disarmQuit();
       if (discardConfirmed) notice = '';
       discardConfirmed = false;
@@ -2049,7 +2457,9 @@ export async function runOmsInterface(
         quit();
         return { consume: true };
       }
-      if (matchesKey(data, 'ctrl+k') || matchesKey(data, 'alt+/') || slashNavigation) {
+      // In a sign-in field Ctrl+K edits (it deletes to the end), instead of closing the sign-in for the palette.
+      const fieldOwnsCtrlK = setup instanceof SetupPane && setup.typing;
+      if ((matchesKey(data, 'ctrl+k') && !fieldOwnsCtrlK) || matchesKey(data, 'alt+/') || slashNavigation) {
         openPalette();
         return { consume: true };
       }
@@ -2075,12 +2485,7 @@ export async function runOmsInterface(
           if (draft.startsWith('/')) submit(draft, true);
         } else {
           paletteInput.handleInput(data);
-          paletteInput.setValue(
-            paletteInput
-              .getValue()
-              .replace(/[\r\n]/g, ' ')
-              .slice(0, 1024),
-          );
+          if (paletteInput.getValue().length > 1024) paletteInput.setValue(paletteInput.getValue().slice(0, 1024));
         }
         requestRender();
         return { consume: true };
@@ -2164,7 +2569,16 @@ export async function runOmsInterface(
       }
       // Paste is handled only by the shared lossless editor, never parsed as an action.
       if (data.startsWith('\x1b[200~')) {
-        if (focus === 'input') input.focus.handleInput?.(data);
+        // The composer refuses a paste over its limit; say so, since an empty composer would show nothing.
+        if (focus === 'input' && Buffer.byteLength(data, 'utf8') - 12 > MAX_DOCUMENT_BYTES)
+          setNotice('That paste is over 64 KiB · save it to a file and mention the path');
+        else if (focus === 'input') input.focus.handleInput?.(data);
+        return { consume: true };
+      }
+      // Ctrl+J is a new line in the composer, as in the shell, even with the command menu open, where a plain line feed
+      // would otherwise read as Enter; kitty-protocol terminals send it as its own key.
+      if (focus === 'input' && (data === '\n' || matchesKey(data, 'ctrl+j'))) {
+        input.focus.handleInput?.('\r');
         return { consume: true };
       }
       const commands = currentCommands();

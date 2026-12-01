@@ -4,6 +4,9 @@ import { TerminalView } from './terminal-view.ts';
 import { colorText, type OmsTheme } from './theme.ts';
 
 import { displayText } from './transcript.ts';
+
+const PASTE_REFUSED = 'Paste over 64 KiB not sent';
+
 interface TerminalPaneOptions {
   theme: () => OmsTheme;
   columns: () => number;
@@ -136,6 +139,11 @@ export class TerminalPane {
           requestRender: this.options.render,
           requestFocus: this.options.requestFocus,
           input: (data) => {
+            // The refused-paste note goes once the person sends something else.
+            if (this.message === PASTE_REFUSED) {
+              this.message = '';
+              this.options.render();
+            }
             try {
               terminal.write(Buffer.from(data, 'utf8'));
             } catch (error) {
@@ -153,6 +161,10 @@ export class TerminalPane {
               this.state = 'cleaning up';
               this.layout();
             }
+          },
+          refused: () => {
+            this.message = PASTE_REFUSED;
+            this.options.render();
           },
         });
         this.pane = pane;
