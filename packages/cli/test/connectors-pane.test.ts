@@ -5,8 +5,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { chatFixture, clickText, quit, start } from '../test-support/fake-session.ts';
 import { createConnectors, type Connectors } from '../src/connectors/runtime.ts';
+import { ConnectorsPane } from '../src/tui/connectors.ts';
+import { getTheme } from '../src/tui/theme.ts';
 import type { HostResult, HostRun } from '../src/connectors/host.ts';
 import type { SpawnLike } from '../src/connectors/signin.ts';
 
@@ -36,6 +39,7 @@ async function open(
     run?: HostRun;
     spawn?: SpawnLike;
     before?: (stateRoot: string) => void;
+    openUrl?: (url: string, failed: () => void) => boolean;
   } = {},
 ) {
   const stateRoot = root();
@@ -53,12 +57,19 @@ async function open(
   f.harness.setHostApproval = (handler) => {
     hostApproval = handler as typeof hostApproval;
   };
-  const session = start(f.harness, options.columns ?? 100, options.rows ?? 30, { connectors });
+  // Copies land here, never on the system clipboard.
+  const copied: string[] = [];
+  const session = start(f.harness, options.columns ?? 100, options.rows ?? 30, {
+    connectors,
+    openUrl: options.openUrl ?? (() => false),
+    clipboard: async (text) => void copied.push(text),
+  });
   await session.terminal.until((s) => s.includes('/ commands'));
   return {
     ...session,
     f,
     connectors,
+    copied,
     stateRoot,
     hostApproval: () => hostApproval!,
     cleanup: () => rmSync(stateRoot, { recursive: true, force: true }),
@@ -161,6 +172,31 @@ test('the mouse selects a row, and the mark at the start of a row is its switch'
   }
 });
 
+test('text in the pane can be dragged over and copied; a press off the rows does not swallow it', async () => {
+  const s = await open();
+  try {
+    await command(s, '/connectors');
+    const screen = await s.terminal.until((text) => text.includes('Read pull requests, issues and CI'));
+    const rows = screen.split('\n');
+    const y = rows.findIndex((row) => row.includes('Read pull requests'));
+    const x = rows[y]!.indexOf('Read pull requests');
+    // The selection takes the cell under the pointer, so it ends on the last letter.
+    const end = x + 'Read pull requests'.length - 1;
+    s.terminal.send(`\x1b[<0;${x + 1};${y + 1}M`);
+    s.terminal.send(`\x1b[<32;${x + 6};${y + 1}M`);
+    s.terminal.send(`\x1b[<32;${end + 1};${y + 1}M`);
+    s.terminal.send(`\x1b[<0;${end + 1};${y + 1}m`);
+    await s.terminal.until(() => s.copied.length === 1);
+    assert.equal(s.copied[0], 'Read pull requests');
+    // The rows still answer a click.
+    clickText(s.terminal, await s.terminal.screen(), 'Docker');
+    await s.terminal.until((text) => /› .*Docker/.test(text));
+  } finally {
+    await s.close();
+    s.cleanup();
+  }
+});
+
 test('R checks again and picks up a sign-in made elsewhere', async () => {
   let signedIn = false;
   const m = machine({
@@ -184,7 +220,7 @@ test('R checks again and picks up a sign-in made elsewhere', async () => {
   }
 });
 
-test('Enter signs in on this machine: the code is shown, copied on request, and a finished sign-in turns the connector on', async () => {
+test('Enter signs in on this machine: the code is shown, then its page opens once, and a finished sign-in turns the connector on', async () => {
   let signedIn = false;
   const m = machine({
     gh: (args) =>
@@ -203,15 +239,32 @@ test('Enter signs in on this machine: the code is shown, copied on request, and 
     spawned.push([file, args]);
     return child;
   }) as unknown as SpawnLike;
-  const s = await open({ run: m.run, spawn });
+  const opened: string[] = [];
+  const s = await open({
+    run: m.run,
+    spawn,
+    openUrl: (link) => {
+      opened.push(link);
+      return true;
+    },
+  });
   try {
     await command(s, '/connectors');
     await s.terminal.until((text) => text.includes('needs a sign-in') && text.includes('Enter sign in'));
     s.terminal.send('\r');
     await s.terminal.until((text) => text.includes('Sign in to GitHub'));
-    stderr.emit('data', '! First copy your one-time code: ABCD-1234\nOpen https://github.com/login/device\n');
-    const screen = await s.terminal.until((text) => text.includes('Code: ABCD-1234'));
-    assert.match(screen, /https:\/\/github\.com\/login\/device/);
+    // What gh prints with pipes instead of a terminal: the code, then the address it never opens itself.
+    stderr.emit('data', '! First copy your one-time code: ABCD-1234\n');
+    await s.terminal.until((text) => text.includes('Code: ABCD-1234'));
+    assert.deepEqual(opened, [], 'nothing opens before the address is known');
+    stderr.emit('data', 'Open this URL to continue in your web browser: https://github.com/login/device\n');
+    const screen = await s.terminal.until((text) => text.includes('https://github.com/login/device'));
+    assert.deepEqual(opened, ['https://github.com/login/device']);
+    stderr.emit('data', 'Open this URL to continue in your web browser: https://github.com/login/device\n');
+    await flush();
+    assert.deepEqual(opened, ['https://github.com/login/device'], 'opened once');
+    // With a code, Ctrl+X copies the code, and the heading says so.
+    assert.match(screen, /Opened in your browser: enter the code below there · Ctrl\+X copies the code/);
     assert.match(screen.replace(/[│\s]+/g, ' '), /Never approve a code someone sent you/);
     assert.match(screen, /Ctrl\+X copy code · Esc cancel/);
     assert.deepEqual(spawned, [
@@ -422,5 +475,162 @@ test('the connectors panel never covers the composer or the status row', async (
       await s.close();
       s.cleanup();
     }
+  }
+});
+
+test('a hosted connector opens its sign-in page in the browser once', async () => {
+  const opened: string[] = [];
+  const url = `https://mcp.example.com/authorize?state=${'x'.repeat(120)}`;
+  const s = await open({
+    rows: 40,
+    openUrl: (link) => {
+      opened.push(link);
+      return true;
+    },
+  });
+  try {
+    s.connectors.signIn = async (_id, ui) => {
+      ui.show({ url });
+      ui.show({ url });
+      await new Promise((resolve) => ui.signal.addEventListener('abort', resolve));
+      return { outcome: 'cancelled', message: 'Cancelled.' };
+    };
+    await command(s, '/connectors');
+    const list = await s.terminal.until((text) => text.includes('Linear'));
+    clickText(s.terminal, list, 'Linear');
+    s.terminal.send('\r');
+    const screen = await s.terminal.until((text) => text.includes('Opened in your browser'));
+    assert.deepEqual(opened, [url]);
+    assert.ok(screen.includes('https://mcp.example.com/authorize'));
+    s.terminal.send('\x1b');
+    await s.terminal.until((text) => !text.includes('Opened in your browser'));
+  } finally {
+    await s.close();
+    s.cleanup();
+  }
+});
+
+test('during a sign-in, notices show in the input row and replace any notice from before', async () => {
+  let failed: (() => void) | undefined;
+  const s = await open({
+    rows: 40,
+    openUrl: (_link, fail) => {
+      failed = fail;
+      return true;
+    },
+  });
+  try {
+    s.connectors.signIn = async (_id, ui) => {
+      ui.show({ url: 'https://mcp.example.com/authorize?state=x' });
+      await new Promise((resolve) => ui.signal.addEventListener('abort', resolve));
+      return { outcome: 'cancelled', message: 'Cancelled.' };
+    };
+    await command(s, '/connectors');
+    const list = await s.terminal.until((text) => /Linear +off · needs a sign-in/.test(text));
+    clickText(s.terminal, list, 'Linear');
+    s.terminal.send('a');
+    await s.terminal.until((text) => text.includes('Turn it on first'));
+    s.terminal.send('\r');
+    let screen = await s.terminal.until((text) => text.includes('Opened in your browser · Ctrl+X copies the link'));
+    assert.match(screen, /Waiting for you to finish in the browser/);
+    assert.doesNotMatch(screen, /Turn it on first/);
+    failed!();
+    screen = await s.terminal.until((text) => text.includes("Couldn't open a browser"));
+    assert.match(screen, /Open the sign-in page · Ctrl\+X copies the link/);
+    s.terminal.send('\x1b');
+    await s.terminal.until((text) => text.includes('Cancelled.'));
+  } finally {
+    await s.close();
+    s.cleanup();
+  }
+});
+
+/** The connectors pane on its own, with Linear's sign-in started; it waits until cancelled. */
+async function hostedSignIn(url: string, reachable: () => boolean) {
+  const stateRoot = root();
+  const connectors = createConnectors({ stateRoot, folder: '/work', env: {}, run: machine().run });
+  await connectors.detect();
+  let aborted = false;
+  connectors.signIn = async (_id, ui) => {
+    ui.show({ url });
+    await new Promise((resolve) => ui.signal.addEventListener('abort', resolve));
+    aborted = true;
+    return { outcome: 'cancelled', message: 'Cancelled.' };
+  };
+  let closed = 0;
+  const copied: string[] = [];
+  const pane = new ConnectorsPane(chatFixture().harness, connectors, {
+    theme: () => getTheme('gruvbox')!,
+    render() {},
+    close: () => closed++,
+    reachable,
+    copy: async (text) => void copied.push(text),
+  });
+  const body = () => stripTerminalSequences(pane.body.render(92).join('\n'));
+  for (let i = 0; i < 10 && !/› .*Linear/.test(body()); i++) pane.handleInput('\x1b[B');
+  pane.handleInput('\r');
+  return {
+    pane,
+    body,
+    copied,
+    aborted: () => aborted,
+    closed: () => closed,
+    cleanup: () => {
+      pane.dispose();
+      rmSync(stateRoot, { recursive: true, force: true });
+    },
+  };
+}
+
+test('away from this machine, a hosted sign-in says to forward its loopback port first', async () => {
+  const loopback = `https://mcp.example.com/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/callback')}`;
+  for (const [url, reachable, shown] of [
+    [loopback, false, true],
+    [loopback, true, false],
+    ['https://mcp.example.com/authorize?state=x', false, false],
+  ] as const) {
+    const f = await hostedSignIn(url, () => reachable);
+    try {
+      const screen = f.body();
+      assert.match(screen, /Sign in to Linear/);
+      assert.equal(
+        screen.includes('On another computer? Forward the port first: ssh -L 53682:127.0.0.1:53682 <this machine>'),
+        shown,
+        `${url} reachable=${reachable}`,
+      );
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
+test('a hosted sign-in has no code, so no code warning; Ctrl+X copies its link through the given clipboard', async () => {
+  const url = 'https://mcp.example.com/authorize?state=x';
+  const f = await hostedSignIn(url, () => true);
+  try {
+    assert.match(f.body(), /Open the sign-in page · Ctrl\+X copies the link/);
+    assert.doesNotMatch(f.body(), /Never approve a code/);
+    f.pane.handleInput('\x18');
+    await flush();
+    assert.deepEqual(f.copied, [url]);
+    assert.match(f.pane.input.render(92).join(''), /Link copied\./);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('Ctrl+C cancels a running sign-in, then closes the pane, as Esc does', async () => {
+  const f = await hostedSignIn('https://mcp.example.com/authorize?state=x', () => true);
+  try {
+    assert.match(f.body(), /Sign in to Linear/);
+    f.pane.handleInput('\x03');
+    await flush();
+    assert.equal(f.aborted(), true);
+    assert.equal(f.closed(), 0);
+    assert.doesNotMatch(f.body(), /Sign in to Linear/);
+    f.pane.handleInput('\x03');
+    assert.equal(f.closed(), 1);
+  } finally {
+    f.cleanup();
   }
 });

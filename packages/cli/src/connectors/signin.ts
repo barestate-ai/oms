@@ -56,8 +56,9 @@ const WAIT_FOR_CODE_MS = 20_000;
 const WAIT_FOR_PERSON_MS = 5 * 60_000;
 
 /**
- * Run `<program> auth login --web` on the host and hand its code and address to `show`. The tool opens the browser itself
- * once it is told to continue; its credentials go to its own store, never to OMS. Escape (the signal) stops it.
+ * Run `<program> auth login --web` on the host and hand its code and address to `show`. Its stdio is pipes, not a
+ * terminal, so gh only prints the address and never opens a browser: the caller opens it (glab --web opens its own).
+ * The credentials go to the tool's own store, never to OMS. Escape (the signal) stops it.
  */
 export function signInWithCli(options: {
   program: string;
@@ -105,7 +106,7 @@ export function signInWithCli(options: {
         last = JSON.stringify(info);
         options.show(info);
       }
-      // gh waits for Enter before it opens the browser.
+      // gh on a terminal waits for Enter here; without one it does not, and the extra line is harmless.
       if (info.code && !continued) {
         continued = true;
         child.stdin?.write('\n');

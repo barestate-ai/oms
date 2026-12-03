@@ -451,7 +451,8 @@ test('picker page navigation reaches catalog boundaries without wrapping at a na
   }
 });
 
-for (const dismissal of ['\x1b', '\x0b']) {
+// Esc, and Ctrl+C, which backs out of a panel as Esc does. Ctrl+K belongs to the field while a prompt is open.
+for (const dismissal of ['\x1b', '\x03']) {
   test(`narrow setup dismissal ${JSON.stringify(dismissal)} preserves the draft without leaking keys into undo`, async () => {
     const f = fixture();
     f.model(false);
@@ -465,15 +466,11 @@ for (const dismissal of ['\x1b', '\x0b']) {
       await terminal.until((screen) => screen.includes('Local provider'));
       terminal.send('other');
       terminal.send('\r');
-      await terminal.until((screen) => screen.includes('Secret:') && screen.includes('other'));
+      await terminal.until((screen) => screen.includes('Secret:') && screen.includes('Other provider'));
       terminal.send(`\x1b[200~${secret}\x1b[201~`);
       await terminal.until((screen) => screen.includes('••••'));
       assert.equal(terminal.output.includes(secret), false);
       terminal.send(dismissal);
-      if (dismissal === '\x0b') {
-        await terminal.until((screen) => screen.includes('/workbench'));
-        terminal.send('\x1b');
-      }
       await terminal.until((screen) => screen.includes('retain draft 界🙂'));
       terminal.send('\x1a');
       await terminal.screen();
@@ -3415,7 +3412,7 @@ test('/help is a short list with one entry for leaving, and /help keys has the r
     assert.match(help, /ctrl\+c +cancel · twice to quit/);
     terminal.send('/help keys');
     terminal.send('\r');
-    const keys = await terminal.until((s) => s.includes('clear the field'));
+    const keys = await terminal.until((s) => s.includes('copy a sign-in link or code'));
     for (const key of ['f3', 'f4', 'f8', 'pgup pgdn', 'ctrl+q']) assert.ok(keys.includes(key), key);
     assert.doesNotMatch(keys, /\bf2\b/, 'a chat has no requirements panel');
   } finally {

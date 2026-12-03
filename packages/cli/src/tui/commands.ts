@@ -184,10 +184,12 @@ export function keysHelp(kind: 'task' | 'chat' = 'task'): string {
       ['/terminal stop', 'end the shell'],
     ]),
     '',
-    'Sign-in',
+    'Typing',
     keyTable([
-      ['ctrl+x', 'copy the link or code'],
-      ['ctrl+u', 'clear the field'],
+      ['alt+← →', 'move a word · alt+backspace deletes one (ctrl+w outside the editor)'],
+      ['ctrl+u', 'delete to the line start (clears a field) · ctrl+e: end'],
+      ['drag', "select and copy · shift+drag (option+drag in iTerm2) for the terminal's own"],
+      ['ctrl+x', 'copy a sign-in link or code · click a web address to open it'],
     ]),
   ].join('\n');
 }
