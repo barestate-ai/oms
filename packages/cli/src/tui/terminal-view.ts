@@ -57,6 +57,8 @@ export interface TerminalViewOptions {
   requestFocus?: () => void;
   input: (data: string) => void;
   resize: (columns: number, rows: number) => void;
+  /** Input too big to send (a paste over 64 KiB) was dropped. */
+  refused?: () => void;
 }
 
 /** Child bytes end here: only parsed cells and locally generated SGR leave this component. */
@@ -169,7 +171,8 @@ export class TerminalView implements Component, Focusable {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (!this.options.requestFocus || this.disposed || event.button !== 'left' || event.type !== 'press')
+    // A press is left to the screen, so a drag selects and copies output; a click without a drag focuses the shell.
+    if (!this.options.requestFocus || this.disposed || event.button !== 'left' || event.type !== 'click')
       return undefined;
     this.options.requestFocus();
     return { handled: true, focus: true };
@@ -194,7 +197,11 @@ export class TerminalView implements Component, Focusable {
 
   handleInput(data: string): void {
     if (this.disposed || isKeyRelease(data) || this.scrollKey(data)) return;
-    if (this.inputClosed || Buffer.byteLength(data) > MAX_TERMINAL_INPUT_BYTES) return;
+    if (this.inputClosed) return;
+    if (Buffer.byteLength(data) > MAX_TERMINAL_INPUT_BYTES) {
+      this.options.refused?.();
+      return;
+    }
     this.view.scrollToEnd();
     if (data.length === 1 && /[\x00-\x1f\x7f]/.test(data)) {
       this.terminal.input(data, true);
