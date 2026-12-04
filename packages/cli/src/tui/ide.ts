@@ -67,6 +67,8 @@ export interface IdeOptions {
   awaiting: () => boolean;
   startedAt: number;
   copy: (text: string) => void;
+  /** Text selected with the mouse in a code editor, copied as a selection anywhere else on screen is. */
+  copyOnSelect?: (text: string) => void;
   /** The editor changed which file is active, or a buffer was rebuilt. */
   focusChanged: () => void;
   clipboard?: EditorClipboard;
@@ -157,6 +159,7 @@ export class WorkbenchIde {
       rows: () => options.viewport().rows,
       root: harness.root,
       clipboard: options.clipboard,
+      copyOnSelect: options.copyOnSelect,
       notice: (message, kind) => options.notice(message, kind),
       focusChanged: options.focusChanged,
       requestFocus: () => {

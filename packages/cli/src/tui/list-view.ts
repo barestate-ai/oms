@@ -138,10 +138,9 @@ export class ListView {
     return true;
   }
 
+  /** A press is left to the screen, so a drag selects and copies row text; a click without a drag picks the row. */
   private mouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.button !== 'left') return undefined;
-    if (event.type === 'press') return { handled: true, focus: true };
-    if (event.type !== 'click') return undefined;
+    if (event.button !== 'left' || event.type !== 'click') return undefined;
     this.options.requestFocus?.();
     const item = this.lastItems[event.y];
     if (item && !item.inert) {

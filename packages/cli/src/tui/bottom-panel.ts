@@ -307,14 +307,11 @@ export class BottomPanel {
       .map((line) => truncateToWidth(' ' + line.replace(/\t/g, '    '), width, ''));
   }
 
+  /** A press is left to the screen, so a drag selects and copies the output; a click without a drag focuses the tab. */
   private outputMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.button !== 'left') return undefined;
-    if (event.type === 'press') return { handled: true, focus: true };
-    if (event.type === 'click') {
-      this.options.requestFocus('output');
-      return { handled: true, focus: true };
-    }
-    return undefined;
+    if (event.button !== 'left' || event.type !== 'click') return undefined;
+    this.options.requestFocus('output');
+    return { handled: true, focus: true };
   }
 
   // ------------------------------------------------------------------------------------------------ header

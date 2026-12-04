@@ -145,22 +145,24 @@ test('prose is indented under the glyph column, with bold headings, muted bullet
   assert.ok(!h1.conversation.render(60)[0]!.includes('\x1b[4m'), 'and not underlined');
 });
 
-test('a code block sits on the surface with its language at the right and no fences', () => {
+test('a code block sits on the surface under a row with its language, and no fences', () => {
   const s = session();
   s.reply([{ type: 'text', text: 'Here:\n\n```rust\nlet x = 1;\n  let y = 2;\n```\nDone.' }]);
   const lines = s.conversation.render(40);
   const text = plain(lines);
   assert.deepEqual(text.slice(0, 2), ['  Here:', '']);
-  assert.match(text[2]!, /^ {2} let x = 1;\s+rust$/);
-  assert.equal(text[3], '     let y = 2;');
-  assert.equal(text[4], '');
-  assert.equal(text[5], '  Done.');
+  assert.equal(text[2], '   rust', 'the language has a row of its own, so copied code does not carry it');
+  assert.equal(text[3], '   let x = 1;');
+  assert.equal(text[4], '     let y = 2;');
+  assert.equal(text[5], '');
+  assert.equal(text[6], '  Done.');
   assert.ok(!text.join('\n').includes('```'));
-  for (const row of lines.slice(2, 4)) {
+  for (const row of lines.slice(2, 5)) {
     assert.ok(row.includes(bg('surface')), 'code rows are on the surface');
     assert.equal(visibleWidth(row), 40);
   }
-  assert.ok(lines[2]!.includes(fg('syntaxKeyword') + 'let'), 'and highlighted');
+  assert.ok(lines[2]!.includes(fg('faint') + 'rust'), 'the language is faint');
+  assert.ok(lines[3]!.includes(fg('syntaxKeyword') + 'let'), 'and the code highlighted');
 });
 
 test('an unfinished code block while the answer streams draws as an open block', () => {
@@ -169,7 +171,7 @@ test('an unfinished code block while the answer streams draws as an open block',
   s.accept({ type: 'message_start', message: partial });
   const lines = plain(s.conversation.render(40));
   assert.equal(lines[0], '  Code:');
-  assert.match(lines[2]!, /^ {2} const a = 1;\s+ts$/);
+  assert.deepEqual(lines.slice(2), ['   ts', '   const a = 1;']);
 });
 
 test('a link carries its address as an OSC 8 hyperlink when the terminal can follow it, in text when it cannot', () => {
@@ -340,6 +342,19 @@ test('a running read group says Exploring, a lone read is not grouped, and a fai
   assert.deepEqual(plain(lines), ['● Read  a.rs', '  ⎿  1 line', '', '● Read  b.rs', '  ⎿  ENOENT: no such file']);
   assert.ok(lines[3]!.startsWith(fg('error') + '●'));
   assert.ok(lines[4]!.includes(fg('error') + 'ENOENT'));
+});
+
+test('a file path in a tool row is not a link, so a click on it opens the row', () => {
+  try {
+    setCapabilityOverrides({ hyperlinks: true });
+    const s = session();
+    s.run('r1', 'read', { path: 'programs/rent/src/lib.rs' }, 'a\nb');
+    const row = s.conversation.render(80)[0]!;
+    assert.equal(plain([row])[0], '● Read  programs/rent/src/lib.rs');
+    assert.ok(!row.includes('\x1b]8;'), 'no OSC 8 link');
+  } finally {
+    resetCapabilitiesCache();
+  }
 });
 
 test('a call that is not read-only ends the group', () => {
@@ -682,14 +697,20 @@ test('scrolled up, new output shows a ▼ chip over the bottom row until the vie
   assert.equal(s.conversation.withNewOutput(next, view, 40), next, 'back at the end: seen');
 });
 
-test('copying drops the glyph gutters and the hanging indent, and leaves other text alone', () => {
+test('copying drops the glyph gutters and the hanging indent, and the indent every row was drawn with', () => {
   assert.equal(copyableText(' ❯ Add a vault'), 'Add a vault');
   assert.equal(
     copyableText('● Ran  anchor test  exit 1\n  ⎿  Compiling\n     Error: x\n\n  Plain prose\n  continues'),
     'Ran  anchor test  exit 1\nCompiling\nError: x\n\nPlain prose\ncontinues',
   );
-  const code = '    fn main() {\n        1\n    }';
-  assert.equal(copyableText(code), code, 'selected code keeps its indentation');
+  assert.equal(copyableText('  Alpha bravo\n  quebec'), 'Alpha bravo\nquebec', 'prose loses its indent');
+  assert.equal(copyableText('bravo\n  quebec'), 'bravo\nquebec', 'a selection may start mid-row');
+  assert.equal(copyableText('   const a = 1;'), 'const a = 1;', 'a lone row loses all of its indent');
+  assert.equal(
+    copyableText('   fn main() {\n       1\n   }'),
+    'fn main() {\n    1\n}',
+    'selected code loses the indent it was drawn with and keeps its own',
+  );
 });
 
 test('every color depth draws the whole conversation inside its width, and NO_COLOR draws no color', () => {

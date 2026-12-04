@@ -1,4 +1,11 @@
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi, Markdown, type MarkdownTheme } from '@earendil-works/pi-tui';
+import {
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+  Markdown,
+  type MarkdownTheme,
+} from '@earendil-works/pi-tui';
 import { highlightCode } from '@earendil-works/pi-coding-agent';
 import { colorBg, colorText, type OmsTheme, type ThemeRole } from './theme.ts';
 import { BENCHMARK_URL, dollars, type Receipt } from './savings.ts';
@@ -126,6 +133,102 @@ export function middleEllipsis(path: string, width: number): string {
   return truncateToWidth(path, width, '…');
 }
 
+// ---------------------------------------------------------------- soft wraps
+
+/**
+ * The mark at the start of a row that continues the row above only because the text was wrapped: an empty OSC 8 link
+ * close, which terminals ignore and which takes no columns. Copying joins such a row to the one above, with a space
+ * where the wrap ate one and with nothing where it broke a word.
+ */
+export const WRAPPED_AT_SPACE = '\x1b]8;;\x1b\\';
+export const WRAPPED_IN_WORD = '\x1b]8;;\x07';
+
+/** How a row joins the row above: ' ' or '' when wrapping put it on a row of its own, undefined when it starts a line. */
+export type Join = ' ' | '' | undefined;
+
+/** How `row` joins the row above. The mark is the first thing in a row, but is also found past leading spaces and colors. */
+export function continuationOf(row: string): Join {
+  const found = /^(?:\x1b\[[\d;:]*m| )*\x1b\]8;;(\x07|\x1b\\)/.exec(row);
+  return found ? (found[1] === '\x07' ? '' : ' ') : undefined;
+}
+
+/** `row` with the mark of a continuation when it is one. */
+function mark(row: string, join: Join): string {
+  return join === undefined ? row : (join ? WRAPPED_AT_SPACE : WRAPPED_IN_WORD) + row;
+}
+
+/**
+ * How each of `rows` joins the row above, read off `lines` (the text before it was wrapped): ' ' where the wrap ate
+ * whitespace, '' where it broke a word, undefined where a line starts. A continuation may start with an indent the
+ * wrapper added (a list item's); one under a quote bar stays a line of its own, since the bar would be copied into the
+ * joined text. Rows that do not read as the lines (a table laid out again for a narrower width) are left as lines of
+ * their own up to the next blank row.
+ */
+export function wrapJoins(lines: readonly string[], rows: readonly string[]): Join[] {
+  const text = lines.map((line) => stripTerminalSequences(line).trimEnd());
+  let line = 0;
+  // How far into text[line] the rows so far reach, or -1 before its first row.
+  let at = -1;
+  let lost = false;
+  return rows.map((drawn) => {
+    const row = stripTerminalSequences(drawn).trimEnd();
+    const source = text[line];
+    let join: Join;
+    if (!lost && source !== undefined) {
+      if (at < 0) {
+        if (source.startsWith(row) && (row !== '' || source === '')) at = row.length;
+        else lost = true;
+      } else {
+        const gap = source.length - at - source.slice(at).trimStart().length;
+        const rest = source.slice(at + gap);
+        // The widest indent in front of the row that leaves the rest of the line.
+        let start = /^[ │]*/.exec(row)![0].length;
+        while (start >= 0 && !(row.length > start && rest.startsWith(row.slice(start)))) start--;
+        if (start < 0) lost = true;
+        else {
+          at += gap + row.length - start;
+          if (!row.slice(0, start).trim()) join = gap ? ' ' : '';
+        }
+      }
+      if (!lost && at >= source.length) {
+        line++;
+        at = -1;
+      }
+    }
+    if (lost && !row.trim()) {
+      const blank = text.findIndex((other, index) => index >= line && !other.trim());
+      line = blank < 0 ? text.length : blank + 1;
+      at = -1;
+      lost = false;
+    }
+    return join;
+  });
+}
+
+/** `line` wrapped to `width`, each row with how it joins the row above. */
+function wrapLine(line: string, width: number): [string, Join][] {
+  const rows = wrapTextWithAnsi(line, width);
+  const joins = wrapJoins([line], rows);
+  return rows.map((row, index) => [row, joins[index]]);
+}
+
+/**
+ * Selected rows of the conversation as text. A row marked as a continuation (see continuationOf) joins the row above
+ * without its indent; any other row starts a new line. `raw` is the row as drawn, `text` its selected part without
+ * terminal sequences or trailing spaces.
+ */
+export function joinTranscriptRows(rows: ReadonlyArray<{ raw: string; text: string }>): string {
+  return rows
+    .map(({ raw, text }, index) => {
+      const join = index ? continuationOf(raw) : undefined;
+      if (join === undefined) return (index ? '\n' : '') + text;
+      // A continuation never starts with a space of its own: the wrap ate it.
+      const rest = text.trimStart();
+      return rest ? join + rest : '';
+    })
+    .join('');
+}
+
 // ---------------------------------------------------------------- user turn
 
 /** A prompt as a full-width surface band: ' ❯ ' in accent, then the text in bold. `pad` adds a row above and below. */
@@ -136,14 +239,14 @@ export function userBand(
   options: { expanded: boolean; hint: boolean; pad: boolean; limit?: number },
 ): { lines: string[]; clipped: boolean } {
   const inner = Math.max(1, width - 3);
-  const rows = text.split('\n').flatMap((line) => (line ? wrapTextWithAnsi(line, inner) : ['']));
+  const rows = text.split('\n').flatMap((line): [string, Join][] => (line ? wrapLine(line, inner) : [['', undefined]]));
   const limit = options.limit ?? 6;
   const clipped = !options.expanded && rows.length > limit + 1;
   const shown = clipped ? rows.slice(0, limit) : rows;
-  const body = shown.map((row, index) => ` ${index === 0 ? s.accent(s.g.prompt) : ' '} ${s.bold(row)}`);
+  const body = shown.map(([row], index) => ` ${index === 0 ? s.accent(s.g.prompt) : ' '} ${s.bold(row)}`);
   if (clipped)
     body.push(`   ${s.muted(`… +${rows.length - limit} lines${options.hint ? ' (ctrl+o to expand)' : ''}`)}`);
-  const painted = body.map((row) => (s.paints ? s.surface(row, width) : row));
+  const painted = body.map((row, index) => mark(s.paints ? s.surface(row, width) : row, shown[index]?.[1]));
   if (options.pad && s.paints) {
     painted.unshift(s.surface('', width));
     painted.push(s.surface('', width));
@@ -183,8 +286,11 @@ function markdownTheme(s: Style): MarkdownTheme {
   };
 }
 
-/** Markdown rows for `text`: no trailing padding, one blank line before a heading and none after it, never two blanks. */
-function markdownRows(s: Style, text: string, width: number, thought: boolean): string[] {
+/**
+ * Markdown rows for `text`, each with how it joins the row above: no trailing padding, one blank line before a heading
+ * and none after it, never two blanks.
+ */
+function markdownRows(s: Style, text: string, width: number, thought: boolean, marks: boolean): [string, Join][] {
   const markdown = new Markdown(
     text.trim(),
     0,
@@ -192,36 +298,40 @@ function markdownRows(s: Style, text: string, width: number, thought: boolean): 
     markdownTheme(s),
     thought ? { color: s.muted, italic: true } : undefined,
   );
-  const rows: string[] = [];
+  const drawn = markdown.render(width);
+  // The same text laid out too wide to wrap says which rows only continue the one above. Lists draw nested items
+  // deeper than their source, so twice the longest line is room enough.
+  const lines = text.split('\n');
+  const wide = Math.max(width, 2 * lines.reduce((most, line) => Math.max(most, line.length), 0) + 16);
+  // ponytail: pi pads every row to the width, so a text of many short lines and one very long one goes unmarked.
+  const joins = marks && lines.length * wide <= 4_000_000 ? wrapJoins(markdown.render(wide), drawn) : [];
+  const rows: [string, Join][] = [];
   let afterHeading = false;
-  for (const raw of markdown.render(width)) {
+  drawn.forEach((raw, index) => {
     const heading = raw.includes(HEADING);
     const row = raw.replaceAll(HEADING, '').replace(/ +$/, '');
     if (!visibleWidth(row)) {
-      if (rows.length && rows.at(-1) !== '' && !afterHeading) rows.push('');
-      continue;
+      if (rows.length && rows.at(-1)![0] !== '' && !afterHeading) rows.push(['', undefined]);
+      return;
     }
-    if (heading && rows.length && rows.at(-1) !== '') rows.push('');
-    rows.push(row);
+    if (heading && rows.length && rows.at(-1)![0] !== '') rows.push(['', undefined]);
+    rows.push([row, joins[index]]);
     afterHeading = heading;
-  }
-  while (rows.at(-1) === '') rows.pop();
+  });
+  while (rows.at(-1)?.[0] === '') rows.pop();
   return rows;
 }
 
-/** A fenced code block on the surface color with its language at the right of the first row. */
-function codeRows(s: Style, code: string, lang: string, width: number): string[] {
+/** A fenced code block on the surface color under a row with its language, each row with how it joins the row above. */
+function codeRows(s: Style, code: string, lang: string, width: number): [string, Join][] {
   const inner = Math.max(1, width - 1);
   const rows = highlightCode(code.replace(/\n$/, ''), lang || undefined).flatMap((line) =>
-    wrapTextWithAnsi(line.replace(/\t/g, '    ') || ' ', Math.max(1, inner - 1)),
+    wrapLine(line.replace(/\t/g, '    ') || ' ', Math.max(1, inner - 1)),
   );
-  const label = lang && s.paints ? s.faint(lang) : '';
-  return rows.map((row, index) => {
-    const tag = index === 0 && label && visibleWidth(row) + visibleWidth(lang) + 3 <= inner ? label : '';
-    const gap = tag ? ' '.repeat(inner - 1 - visibleWidth(row) - visibleWidth(lang)) : '';
-    const body = ` ${row}${gap}${tag}`;
-    return s.paints ? s.surface(body, width) : body;
-  });
+  const paint = (body: string) => (s.paints ? s.surface(body, width) : body);
+  // The language is on a row of its own: on a code row it would be copied with the code.
+  const label: [string, Join][] = lang && s.paints ? [[paint(` ${s.faint(lang)}`), undefined]] : [];
+  return [...label, ...rows.map(([row, join]): [string, Join] => [paint(` ${row}`), join])];
 }
 
 interface Piece {
@@ -261,17 +371,20 @@ function pieces(text: string): Piece[] {
   return parts;
 }
 
-/** The assistant's words: Markdown indented under the glyph column, code on the surface, one blank line between parts. */
-export function proseRows(s: Style, text: string, width: number, thought = false): string[] {
+/**
+ * The assistant's words: Markdown indented under the glyph column, code on the surface, one blank line between parts.
+ * `marks: false` (while the words stream in) skips marking soft wraps, which lays the text out a second time.
+ */
+export function proseRows(s: Style, text: string, width: number, thought = false, marks = true): string[] {
   const inner = Math.max(1, width - INDENT);
   const out: string[] = [];
   for (const piece of pieces(text)) {
     const rows = piece.fenced
       ? codeRows(s, piece.text, piece.lang ?? '', inner)
-      : markdownRows(s, piece.text, inner, thought);
+      : markdownRows(s, piece.text, inner, thought, marks);
     if (!rows.length) continue;
     if (out.length) out.push('');
-    out.push(...rows.map((row) => (row ? ' '.repeat(INDENT) + row : row)));
+    out.push(...rows.map(([row, join]) => (row ? mark(' '.repeat(INDENT) + row, join) : row)));
   }
   return out;
 }
@@ -281,7 +394,7 @@ export function thoughtRows(
   s: Style,
   text: string,
   width: number,
-  state: { ms?: number; live: boolean; expanded: boolean },
+  state: { ms?: number; live: boolean; expanded: boolean; marks?: boolean },
 ): string[] {
   const label = state.live
     ? 'Thinking…'
@@ -289,7 +402,7 @@ export function thoughtRows(
       ? 'Thought'
       : `Thought for ${elapsed(state.ms)}`;
   const head = s.faint(s.italic(`${s.g.thought} ${label}`));
-  return state.expanded && text.trim() ? [head, ...proseRows(s, text, width, true)] : [head];
+  return state.expanded && text.trim() ? [head, ...proseRows(s, text, width, true, state.marks ?? true)] : [head];
 }
 
 // ---------------------------------------------------------------- errors, notes and the turn footer
@@ -377,18 +490,26 @@ export function newOutputChip(s: Style, width: number): string {
 // ---------------------------------------------------------------- copying
 
 const GUTTER = /^ *(?:[●○❯⎿∴▼] {1,2}|`- )/;
+/** The most indent the conversation draws in front of a row: the text indent and a code block's one-cell pad. */
+const DRAWN_INDENT = INDENT + 1;
 /**
  * Selected transcript text without its glyph gutters: '● Read  lib.rs' copies as 'Read  lib.rs' and the rows under a
- * glyph lose the hanging indent. Text with no gutter glyph (the editor, the terminal) is returned as it is.
+ * glyph lose the hanging indent. With no glyph in it, the indent the conversation drew every row with goes: the
+ * smallest indent of the rows (the first counts only when the selection took its indent too, not when it started
+ * mid-row), never more than the conversation draws, so code keeps its own indentation. A lone row loses all of its own.
  */
 export function copyableText(text: string): string {
   const lines = text.split('\n');
-  if (!lines.some((line) => GUTTER.test(line))) return text;
-  let hang = INDENT;
+  const indent = (line: string) => line.length - line.trimStart().length;
+  const gutters = lines.some((line) => GUTTER.test(line));
+  const rows = lines.filter((line, index) => line.trim() && (index > 0 || indent(line) > 0));
+  const least = Math.min(DRAWN_INDENT, ...rows.map(indent));
+  const base = gutters ? INDENT : lines.length > 1 && rows.length ? least : indent(lines[0]!);
+  let hang = base;
   return lines
     .map((line) => {
       if (!line.trim()) {
-        hang = INDENT;
+        hang = base;
         return line;
       }
       const match = GUTTER.exec(line);
@@ -396,7 +517,7 @@ export function copyableText(text: string): string {
         hang = match[0].length;
         return line.slice(match[0].length);
       }
-      return line.slice(Math.min(hang, line.length - line.trimStart().length));
+      return line.slice(Math.min(hang, indent(line)));
     })
     .join('\n');
 }

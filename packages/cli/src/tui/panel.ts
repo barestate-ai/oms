@@ -70,6 +70,9 @@ export function boxLines(options: BoxOptions): string[] {
   return lines.map((line) => paintSurfaceRow(theme, line, width));
 }
 
+/** Columns a Panel keeps on each side of its text: the border and two spaces. */
+export const PANEL_INSET = 3;
+
 export interface PanelOptions {
   theme: () => OmsTheme;
   glyphs: Glyphs;
@@ -103,19 +106,24 @@ export class Panel implements Component {
     this.options.body.invalidate();
     this.options.input?.invalidate();
   }
-  /** Mouse events inside the border go to the body in its own coordinates; the border and padding swallow them. */
+  /**
+   * Mouse events inside the border go to the body in its own coordinates. Outside the body nothing handles them, so a
+   * text selection may start, pass or end on the border and padding; the panel still keeps them from the view below.
+   */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     const body = this.options.body;
     if (!body.handleMouse) return undefined;
-    const x = event.x - 3;
+    const x = event.x - PANEL_INSET;
     const y = event.y - 1 - ((this.options.compact?.() ?? false) ? 0 : 1);
-    const width = event.width - 6;
-    if (x < 0 || y < 0 || x >= width || y >= this.bodyRows()) return { handled: true, focus: false };
+    const width = event.width - 2 * PANEL_INSET;
+    // The wheel over the border scrolls nothing, rather than the conversation hidden behind the panel.
+    if (x < 0 || y < 0 || x >= width || y >= this.bodyRows())
+      return event.type === 'wheel' ? { handled: true, focus: false } : undefined;
     return body.handleMouse({ ...event, x, y, width, height: this.bodyRows() });
   }
   render(width: number): string[] {
     const o = this.options;
-    const content = Math.max(1, width - 6);
+    const content = Math.max(1, width - 2 * PANEL_INSET);
     const body = o.body.render(content).slice(0, this.bodyRows());
     const compact = o.compact?.() ?? false;
     const input = o.input ? o.input.render(content).slice(0, 1) : [];
