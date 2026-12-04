@@ -290,7 +290,7 @@ function markdownTheme(s: Style): MarkdownTheme {
  * Markdown rows for `text`, each with how it joins the row above: no trailing padding, one blank line before a heading
  * and none after it, never two blanks.
  */
-function markdownRows(s: Style, text: string, width: number, thought: boolean): [string, Join][] {
+function markdownRows(s: Style, text: string, width: number, thought: boolean, marks: boolean): [string, Join][] {
   const markdown = new Markdown(
     text.trim(),
     0,
@@ -304,7 +304,7 @@ function markdownRows(s: Style, text: string, width: number, thought: boolean): 
   const lines = text.split('\n');
   const wide = Math.max(width, 2 * lines.reduce((most, line) => Math.max(most, line.length), 0) + 16);
   // ponytail: pi pads every row to the width, so a text of many short lines and one very long one goes unmarked.
-  const joins = lines.length * wide <= 4_000_000 ? wrapJoins(markdown.render(wide), drawn) : [];
+  const joins = marks && lines.length * wide <= 4_000_000 ? wrapJoins(markdown.render(wide), drawn) : [];
   const rows: [string, Join][] = [];
   let afterHeading = false;
   drawn.forEach((raw, index) => {
@@ -371,14 +371,17 @@ function pieces(text: string): Piece[] {
   return parts;
 }
 
-/** The assistant's words: Markdown indented under the glyph column, code on the surface, one blank line between parts. */
-export function proseRows(s: Style, text: string, width: number, thought = false): string[] {
+/**
+ * The assistant's words: Markdown indented under the glyph column, code on the surface, one blank line between parts.
+ * `marks: false` (while the words stream in) skips marking soft wraps, which lays the text out a second time.
+ */
+export function proseRows(s: Style, text: string, width: number, thought = false, marks = true): string[] {
   const inner = Math.max(1, width - INDENT);
   const out: string[] = [];
   for (const piece of pieces(text)) {
     const rows = piece.fenced
       ? codeRows(s, piece.text, piece.lang ?? '', inner)
-      : markdownRows(s, piece.text, inner, thought);
+      : markdownRows(s, piece.text, inner, thought, marks);
     if (!rows.length) continue;
     if (out.length) out.push('');
     out.push(...rows.map(([row, join]) => (row ? mark(' '.repeat(INDENT) + row, join) : row)));
@@ -391,7 +394,7 @@ export function thoughtRows(
   s: Style,
   text: string,
   width: number,
-  state: { ms?: number; live: boolean; expanded: boolean },
+  state: { ms?: number; live: boolean; expanded: boolean; marks?: boolean },
 ): string[] {
   const label = state.live
     ? 'Thinking…'
@@ -399,7 +402,7 @@ export function thoughtRows(
       ? 'Thought'
       : `Thought for ${elapsed(state.ms)}`;
   const head = s.faint(s.italic(`${s.g.thought} ${label}`));
-  return state.expanded && text.trim() ? [head, ...proseRows(s, text, width, true)] : [head];
+  return state.expanded && text.trim() ? [head, ...proseRows(s, text, width, true, state.marks ?? true)] : [head];
 }
 
 // ---------------------------------------------------------------- errors, notes and the turn footer
