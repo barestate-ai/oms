@@ -115,6 +115,25 @@ test('a wrapped paragraph and wrapped commands copy as the lines they were, real
   assert.equal(copied(lines, 0, 2, plain[0]!.indexOf('charlie')), PARAGRAPH.slice(PARAGRAPH.indexOf('charlie')));
 });
 
+test('a streaming answer is marked once it ends', () => {
+  const conversation = new Conversation([], undefined, { cwd: '/work' });
+  const accept = (event: unknown) => conversation.accept(event as never);
+  accept({ type: 'message_start', message: assistant(PARAGRAPH) });
+  accept({ type: 'message_update', message: assistant(PARAGRAPH) });
+  const live = conversation.render(50);
+  assert.ok(live.length > 2, 'the paragraph wraps');
+  assert.deepEqual(
+    marks(live).filter((join) => join !== undefined),
+    [],
+    'no marks while it streams',
+  );
+  accept({ type: 'message_end', message: assistant(PARAGRAPH) });
+  assert.deepEqual(
+    marks(conversation.render(50)).filter((join) => join !== undefined),
+    [' ', ' '],
+  );
+});
+
 test('a wrapped prompt copies as one line', () => {
   const prompt = 'please add a withdraw instruction with a signer check and a test for the failing path';
   const lines = rows([{ role: 'user', content: prompt, timestamp: 1 }]);
