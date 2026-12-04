@@ -21,6 +21,7 @@ import { CommandLogs, type LogPage } from './command-logs.ts';
 import { createTaskFileAccess, MAX_TASK_FILE_BYTES, type TaskFileAccess } from './task-files.ts';
 import { createTaskTerminal, type OwnedTaskTerminal, type TaskTerminal } from './task-terminal.ts';
 import { BUILD_TIMEOUT_MS } from './build-profile.ts';
+import type { WorkspaceGitIdentity } from './git-identity.ts';
 
 export interface SandboxToolsOptions {
   backend: ExecutionBackend;
@@ -40,6 +41,8 @@ export interface SandboxToolsOptions {
   surfnetPort: number;
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpool?: string;
+  /** Host-read git identity, passed as variables only; the sandbox never reads git configuration files. */
+  gitIdentity?: WorkspaceGitIdentity;
   signal: AbortSignal;
   timeoutMs?: number;
   /** Trusted program-toolchain profile; never selected by a model command. */
@@ -171,7 +174,12 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       return options.hostTrust?.yolo === true;
     },
     buildProfile: options.buildProfile,
-    env: backend.commandEnv({ rpcUrl, buildProfile: options.buildProfile, surfpool: options.surfpool }),
+    env: backend.commandEnv({
+      rpcUrl,
+      buildProfile: options.buildProfile,
+      surfpool: options.surfpool,
+      gitIdentity: options.gitIdentity,
+    }),
     stdoutLimitBytes: MAX_TASK_FILE_BYTES * 2,
     stderrLimitBytes: MAX_TASK_FILE_BYTES,
   };

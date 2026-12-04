@@ -21,6 +21,7 @@ import type { RuntimeEnvironment } from './session-environment.ts';
 import type { CommonSessionOptions } from './session-types.ts';
 import { createDiagnosisExtension } from './solana-diagnosis.ts';
 import { createWeb } from './web.ts';
+import { warnGitIdentityFallback, workspaceGitIdentity } from './git-identity.ts';
 
 /** The task's tools: sandbox commands, toolchain report, optional web, the knowledge source and the optional edge check. */
 export interface SessionTools {
@@ -47,6 +48,8 @@ export function createSessionTools(
   const { root } = env;
   const backend = backendFor(environment);
   const taskRoot = backend.taskRoot(root.codeRoot);
+  const gitIdentity = workspaceGitIdentity(root.codeRoot);
+  warnGitIdentityFallback(gitIdentity, root.forbidden.stateDir);
   const sandboxTools = createSandboxTools({
     onSpawn: life.processes!.onSpawn,
     backend,
@@ -62,6 +65,7 @@ export function createSessionTools(
     surfnetPort: env.surfnetPort,
     signal: life.controller.signal,
     surfpool: backend.surfpoolPath(environment),
+    gitIdentity,
     outputMode: options.outputMode,
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
