@@ -16,10 +16,11 @@ The cells compared:
 | `codex-web:gpt-sol` | Codex CLI 0.167.0, live web search, Solana MCP | GPT-6.1 Sol, Codex subscription |
 | `claude-code-web:opus-sub` | Claude Code 2.1.319, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
 | `oms3-web:opus-sub` | OMS headless as in the first row, with `--provider claude-code --model opus`: OMS owns the tools and budgets, the installed `claude` CLI is only the model | Claude Opus 5.5 on the Claude Code subscription |
+| `oms3-web:inkling-2-mini` | OMS headless as in the first row, using the bench-only OpenAI-compatible Modal provider | Inkling 2 Mini on a self-hosted Modal GPU endpoint |
 
 The OMS Claude Code cell runs OMS on the host, so `claude` must be on `PATH` (an absolute, non-`node_modules` directory) there, not in the container. The runner stages the Claude login into a private `home/` in the run directory (refresh token removed) and points the CLI at it with `OMS_CLAUDE_CODE_HOME`; the cell refuses to start if any `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH*`, `CLAUDE_CODE_USE_*` or `AWS_BEARER_TOKEN_BEDROCK` variable is set. OMS applies no input-token cap to Claude Code, and Claude Code usage is a subscription charge, so the API-dollar cap never applies. Its run directories are named `<prefix>-solbh-oms3-web-opus-sub-<variant>`.
 
-Only subscription logins are used. The staged login files have their refresh tokens removed and any API key deleted, so a run can never rotate your login or spend a provider key.
+Only subscription logins are used for the subscription cells. The staged login files have their refresh tokens removed and any API key deleted, so a run can never rotate your login or spend a provider key. The Inkling cell uses no subscription login; it uses the Modal endpoint named by `INKLING_BASE_URL` and its bearer `INKLING_API_KEY`, and Modal bills GPU time separately rather than per-token API spend.
 
 ## Prerequisites
 
@@ -67,6 +68,26 @@ Print the tables:
 ```sh
 node bench/src/run.ts report --out-root ./runs
 ```
+
+## Inkling 2 Mini on Modal
+
+`bench/modal_inkling.py` deploys `thinkingmachines/Inkling-2-Mini` as an OpenAI-compatible vLLM server. The defaults fit a 24 GB L4 by using FP8 KV cache, eager execution, and a 49,152-token context; they are a cost-conscious benchmark configuration, not the model's maximum-quality or maximum-context configuration. Set `INKLING_MODAL_GPU=A10` to use an A10 instead.
+
+```sh
+pip install modal
+modal token set --token-id <id> --token-secret <secret>
+INKLING_API_KEY=$(openssl rand -hex 32) modal deploy bench/modal_inkling.py
+```
+
+Keep the same random `INKLING_API_KEY` for the client. After the deployment prints its `*.modal.direct` URL, run the cell with:
+
+```sh
+export INKLING_BASE_URL=https://<your-deployment>.modal.direct
+export INKLING_API_KEY=<same-random-key>
+node bench/src/run.ts --cell oms3-web:inkling-2-mini --variant basic --runs 1 --out-root ./runs
+```
+
+The endpoint requires the bearer key even though the Modal server itself is internet-routable. Stop the app when finished (`modal app stop -y oms-inkling-2-mini`) so idle GPU time does not consume credits.
 
 ## How scoring works
 

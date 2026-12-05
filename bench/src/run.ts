@@ -58,6 +58,7 @@ import {
   type Variant,
 } from './solbench-harness/workspace.ts';
 import { lostSubscriptionAuth, scrubCredentials, stageSubscriptionLogin } from './external.ts';
+import { INKLING_CELL, INKLING_MODEL, isInklingModel } from './inkling.ts';
 import { isClaudeCodeCell, omsCellArgs, runOmsContender } from './oms-run.ts';
 
 const IMAGE = 'oms-solbench-harness:1';
@@ -101,11 +102,17 @@ const CELLS = {
   'codex-web:gpt-sol': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-sol']! },
   'claude-code-web:opus-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-sub']! },
   'oms3-web:opus-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-sub']! },
+  [INKLING_CELL]: { harness: 'oms3', model: INKLING_MODEL },
 } as const;
 type Cell = keyof typeof CELLS;
 
 /** Run directories are named by cell; the two OMS cells share a harness prefix, so only their model tells them apart. */
-const cellDir = (cell: string) => (cell === 'oms3-web:opus-sub' ? 'oms3-web-opus-sub' : cell.split(':')[0]!);
+const cellDir = (cell: string) =>
+  cell === 'oms3-web:opus-sub'
+    ? 'oms3-web-opus-sub'
+    : cell === INKLING_CELL
+      ? 'oms3-web-inkling-2-mini'
+      : cell.split(':')[0]!;
 
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -350,7 +357,9 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
     jsonOut,
     ...(claude
       ? { claudeHome: home }
-      : { subscriptionCredential: codexCredential(join(homedir(), '.codex/auth.json')) }),
+      : isInklingModel(model)
+        ? {}
+        : { subscriptionCredential: codexCredential(join(homedir(), '.codex/auth.json')) }),
     args: omsCellArgs({
       cell,
       model,
