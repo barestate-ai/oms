@@ -16,7 +16,7 @@ test('the Inkling cell parses as an online OMS cell', () => {
 });
 
 test('the Inkling endpoint requires HTTPS and a bearer key, and normalizes the OpenAI path', () => {
-  assert.throws(() => inklingEndpoint({}), /INKLING_BASE_URL/);
+  assert.throws(() => inklingEndpoint({}), /TINKER_API_KEY/);
   assert.throws(() => inklingEndpoint({ INKLING_BASE_URL: 'https://example.modal.direct' }), /INKLING_API_KEY/);
   assert.throws(
     () => inklingEndpoint({ INKLING_BASE_URL: 'http://example.modal.direct', INKLING_API_KEY: 'k' }),

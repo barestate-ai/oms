@@ -1,15 +1,16 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ContenderModel } from './contenders.ts';
 
-export const INKLING_PROVIDER = 'modal-inkling';
-export const INKLING_MODEL_ID = 'inkling-2-mini';
+export const INKLING_PROVIDER = 'tinker-inkling';
+export const INKLING_MODEL_ID = 'thinkingmachines/Inkling-2-Mini:peft:65536:free';
+export const TINKER_BASE_URL = 'https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1';
 export const INKLING_CELL = 'oms3-web:inkling-2-mini';
 
 /** A 24 GB L4/A10 can serve the 20 GB checkpoint only with a reduced, FP8-KV context. */
 export const INKLING_MODEL: ContenderModel = {
   provider: INKLING_PROVIDER,
   id: INKLING_MODEL_ID,
-  name: 'Inkling 2 Mini (Modal)',
+  name: 'Inkling 2 Mini (Tinker free tier)',
   api: 'openai-completions',
   reasoning: true,
   compat: {
@@ -19,15 +20,14 @@ export const INKLING_MODEL: ContenderModel = {
     maxTokensField: 'max_tokens',
     supportsLongCacheRetention: false,
   },
-  contextWindow: 32_768,
+  contextWindow: 65_536,
   maxTokens: 32_768,
-  // Modal bills GPU seconds, not tokens; these minimal positive rates only keep OMS's accounting primitive usable.
+  // Tinkering free-tier usage is rate limited rather than token billed; these minimal positive rates only keep OMS accounting well-formed.
   cost: { input: 0.001, output: 0.001, cacheRead: 0.0001, cacheWrite: 0.001 },
 };
 
 export function inklingEndpoint(env: NodeJS.ProcessEnv = process.env): { baseUrl: string; apiKey: string } {
-  const raw = env.INKLING_BASE_URL?.trim();
-  if (!raw) throw new Error('INKLING_BASE_URL is required (the Modal server URL, with or without /v1)');
+  const raw = env.INKLING_BASE_URL?.trim() || TINKER_BASE_URL;
   let url: URL;
   try {
     url = new URL(raw);
@@ -37,8 +37,8 @@ export function inklingEndpoint(env: NodeJS.ProcessEnv = process.env): { baseUrl
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))
     throw new Error('INKLING_BASE_URL must use https, except on loopback');
-  const apiKey = env.INKLING_API_KEY?.trim();
-  if (!apiKey) throw new Error('INKLING_API_KEY is required');
+  const apiKey = env.INKLING_API_KEY?.trim() || env.TINKER_API_KEY?.trim();
+  if (!apiKey) throw new Error('TINKER_API_KEY is required (or INKLING_API_KEY for a self-hosted endpoint)');
   const path = url.pathname.replace(/\/+$/, '');
   if (!path.endsWith('/v1')) url.pathname = `${path}/v1`;
   url.hash = '';

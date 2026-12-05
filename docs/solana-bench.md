@@ -69,25 +69,9 @@ Print the tables:
 node bench/src/run.ts report --out-root ./runs
 ```
 
-## Inkling 2 Mini on Modal
+## Inkling 2 Mini on Tinker
 
-`bench/modal_inkling.py` deploys the GGUF `IQ4_NL` quantization of Inkling 2 Mini through `llama-server`. The defaults fit a 24 GB L4 with a 32,768-token context; the original vLLM checkpoint is NVFP4 and does not run on L4/A10 because those GPUs are below CUDA capability 9.0; they are a cost-conscious benchmark configuration, not the model's maximum-quality or maximum-context configuration. Set `INKLING_MODAL_GPU=A10` to use an A10 instead.
-
-```sh
-pip install modal
-modal token set --token-id <id> --token-secret <secret>
-INKLING_API_KEY=$(openssl rand -hex 32) modal deploy bench/modal_inkling.py
-```
-
-Keep the same random `INKLING_API_KEY` for the client. After the deployment prints its `*.modal.direct` URL, run the cell with:
-
-```sh
-export INKLING_BASE_URL=https://<your-deployment>.modal.direct
-export INKLING_API_KEY=<same-random-key>
-node bench/src/run.ts --cell oms3-web:inkling-2-mini --variant basic --runs 1 --out-root ./runs
-```
-
-The endpoint requires the bearer key even though the Modal server itself is internet-routable. Stop the app when finished (`modal app stop -y oms-inkling-2-mini`) so idle GPU time does not consume credits.
+`oms3-web:inkling-2-mini` uses Tinker's OpenAI-compatible endpoint with the free-tier model id `thinkingmachines/Inkling-2-Mini:peft:65536:free` (64K context, rate limited). Set `TINKER_API_KEY` before starting the cell. `INKLING_BASE_URL` and `INKLING_API_KEY` remain available only for a compatible self-hosted endpoint. Free-tier sampling is not token-billed, but positive-token accounting rates are placeholders in OMS's internal ledger; do not read them as Tinker spend.
 
 ## How scoring works
 
