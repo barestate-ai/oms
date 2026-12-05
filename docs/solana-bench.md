@@ -71,7 +71,7 @@ node bench/src/run.ts report --out-root ./runs
 
 ## Inkling 2 Mini on Modal
 
-`bench/modal_inkling.py` deploys `thinkingmachines/Inkling-2-Mini` as an OpenAI-compatible vLLM server. The defaults fit a 24 GB L4 by using FP8 KV cache, eager execution, and a 49,152-token context; they are a cost-conscious benchmark configuration, not the model's maximum-quality or maximum-context configuration. Set `INKLING_MODAL_GPU=A10` to use an A10 instead.
+`bench/modal_inkling.py` deploys the GGUF `IQ4_NL` quantization of Inkling 2 Mini through `llama-server`. The defaults fit a 24 GB L4 with a 32,768-token context; the original vLLM checkpoint is NVFP4 and does not run on L4/A10 because those GPUs are below CUDA capability 9.0; they are a cost-conscious benchmark configuration, not the model's maximum-quality or maximum-context configuration. Set `INKLING_MODAL_GPU=A10` to use an A10 instead.
 
 ```sh
 pip install modal

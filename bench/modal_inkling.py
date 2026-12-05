@@ -9,31 +9,24 @@ import subprocess
 
 import modal
 
-MODEL_NAME = "thinkingmachines/Inkling-2-Mini"
+GGUF = "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL"
 SERVED_NAME = "inkling-2-mini"
-VLLM_PORT = 8000
+PORT = 8000
 MINUTES = 60
 GPU = os.environ.get("INKLING_MODAL_GPU", "L4")
 
 if not os.environ.get("INKLING_API_KEY"):
-    raise RuntimeError("INKLING_API_KEY is required; use a random bearer token for the vLLM server")
+    raise RuntimeError("INKLING_API_KEY is required; use a random bearer token for the server")
 
 app = modal.App("oms-inkling-2-mini")
 secret = modal.Secret.from_dict({"INKLING_API_KEY": os.environ["INKLING_API_KEY"]})
-hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=True)
-vllm_cache_vol = modal.Volume.from_name("vllm-cache", create_if_missing=True)
+model_cache_vol = modal.Volume.from_name("inkling-gguf-cache", create_if_missing=True)
 
 image = (
-    modal.Image.from_registry("vllm/vllm-openai:inkling-2-mini")
+    modal.Image.from_registry("ghcr.io/ggml-org/llama.cpp:server-cuda")
     .entrypoint([])
-    .run_commands("ln -sf $(which python3) /usr/bin/python")
-    .env(
-        {
-            "HF_HUB_CACHE": "/root/.cache/huggingface",
-            "HF_XET_HIGH_PERFORMANCE": "1",
-            "VLLM_LOG_STATS_INTERVAL": "10",
-        }
-    )
+    .run_commands("apt-get update -qq && apt-get install -y -qq python3 && ln -sf /usr/bin/python3 /usr/bin/python")
+    .env({"LLAMA_CACHE": "/root/.cache/llama.cpp", "HF_XET_HIGH_PERFORMANCE": "1"})
 )
 
 
@@ -42,50 +35,37 @@ image = (
     secrets=[secret],
     gpu=f"{GPU}:1",
     max_containers=1,
-    target_concurrency=8,
+    target_concurrency=4,
     scaledown_window=15 * MINUTES,
-    startup_timeout=20 * MINUTES,
-    volumes={
-        "/root/.cache/huggingface": hf_cache_vol,
-        "/root/.cache/vllm": vllm_cache_vol,
-    },
-    port=VLLM_PORT,
+    startup_timeout=30 * MINUTES,
+    volumes={"/root/.cache/llama.cpp": model_cache_vol},
+    port=PORT,
     unauthenticated=True,
 )
 class InklingServer:
     @modal.enter()
     def start(self):
         cmd = [
-            "vllm",
-            "serve",
-            MODEL_NAME,
-            "--served-model-name",
+            "llama-server",
+            "-hf",
+            GGUF,
+            "--alias",
             SERVED_NAME,
             "--host",
             "0.0.0.0",
             "--port",
-            str(VLLM_PORT),
+            str(PORT),
             "--api-key",
             os.environ["INKLING_API_KEY"],
-            "--uvicorn-log-level=info",
-            "--tensor-parallel-size",
+            "--ctx-size",
+            os.environ.get("INKLING_MAX_MODEL_LEN", "32768"),
+            "--n-gpu-layers",
+            "999",
+            "--parallel",
             "1",
-            "--max-model-len",
-            os.environ.get("INKLING_MAX_MODEL_LEN", "49152"),
-            "--max-num-batched-tokens",
-            "4096",
-            "--max-num-seqs",
-            "4",
-            "--gpu-memory-utilization",
-            "0.97",
-            "--kv-cache-dtype",
-            "fp8",
-            "--enforce-eager",
-            "--reasoning-parser",
-            "inkling",
-            "--enable-auto-tool-choice",
-            "--tool-call-parser",
-            "inkling",
+            "--jinja",
+            "--reasoning-format",
+            "deepseek",
         ]
         print(*cmd[: cmd.index("--api-key")], "--api-key <redacted>", flush=True)
         self.process = subprocess.Popen(cmd)

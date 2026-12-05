@@ -19,7 +19,7 @@ export const INKLING_MODEL: ContenderModel = {
     maxTokensField: 'max_tokens',
     supportsLongCacheRetention: false,
   },
-  contextWindow: 49_152,
+  contextWindow: 32_768,
   maxTokens: 32_768,
   // Modal bills GPU seconds, not tokens; these minimal positive rates only keep OMS's accounting primitive usable.
   cost: { input: 0.001, output: 0.001, cacheRead: 0.0001, cacheWrite: 0.001 },
