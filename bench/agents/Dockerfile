@@ -1,7 +1,7 @@
 # Agent image for the Solana Bench cells: the vendor CLIs the codex-web and claude-code-web cells run, and the base of the
-# solbench-harness image. It holds no credential; a run mounts its own staged login. Ubuntu 24.04 matches the host glibc that the
-# Surfpool binary is mounted with.
-FROM ubuntu:24.04
+# solbench-harness image. It holds no credential; a run mounts its own staged login. Use the older Ubuntu LTS because trusted
+# host glibc libraries shadow the image for Surfpool; newer glibc remains backwards-compatible with these binaries.
+FROM ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 ripgrep xz-utils jq \
     && rm -rf /var/lib/apt/lists/*
