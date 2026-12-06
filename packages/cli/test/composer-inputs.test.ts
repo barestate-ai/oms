@@ -4,7 +4,7 @@ import type { HarnessSession } from '@oms/engine';
 import { cleanPaste, LineInput, oneLine } from '../src/tui/line-input.ts';
 import { createFileEditorPane } from '../src/tui/file-editor.ts';
 import { runOmsInterface } from '../src/tui/interface.ts';
-import { InterfaceTerminal } from '../test-support/interface-terminal.ts';
+import { barrier, InterfaceTerminal } from '../test-support/interface-terminal.ts';
 import { chatFixture, fixture, quit } from '../test-support/fake-session.ts';
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -66,7 +66,7 @@ test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected i
 test('Ctrl+X removes the selected text before a pending clipboard write can delay submission', async () => {
   const f = chatFixture();
   const terminal = new InterfaceTerminal(100, 30);
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve } = barrier<void>();
   const copied: string[] = [];
   const run = runOmsInterface(f.harness, {
     terminal,
@@ -125,7 +125,7 @@ test('Ctrl+X keeps the composer selection when the clipboard write fails', async
 });
 
 test('a failed cut does not undo an intervening edit that leaves the same draft and caret', async () => {
-  const { promise, reject } = Promise.withResolvers<boolean>();
+  const { promise, reject } = barrier<boolean>();
   const composer = createFileEditorPane('keep cut', () => {}, { wrap: true, copyOnSelect: () => promise });
   composer.document.select(5, 8);
   composer.focus.handleInput?.('\x18');
