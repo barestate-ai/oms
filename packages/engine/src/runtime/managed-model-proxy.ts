@@ -1,0 +1,310 @@
+import { randomUUID } from 'node:crypto';
+import {
+  createAssistantMessageEventStream,
+  type Api,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type Context,
+  type Model,
+  type SimpleStreamOptions,
+} from '@earendil-works/pi-ai';
+
+const POLICY_VERSION = '2026-11-07.1';
+const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
+
+export interface ManagedModelProxy {
+  baseUrl: string;
+  token: string;
+  fetch?: typeof fetch;
+  profile?: 'oms-pro' | 'oms-flash' | 'oms-auto';
+}
+
+interface RouteDecision {
+  workerKey: string;
+  plannerKey: string;
+}
+
+function text(message: unknown): string {
+  if (!message || typeof message !== 'object') return '';
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap((part) =>
+      part && typeof part === 'object' && (part as { type?: unknown }).type === 'text'
+        ? [String((part as { text?: unknown }).text ?? '')]
+        : [],
+    )
+    .join('\n');
+}
+
+function advisoryContext(context: Context): Context {
+  return {
+    ...context,
+    messages: context.messages.map((message) => {
+      if (message.role !== 'system') return message;
+      const copy = { ...(message as unknown as Record<string, unknown>) };
+      delete copy.tools;
+      delete copy.toolsAdded;
+      delete copy.toolsRemoved;
+      return copy as unknown as typeof message;
+    }),
+    tools: undefined,
+  };
+}
+
+function errorMessage(model: Model<Api>, message: string): AssistantMessage {
+  return {
+    role: 'assistant',
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: Date.now(),
+    stopReason: 'error',
+    errorMessage: message,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+}
+
+async function responseJson(response: Response): Promise<unknown> {
+  const text = await response.text();
+  let body: unknown = {};
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error('Managed inference returned invalid JSON');
+  }
+  if (!response.ok) {
+    const detail =
+      body && typeof body === 'object' && typeof (body as { error?: { message?: unknown } }).error?.message === 'string'
+        ? (body as { error: { message: string } }).error.message
+        : `HTTP ${response.status}`;
+    throw new Error(`Managed inference failed: ${detail}`);
+  }
+  return body;
+}
+
+/** Client for the managed inference session/route/dispatch boundary. It never falls back to provider keys. */
+export function managedProxyStream(proxy: ManagedModelProxy) {
+  const transport = proxy.fetch ?? globalThis.fetch;
+  const root = proxy.baseUrl.replace(/\/$/, '');
+  const creationId = randomUUID();
+  const localSessionId = randomUUID();
+  let session: Promise<{ sessionId: string }> | undefined;
+
+  async function request(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    const response = await transport(root + path, {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      signal,
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        authorization: `Bearer ${proxy.token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return responseJson(response);
+  }
+
+  function managedSession(signal?: AbortSignal): Promise<{ sessionId: string }> {
+    session ??= request(
+      '/api/managed/sessions',
+      {
+        creationId,
+        localSessionId,
+        sessionCaps: { ...SESSION_CAPS, wallClockMs: 60 * 60 * 1000 },
+        policyVersion: POLICY_VERSION,
+      },
+      signal,
+    ) as Promise<{ sessionId: string }>;
+    return session;
+  }
+
+  async function openSse(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+    const response = await transport(root + path, {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      signal,
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+        authorization: `Bearer ${proxy.token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok || !response.body) {
+      await responseJson(response).catch((error) => {
+        throw error;
+      });
+      throw new Error(`Managed inference failed: HTTP ${response.status}`);
+    }
+    return response;
+  }
+
+  async function* envelopes(response: Response): AsyncGenerator<Record<string, unknown>> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    try {
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        buffered += decoder.decode(next.value, { stream: true });
+        let index: number;
+        while ((index = buffered.indexOf('\n\n')) !== -1) {
+          const frame = buffered.slice(0, index);
+          buffered = buffered.slice(index + 2);
+          const data = frame
+            .split('\n')
+            .filter((line) => line.startsWith('data: '))
+            .map((line) => line.slice(6))
+            .join('\n');
+          if (data) yield JSON.parse(data) as Record<string, unknown>;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function dispatch(
+    input: {
+      sessionId: string;
+      logicalTurnId: string;
+      routeId: string;
+      role: 'planner' | 'worker';
+      modelKey: string;
+      context: Context;
+      outputCap: number;
+      attempt: number;
+      thinkingLevel?: string;
+    },
+    signal: AbortSignal | undefined,
+    emit?: (event: AssistantMessageEvent) => void,
+  ): Promise<AssistantMessage> {
+    const response = await openSse(
+      '/api/managed/dispatches',
+      {
+        dispatchId: randomUUID(),
+        sessionId: input.sessionId,
+        logicalTurnId: input.logicalTurnId,
+        attempt: input.attempt,
+        routeId: input.routeId,
+        role: input.role,
+        modelKey: input.modelKey,
+        context: input.context,
+        outputCap: input.outputCap,
+        ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+      },
+      signal,
+    );
+    let terminal: AssistantMessage | undefined;
+    let failure = '';
+    for await (const envelope of envelopes(response)) {
+      if (envelope.type !== 'event') continue;
+      const event = envelope.event as AssistantMessageEvent;
+      emit?.(event);
+      if (event.type === 'done') terminal = event.message;
+      if (event.type === 'error') failure = event.error.errorMessage || 'Managed inference failed';
+    }
+    if (terminal) return terminal;
+    throw new Error(failure || 'Managed inference ended without a terminal event');
+  }
+
+  return function streamManaged(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
+    const output = createAssistantMessageEventStream();
+    void (async () => {
+      const signal = options?.signal;
+      const current = await managedSession(signal);
+      const logicalTurnId = randomUUID();
+      const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
+      const route = (await request(
+        '/api/managed/routes',
+        {
+          dispatchId: randomUUID(),
+          sessionId: current.sessionId,
+          logicalTurnId,
+          attempt: 1,
+          profile: proxy.profile ?? 'oms-pro',
+          state: { request: text(latestUser) || 'Continue the current task.' },
+          policyVersion: POLICY_VERSION,
+        },
+        signal,
+      )) as { routeId: string; decision: RouteDecision };
+      let attempt = 1;
+      let workerContext = context;
+      const outputCap = Math.max(1, Math.min(options?.maxTokens ?? model.maxTokens ?? 4096, 4096));
+      if (route.decision.plannerKey !== 'none') {
+        const planner = await dispatch(
+          {
+            sessionId: current.sessionId,
+            logicalTurnId,
+            routeId: route.routeId,
+            role: 'planner',
+            modelKey: route.decision.plannerKey,
+            context: advisoryContext(context),
+            outputCap,
+            attempt: ++attempt,
+            ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
+          },
+          signal,
+        );
+        const plan = planner.content
+          .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+          .join('\n')
+          .trim();
+        if (plan) {
+          workerContext = {
+            ...context,
+            messages: [
+              ...context.messages,
+              {
+                role: 'system' as const,
+                content: `Use this managed routing plan for the next implementation step:\n${plan}`,
+                timestamp: Date.now(),
+              },
+            ],
+          };
+        }
+      }
+      await dispatch(
+        {
+          sessionId: current.sessionId,
+          logicalTurnId,
+          routeId: route.routeId,
+          role: 'worker',
+          modelKey: route.decision.workerKey,
+          context: workerContext,
+          outputCap,
+          attempt: ++attempt,
+          ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
+        },
+        signal,
+        (event) => output.push(event),
+      );
+    })().catch((error) => {
+      output.push({
+        type: 'error',
+        reason: signalReason(options?.signal),
+        error: errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed'),
+      });
+    });
+    return output;
+  };
+}
+
+function signalReason(signal: AbortSignal | undefined): 'error' | 'aborted' {
+  return signal?.aborted ? 'aborted' : 'error';
+}

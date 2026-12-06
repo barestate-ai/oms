@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fauxAssistantMessage, type Api, type Model } from '@earendil-works/pi-ai';
+import { managedProxyStream } from '../src/runtime/managed-model-proxy.ts';
+
+const model = {
+  api: 'openai-responses',
+  provider: 'openai',
+  id: 'gpt-6.1-sol',
+  maxTokens: 4096,
+} as Model<Api>;
+
+function sse(events: unknown[]): Response {
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+test('managed model proxy uses the gateway session, route and phased dispatch protocol', async () => {
+  const calls: Array<{ url: string; authorization: string | null; body: any }> = [];
+  const planner = fauxAssistantMessage('Use the small migration plan.');
+  const worker = fauxAssistantMessage('Implemented the task.');
+  const transport: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    calls.push({ url, authorization: new Headers(init?.headers).get('authorization'), body });
+    if (url.endsWith('/api/managed/sessions')) {
+      return Response.json({
+        sessionId: 'managed-session',
+        expiresAt: Date.now() + 60_000,
+        sessionCaps: body.sessionCaps,
+        policyVersion: body.policyVersion,
+      });
+    }
+    if (url.endsWith('/api/managed/routes')) {
+      return Response.json({
+        routeId: 'route-1',
+        decision: {
+          pool: 'pro',
+          taskKind: 'execution',
+          workerKey: 'mimo-pro',
+          plannerKey: 'sol',
+          confidence: 1,
+          provisional: false,
+        },
+      });
+    }
+    if (url.endsWith('/api/managed/dispatches')) {
+      const plannerPhase = body.role === 'planner';
+      const message = plannerPhase ? planner : worker;
+      return sse([
+        { version: 1, type: 'event', event: { type: 'done', reason: 'stop', message } },
+        { version: 1, type: 'done' },
+      ]);
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const stream = managedProxyStream({ baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport });
+  const result = await stream(
+    model,
+    {
+      messages: [{ role: 'user', content: 'Migrate the tests.', timestamp: 0 }],
+      tools: [{ name: 'bash', description: 'Run commands', parameters: { type: 'object' } }],
+    },
+    { maxTokens: 512 },
+  ).result();
+
+  assert.equal(result.content[0]?.type, 'text');
+  assert.deepEqual(
+    calls.map((call) => new URL(call.url).pathname),
+    [
+      '/oms/api/managed/sessions',
+      '/oms/api/managed/routes',
+      '/oms/api/managed/dispatches',
+      '/oms/api/managed/dispatches',
+    ],
+  );
+  assert.ok(calls.every((call) => call.authorization === 'Bearer task-token'));
+  assert.equal(calls[1]?.body.state.request, 'Migrate the tests.');
+  assert.equal(calls[1]?.body.policyVersion, '2026-11-07.1');
+  assert.deepEqual(
+    calls.slice(2).map((call) => [call.body.role, call.body.modelKey, call.body.attempt]),
+    [
+      ['planner', 'sol', 2],
+      ['worker', 'mimo-pro', 3],
+    ],
+  );
+  assert.equal(calls[2]?.body.outputCap, 512);
+  assert.equal(calls[2]?.body.context.tools, undefined);
+  assert.equal(calls[3]?.body.context.tools.length, 1);
+  const workerMessages = calls[3]?.body.context.messages;
+  assert.equal(workerMessages.at(-1).role, 'system');
+  assert.match(workerMessages.at(-1).content, /small migration plan/);
+});

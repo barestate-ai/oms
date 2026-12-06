@@ -10,7 +10,7 @@ export * from './runtime/session.ts';
 export * from './runtime/verifier-backend.ts';
 export * from './runtime/usage.ts';
 export * from './runtime/run-record.ts';
-export { registerOmsCatalog } from './runtime/catalog.ts';
+export { registerOmsCatalog, registerOmsModelProxy } from './runtime/catalog.ts';
 export {
   backendFor,
   executionBackend,
@@ -65,6 +65,7 @@ export { checkToolchain } from './toolchain/check.ts';
 export { planToolchainFix, applyToolchainFix } from './toolchain/fix.ts';
 export { verifyToolchainProject } from './toolchain/verify.ts';
 export { createChainControls, CHAIN_METHODS, type ChainControls } from './runtime/chain.ts';
+export { validateChainRpcUrl } from './runtime/chain-rpc.ts';
 export { taskDiff, taskDiffPath, TASK_DIFF_LIMIT, type TaskDiff } from './runtime/task-diff.ts';
 export {
   decodeProgramError,

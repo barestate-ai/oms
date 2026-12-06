@@ -38,6 +38,7 @@ export interface SandboxToolsOptions {
   leaseDir: string;
   sourceControlDir: string;
   surfnetPort: number;
+  rpcUrl?: string;
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpool?: string;
   signal: AbortSignal;
@@ -156,7 +157,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       });
     return operation;
   };
-  const rpcUrl = backend.rpcUrl(options.surfnetPort);
+  const rpcUrl = options.rpcUrl ?? backend.rpcUrl(options.surfnetPort);
   const runSpec: ToolRunSpec = {
     onSpawn: options.onSpawn,
     ...(options.sharedSource ? { sharedSource: true } : {}),
