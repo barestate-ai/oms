@@ -139,7 +139,7 @@ function selectedTask(workspace: Workspace, taskId: string | undefined) {
 export async function runHarnessCommand(
   command: string,
   args: string[],
-  runtime: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock'> = {},
+  runtime: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock' | 'maxNoProgressTurns'> = {},
 ): Promise<number> {
   if (command === 'workspace') {
     const parsed = flags(args, ['--ignore', '--state-root']);

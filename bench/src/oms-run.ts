@@ -170,7 +170,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         '--json-out',
         headlessOut,
       ],
-      { modelRuntime: runtime },
+      { modelRuntime: runtime, maxNoProgressTurns: Number.POSITIVE_INFINITY },
     ).finally(() => {
       delete process.env.OMS_CLAUDE_CODE_HOME;
     });

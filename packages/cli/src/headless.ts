@@ -234,7 +234,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         // A narration-only response is not a completion proof, nor a reason to spend indefinitely.
         // Budget and deadline checks at the top of the loop still run before every continuation turn.
         if (
-          ++noProgressTurns >= MAX_NO_PROGRESS_TURNS &&
+          ++noProgressTurns >= (options.maxNoProgressTurns ?? MAX_NO_PROGRESS_TURNS) &&
           modelReadiness(
             model,
             current.budget,
