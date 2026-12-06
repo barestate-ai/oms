@@ -38,6 +38,18 @@ test('trusted exact managed totals override control-shell estimates without brea
   assert.deepEqual(normalizePiUsage(model, exact), { tokens: 20, spendMicroUsd: 137 });
   exact.exactSpendMicroUsd = 1.5;
   assert.equal(normalizePiUsage(model, exact), null);
+
+  const uncached = {
+    ...model,
+    provider: 'opencode',
+    api: 'openai-completions',
+    baseUrl: 'https://opencode.ai/inference/openai/v1',
+    id: MODEL_CATALOG['deepseek-pro'].modelId,
+  };
+  assert.equal(normalizePiUsage(uncached, { ...usage, cacheWrite: 2 }), null);
+  const exactUncached = { ...usage, cacheWrite: 2 } as Usage & { exactSpendMicroUsd: number };
+  exactUncached.exactSpendMicroUsd = 137;
+  assert.deepEqual(normalizePiUsage(uncached, exactUncached), { tokens: 20, spendMicroUsd: 137 });
 });
 
 test('OpenAI cache policy rejects post-hook lifetimes including nested breakpoints', () => {

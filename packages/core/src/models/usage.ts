@@ -80,12 +80,15 @@ export function normalizePiUsage(
   // Same partition/tier rule as Pi calculateCost, avoiding dollar round-trips before integer rounding.
   const longWrite = usage.cacheWrite1h ?? 0;
   const spec = curatedSpec(model);
+  const trusted = usage as Usage & { exactSpendMicroUsd?: unknown; exactTokens?: unknown };
+  const exactSpend = count(trusted.exactSpendMicroUsd) ? trusted.exactSpendMicroUsd : undefined;
   if (
-    Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
-    (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
-    (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
-    (usage.cacheRead > 0 && rates.cacheRead === 0) ||
-    (usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free')
+    exactSpend === undefined &&
+    (Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
+      (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
+      (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
+      (usage.cacheRead > 0 && rates.cacheRead === 0) ||
+      (usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free'))
   )
     return null;
   const calculated =
@@ -97,7 +100,6 @@ export function normalizePiUsage(
   const reported = usage.cost?.total;
   if (typeof reported !== 'number' || !Number.isFinite(reported) || reported < 0) return null;
   // Trusted managed transports attach exact multi-phase control-plane totals after validation.
-  const trusted = usage as Usage & { exactSpendMicroUsd?: unknown; exactTokens?: unknown };
   if (
     (trusted.exactSpendMicroUsd !== undefined && !count(trusted.exactSpendMicroUsd)) ||
     (trusted.exactTokens !== undefined && !count(trusted.exactTokens))
