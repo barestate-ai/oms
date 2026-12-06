@@ -747,7 +747,7 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
       // The headless container/VM is the outer trust boundary; denying every shell command would make tasks unable to test.
       yolo: true,
       ...(sessionId ? { sessionId } : {}),
-      ...(options.modelSelection || (managedProxy && !options.model)
+      ...(options.modelSelection || (managedProxy && !options.model && options.resume === undefined)
         ? {
             modelSelection: options.modelSelection ?? { provider: 'openai', id: 'gpt-6.1-sol' },
           }

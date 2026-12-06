@@ -137,8 +137,17 @@ export async function createSessionModel(
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
   if (options.modelProxy) {
-    const provider = options.model?.provider ?? options.modelSelection?.provider ?? 'openai';
-    if (provider !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider);
+    for (const provider of [
+      'openai',
+      'anthropic',
+      'opencode',
+      'xiaomi',
+      'xiaomi-token-plan-cn',
+      'xiaomi-token-plan-sgp',
+      'xiaomi-token-plan-ams',
+    ] as const) {
+      if (modelRuntime.getProvider(provider)) registerOmsManagedAuth(modelRuntime, provider);
+    }
   }
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
@@ -246,7 +255,9 @@ export async function createSessionModel(
   session.agent.toolExecution = 'parallel';
   const originalSdkStream: StreamFn = session.agent.streamFunction;
   const directStream = createMeteredStream({
-    streamFunction: options.modelProxy ? managedProxyStream(options.modelProxy) : originalSdkStream,
+    streamFunction: options.modelProxy
+      ? managedProxyStream(options.modelProxy, options.caps.wallClockMs)
+      : originalSdkStream,
     observeModelUsage: modelUsageObserver(telemetryCredential),
     ledger: env.budget,
     allocate: env.allocate,

@@ -96,8 +96,16 @@ export function normalizePiUsage(
     rates.input * 2 * longWrite;
   const reported = usage.cost?.total;
   if (typeof reported !== 'number' || !Number.isFinite(reported) || reported < 0) return null;
-  const spendMicroUsd = Math.ceil(Math.max(calculated, reported * 1_000_000));
-  return count(spendMicroUsd) ? { tokens, spendMicroUsd } : null;
+  // Trusted managed transports attach exact multi-phase control-plane totals after validation.
+  const trusted = usage as Usage & { exactSpendMicroUsd?: unknown; exactTokens?: unknown };
+  if (
+    (trusted.exactSpendMicroUsd !== undefined && !count(trusted.exactSpendMicroUsd)) ||
+    (trusted.exactTokens !== undefined && !count(trusted.exactTokens))
+  )
+    return null;
+  const spendMicroUsd = trusted.exactSpendMicroUsd ?? Math.ceil(Math.max(calculated, reported * 1_000_000));
+  const totalTokens = trusted.exactTokens ?? tokens;
+  return count(spendMicroUsd) && count(totalTokens) ? { tokens: totalTokens, spendMicroUsd } : null;
 }
 
 /** The output cap a request to this model carries: the session cap lowered to the model's own maximum, never raised. */

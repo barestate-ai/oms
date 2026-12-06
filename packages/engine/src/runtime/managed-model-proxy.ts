@@ -92,7 +92,7 @@ async function responseJson(response: Response): Promise<unknown> {
 }
 
 /** Client for the managed inference session/route/dispatch boundary. It never falls back to provider keys. */
-export function managedProxyStream(proxy: ManagedModelProxy) {
+export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 60 * 1000) {
   const transport = proxy.fetch ?? globalThis.fetch;
   const root = proxy.baseUrl.replace(/\/$/, '');
   const creationId = randomUUID();
@@ -136,7 +136,10 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
           proxy.profile ??
           (profiles.includes('oms-auto') ? 'oms-auto' : ((profiles[0] as string | undefined) ?? 'oms-auto')),
       };
-    })();
+    })().catch((error) => {
+      discovery = undefined;
+      throw error;
+    });
     return discovery;
   }
 
@@ -146,11 +149,14 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
       {
         creationId,
         localSessionId,
-        sessionCaps: { ...SESSION_CAPS, wallClockMs: 60 * 60 * 1000 },
+        sessionCaps: { ...SESSION_CAPS, wallClockMs: Math.max(1, Math.ceil(wallClockMs)) },
         policyVersion,
       },
       signal,
-    ) as Promise<{ sessionId: string }>;
+    ).catch((error) => {
+      session = undefined;
+      throw error;
+    }) as Promise<{ sessionId: string }>;
     return session;
   }
 
@@ -213,6 +219,8 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
       context: Context;
       outputCap: number;
       attempt: number;
+      additionalTokens?: number;
+      additionalSpendMicroUsd?: number;
       thinkingLevel?: string;
     },
     signal: AbortSignal | undefined,
@@ -236,9 +244,36 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
     );
     let terminal: AssistantMessage | undefined;
     let failure = '';
+    let receiptTokens = 0;
+    let receiptSpendMicroUsd = 0;
+    let receiptExact = false;
     for await (const envelope of envelopes(response)) {
+      if (envelope.type === 'receipt') {
+        const receipt = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown };
+        receiptExact = Number.isSafeInteger(receipt.tokens) && Number.isSafeInteger(receipt.spendMicroUsd);
+        if (!receiptExact) {
+          failure = 'Managed inference returned untrustworthy usage';
+          continue;
+        }
+        receiptTokens += receipt.tokens as number;
+        receiptSpendMicroUsd += receipt.spendMicroUsd as number;
+        continue;
+      }
       if (envelope.type !== 'event') continue;
-      const event = envelope.event as AssistantMessageEvent;
+      let event = envelope.event as AssistantMessageEvent;
+      if (event.type === 'done' && receiptExact) {
+        event = {
+          ...event,
+          message: {
+            ...event.message,
+            usage: {
+              ...event.message.usage,
+              exactTokens: (input.additionalTokens ?? 0) + receiptTokens,
+              exactSpendMicroUsd: (input.additionalSpendMicroUsd ?? 0) + receiptSpendMicroUsd,
+            } as typeof event.message.usage,
+          },
+        };
+      }
       emit?.(event);
       if (event.type === 'done') terminal = event.message;
       if (event.type === 'error') failure = event.error.errorMessage || 'Managed inference failed';
@@ -267,7 +302,19 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
           policyVersion: discovery.policyVersion,
         },
         signal,
-      )) as { routeId: string; decision: RouteDecision };
+      )) as {
+        routeId: string;
+        decision: RouteDecision;
+        routerReceipt: { tokens: number; spendMicroUsd: number };
+      };
+      if (
+        !Number.isSafeInteger(route.routerReceipt?.tokens) ||
+        !Number.isSafeInteger(route.routerReceipt?.spendMicroUsd)
+      ) {
+        throw new Error('Managed routing returned untrustworthy usage');
+      }
+      let exactTokens = route.routerReceipt.tokens;
+      let exactSpendMicroUsd = route.routerReceipt.spendMicroUsd;
       let attempt = 1;
       let workerContext = context;
       const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
@@ -280,12 +327,21 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
             role: 'planner',
             modelKey: route.decision.plannerKey,
             context: advisoryContext(context),
-            outputCap,
+            outputCap: Math.min(outputCap, 4096),
             attempt: ++attempt,
             ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
           },
           signal,
         );
+        const plannerUsage = planner.usage as typeof planner.usage & {
+          exactTokens?: number;
+          exactSpendMicroUsd?: number;
+        };
+        if (typeof plannerUsage.exactTokens !== 'number' || typeof plannerUsage.exactSpendMicroUsd !== 'number') {
+          throw new Error('Managed planning returned untrustworthy usage');
+        }
+        exactTokens += plannerUsage.exactTokens;
+        exactSpendMicroUsd += plannerUsage.exactSpendMicroUsd;
         const plan = planner.content
           .flatMap((part) => (part.type === 'text' ? [part.text] : []))
           .join('\n')
@@ -314,6 +370,8 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
           context: workerContext,
           outputCap,
           attempt: ++attempt,
+          additionalTokens: exactTokens,
+          additionalSpendMicroUsd: exactSpendMicroUsd,
           ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
         },
         signal,

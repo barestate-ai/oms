@@ -47,19 +47,28 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
           confidence: 1,
           provisional: false,
         },
+        routerReceipt: { tokens: 3, spendMicroUsd: 30 },
       });
     }
     if (url.endsWith('/api/managed/dispatches')) {
       const plannerPhase = body.role === 'planner';
       const message = plannerPhase ? planner : worker;
       return sse([
+        {
+          version: 1,
+          type: 'receipt',
+          receipt: { tokens: plannerPhase ? 10 : 20, spendMicroUsd: plannerPhase ? 100 : 200 },
+        },
         { version: 1, type: 'event', event: { type: 'done', reason: 'stop', message } },
         { version: 1, type: 'done' },
       ]);
     }
     throw new Error(`unexpected URL ${url}`);
   };
-  const stream = managedProxyStream({ baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport });
+  const stream = managedProxyStream(
+    { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport },
+    1234,
+  );
   const result = await stream(
     model,
     {
@@ -70,6 +79,8 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   ).result();
 
   assert.equal(result.content[0]?.type, 'text');
+  assert.equal((result.usage as typeof result.usage & { exactTokens?: number }).exactTokens, 33);
+  assert.equal((result.usage as typeof result.usage & { exactSpendMicroUsd?: number }).exactSpendMicroUsd, 330);
   assert.deepEqual(
     calls.map((call) => new URL(call.url).pathname),
     [
@@ -81,6 +92,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
     ],
   );
   assert.ok(calls.every((call) => call.authorization === 'Bearer task-token'));
+  assert.equal(calls[1]?.body.sessionCaps.wallClockMs, 1234);
   assert.equal(calls[2]?.body.state.request, 'Migrate the tests.');
   assert.equal(calls[2]?.body.policyVersion, 'test-policy');
   assert.equal(calls[2]?.body.profile, 'oms-auto');
