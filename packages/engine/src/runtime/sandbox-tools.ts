@@ -79,7 +79,10 @@ export function assertWritable(root: string, path: string, protectedPaths: reado
   const target = posix.resolve(canonicalRoot, path);
   const inside = (value: string) => value === canonicalRoot || value.startsWith(canonicalRoot + posix.sep);
   const hasPrivateSegment = (value: string) =>
-    posix.relative(canonicalRoot, value).split(posix.sep).some((part) => PRIVATE_PATH_NAMES.has(part));
+    posix
+      .relative(canonicalRoot, value)
+      .split(posix.sep)
+      .some((part) => PRIVATE_PATH_NAMES.has(part));
   if (!inside(target) || target === canonicalRoot || hasPrivateSegment(target))
     throw new Error('path is outside the admitted task files');
   let ancestor = target;
@@ -231,7 +234,13 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   };
   // One container serves every command and file operation of the task. Host mode runs processes directly.
   const session = backend.openSession(runSpec, lifetimeSignal);
-  const run = (argv: string[], signal: AbortSignal | undefined, timeoutMs: number, capture: boolean, useClientLaunch = false) =>
+  const run = (
+    argv: string[],
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+    capture: boolean,
+    useClientLaunch = false,
+  ) =>
     enqueue(async () => {
       const operationSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
       operationSignal.throwIfAborted();
@@ -258,8 +267,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
                         signal?: AbortSignal;
                         onOutput?: (chunk: string) => void;
                         outputByteLimit?: number;
-                      }) =>
-                        options.clientIo!.launch!({ ...launched, toolCallId: toolCallId.getStore() }),
+                      }) => options.clientIo!.launch!({ ...launched, toolCallId: toolCallId.getStore() }),
                     }
                   : {}),
                 onOutput: log?.push,
@@ -353,9 +361,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     return bytes;
   };
   const readFileBytes = async (path: string, signal?: AbortSignal): Promise<Buffer> =>
-    options.clientIo?.readTextFile
-      ? clientReadFile(path, signal)
-      : (await files.read(path, signal)).bytes;
+    options.clientIo?.readTextFile ? clientReadFile(path, signal) : (await files.read(path, signal)).bytes;
   const clientWriteFile = async (path: string, content: string, signal?: AbortSignal): Promise<void> => {
     if (Buffer.byteLength(content, 'utf8') > MAX_TASK_FILE_BYTES) throw new Error('write exceeds 64 KiB');
     if (content.includes('\0')) throw new Error('Binary task files are unavailable in this text editor');
@@ -369,10 +375,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     if (!guard) return;
     let allowed = false;
     try {
-      allowed = await guard(
-        { command, toolCallId: toolCallId.getStore(), requester: currentLane().label },
-        signal,
-      );
+      allowed = await guard({ command, toolCallId: toolCallId.getStore(), requester: currentLane().label }, signal);
     } catch {
       allowed = false;
     }
@@ -406,8 +409,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     operations: {
       async readFile(path) {
         const signal = toolSignal.getStore();
-        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile)
-          return clientReadFile(path, signal);
+        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) return clientReadFile(path, signal);
         const snapshot = await files.read(path, signal);
         edits.set(taskPath(path, root), snapshot.revision);
         return snapshot.bytes;

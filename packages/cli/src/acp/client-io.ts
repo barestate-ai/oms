@@ -1,4 +1,11 @@
-import { methods, type AgentContext, type ClientCapabilities, type CreateTerminalResponse, type TerminalOutputResponse, type WaitForTerminalExitResponse } from '@agentclientprotocol/sdk';
+import {
+  methods,
+  type AgentContext,
+  type ClientCapabilities,
+  type CreateTerminalResponse,
+  type TerminalOutputResponse,
+  type WaitForTerminalExitResponse,
+} from '@agentclientprotocol/sdk';
 import type { ClientIo, ClientLaunch } from '@oms/engine';
 
 type TerminalMap = Map<string, string>;
@@ -20,13 +27,21 @@ export function createClientIo(
 
   if (caps.fs?.readTextFile) {
     io.readTextFile = async (path, signal) => {
-      const response = await ctx.request(methods.client.fs.readTextFile, { sessionId: id(), path }, { cancellationSignal: signal, stopWaitingOnCancel: true });
+      const response = await ctx.request(
+        methods.client.fs.readTextFile,
+        { sessionId: id(), path },
+        { cancellationSignal: signal, stopWaitingOnCancel: true },
+      );
       return response.content;
     };
   }
   if (caps.fs?.writeTextFile) {
     io.writeTextFile = async (path, content, signal) => {
-      await ctx.request(methods.client.fs.writeTextFile, { sessionId: id(), path, content }, { cancellationSignal: signal, stopWaitingOnCancel: true });
+      await ctx.request(
+        methods.client.fs.writeTextFile,
+        { sessionId: id(), path, content },
+        { cancellationSignal: signal, stopWaitingOnCancel: true },
+      );
     };
   }
   if (caps.terminal) {
@@ -50,7 +65,11 @@ export function createClientIo(
       }
       let timedOut = false;
       let timer: NodeJS.Timeout | undefined;
-      const wait = ctx.request<WaitForTerminalExitResponse>(methods.client.terminal.waitForExit, { sessionId: id(), terminalId }, { cancellationSignal: run.signal, stopWaitingOnCancel: true });
+      const wait = ctx.request<WaitForTerminalExitResponse>(
+        methods.client.terminal.waitForExit,
+        { sessionId: id(), terminalId },
+        { cancellationSignal: run.signal, stopWaitingOnCancel: true },
+      );
       const timeout = new Promise<'timeout'>((resolve) => {
         timer = setTimeout(() => resolve('timeout'), Math.max(1, run.timeoutMs));
       });
@@ -83,7 +102,11 @@ export function createClientIo(
   return io;
 }
 
-export async function releaseClientTerminals(ctx: AgentContext | undefined, sessionId: string, terminals: TerminalMap): Promise<void> {
+export async function releaseClientTerminals(
+  ctx: AgentContext | undefined,
+  sessionId: string,
+  terminals: TerminalMap,
+): Promise<void> {
   if (!ctx) return;
   const ids = new Set(terminals.values());
   terminals.clear();

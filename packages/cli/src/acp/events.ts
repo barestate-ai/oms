@@ -29,7 +29,8 @@ const fileLocation = (toolName: string, args: RecordValue, root: string): ToolCa
   const path = pathArg(args);
   if (!path) return [];
   const location: ToolCallLocation = { path: absolutePath(root, path) };
-  if (toolName === 'read' && typeof args.offset === 'number' && Number.isFinite(args.offset)) location.line = args.offset;
+  if (toolName === 'read' && typeof args.offset === 'number' && Number.isFinite(args.offset))
+    location.line = args.offset;
   return [location];
 };
 
@@ -178,7 +179,8 @@ export function createEventMapper(o: EventMapperOptions): {
       const assistantEvent = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : undefined;
       if (!assistantEvent) return;
       if (assistantEvent.type === 'text_delta') emitText('agent_message_chunk', asString(assistantEvent.delta));
-      else if (assistantEvent.type === 'thinking_delta') emitText('agent_thought_chunk', asString(assistantEvent.delta));
+      else if (assistantEvent.type === 'thinking_delta')
+        emitText('agent_thought_chunk', asString(assistantEvent.delta));
       return;
     }
 
@@ -312,7 +314,10 @@ export function replayMessages(
     if (isRecord(message) && message.role === 'toolResult') toolResults.set(asString(message.toolCallId), message);
   }
 
-  const chunk = (sessionUpdate: 'user_message_chunk' | 'agent_message_chunk' | 'agent_thought_chunk', text: string): void => {
+  const chunk = (
+    sessionUpdate: 'user_message_chunk' | 'agent_message_chunk' | 'agent_thought_chunk',
+    text: string,
+  ): void => {
     const cleaned = o.clean(text);
     if (!cleaned) return;
     updates.push({ sessionUpdate, content: { type: 'text', text: cleaned } } as SessionUpdate);

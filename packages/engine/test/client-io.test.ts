@@ -20,7 +20,13 @@ function fixture(clientIo?: ClientIo, approvalPolicy?: 'allow', yolo = false) {
     backend: hostBackend(),
     approvalPolicy,
     taskName: 'client-io',
-    mounts: { projectMount: { hostPath: root, containerPath: root, mode: 'rw' }, extraMounts: [], readOnlyMounts: [], volumes: [], shadowMounts: [] },
+    mounts: {
+      projectMount: { hostPath: root, containerPath: root, mode: 'rw' },
+      extraMounts: [],
+      readOnlyMounts: [],
+      volumes: [],
+      shadowMounts: [],
+    },
     leaseDir: join(base, 'leases'),
     sourceControlDir: control,
     surfnetPort: 8899,
@@ -30,7 +36,10 @@ function fixture(clientIo?: ClientIo, approvalPolicy?: 'allow', yolo = false) {
     clientIo,
   });
   const registered = new Map<string, never>();
-  tools.extension({ registerTool: (tool: never) => registered.set((tool as { name: string }).name, tool), on() {} } as never);
+  tools.extension({
+    registerTool: (tool: never) => registered.set((tool as { name: string }).name, tool),
+    on() {},
+  } as never);
   return { base, root, tools, registered };
 }
 
@@ -39,7 +48,9 @@ test('client read serves the editor buffer after ordinary file access checks', a
   const client: ClientIo = { readTextFile: async (path) => (reads.push(path), 'editor buffer') };
   const { base, root, tools, registered } = fixture(client);
   t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));
-  const read = registered.get('read') as never as { execute(...args: unknown[]): Promise<{ content: Array<{ text: string }> }> };
+  const read = registered.get('read') as never as {
+    execute(...args: unknown[]): Promise<{ content: Array<{ text: string }> }>;
+  };
   const result = await read.execute('read-call', { path: 'file.txt' }, undefined, undefined, {} as never);
   assert.deepEqual(reads, [join(root, 'file.txt')]);
   assert.match(JSON.stringify(result), /editor buffer/);
@@ -89,7 +100,10 @@ test('approval denial reaches no client launch', async (t) => {
   const { base, tools, registered } = fixture(client);
   t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));
   const bash = registered.get('bash') as never as { execute(...args: unknown[]): Promise<unknown> };
-  await assert.rejects(bash.execute('denied-call', { command: 'echo no' }, undefined, undefined, {} as never), /denied/);
+  await assert.rejects(
+    bash.execute('denied-call', { command: 'echo no' }, undefined, undefined, {} as never),
+    /denied/,
+  );
   assert.equal(called, 0);
 });
 
@@ -106,7 +120,11 @@ test('YOLO does not bypass a shell command guard denial', async (t) => {
   const guarded = { id: undefined as string | undefined };
   const client: ClientIo = {
     guardCommand: async (request) => ((guarded.id = request.toolCallId), false),
-    launch: async () => (launches++, writeFileSync('guarded.txt', 'ran'), { exitCode: 0, output: '', truncated: false }),
+    launch: async () => (
+      launches++,
+      writeFileSync('guarded.txt', 'ran'),
+      { exitCode: 0, output: '', truncated: false }
+    ),
   };
   const { base, root, tools, registered } = fixture(client, undefined, true);
   t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));

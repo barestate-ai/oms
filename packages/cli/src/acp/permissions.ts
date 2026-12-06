@@ -6,10 +6,7 @@ import type { ApprovalRequest, Approver } from '../connectors/extension.ts';
 type HostApproval = NonNullable<Parameters<NonNullable<ChatSession['setHostApproval']>>[0]>;
 type HostApprovalRequest = Parameters<HostApproval>[0];
 
-export type AskPermission = (
-  req: RequestPermissionRequest,
-  signal?: AbortSignal,
-) => Promise<RequestPermissionResponse>;
+export type AskPermission = (req: RequestPermissionRequest, signal?: AbortSignal) => Promise<RequestPermissionResponse>;
 
 /** Whether command text or JSON input is aimed at Solana mainnet. */
 export function touchesMainnet(text: string): boolean {
@@ -50,7 +47,10 @@ export function createPermissionGate(o: {
   /** Mainnet tools on the main session: solana_rpc and MCP tools. */
   mainnetGuard: ExtensionFactory;
   /** Every shell command, helpers' included, through the engine's ClientIo.guardCommand. */
-  commandGuard(request: { command: string; toolCallId?: string; requester?: string }, signal?: AbortSignal): Promise<boolean>;
+  commandGuard(
+    request: { command: string; toolCallId?: string; requester?: string },
+    signal?: AbortSignal,
+  ): Promise<boolean>;
   cancelAll(): void;
 } {
   let nextId = 0;

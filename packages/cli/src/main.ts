@@ -193,7 +193,12 @@ try {
     const stop = new AbortController();
     process.once('SIGINT', () => stop.abort());
     const controls = accountControls(omsHome(), stop.signal);
-    process.exitCode = await runAccountCommand('login', rest.slice(1), { controls, signal: stop.signal, log, error: fail });
+    process.exitCode = await runAccountCommand('login', rest.slice(1), {
+      controls,
+      signal: stop.signal,
+      log,
+      error: fail,
+    });
   } else if (cmd === 'acp') {
     const stop = new AbortController();
     const interrupt = () => stop.abort();

@@ -130,7 +130,14 @@ export class OmsAcpAgent {
       authMethods: [
         { id: 'oms-login', name: 'Sign in to Oh My Sol', description: 'Device login in your browser' },
         ...(this.clientCapabilities.auth?.terminal
-          ? [{ type: 'terminal' as const, id: 'oms-login-terminal', name: 'Sign in to Oh My Sol (terminal)', args: ['login'] }]
+          ? [
+              {
+                type: 'terminal' as const,
+                id: 'oms-login-terminal',
+                name: 'Sign in to Oh My Sol (terminal)',
+                args: ['login'],
+              },
+            ]
           : []),
       ],
     };
@@ -178,29 +185,35 @@ export class OmsAcpAgent {
         Array.isArray(s.headers) ? (s.headers as { name: string; value: string }[]).map((h) => [h.name, h.value]) : [],
       );
       if (typeof s.command === 'string')
-        return [{
-          name,
-          source: 'acp-client',
-          scope: 'extension' as const,
-          config: {
-            type: 'stdio' as const,
-            command: s.command,
-            args: Array.isArray(s.args) ? s.args.map(String) : [],
-            env: Object.fromEntries(Array.isArray(s.env) ? (s.env as { name: string; value: string }[]).map((v) => [v.name, v.value]) : []),
-            exposure: 'direct' as const,
+        return [
+          {
+            name,
+            source: 'acp-client',
+            scope: 'extension' as const,
+            config: {
+              type: 'stdio' as const,
+              command: s.command,
+              args: Array.isArray(s.args) ? s.args.map(String) : [],
+              env: Object.fromEntries(
+                Array.isArray(s.env) ? (s.env as { name: string; value: string }[]).map((v) => [v.name, v.value]) : [],
+              ),
+              exposure: 'direct' as const,
+            },
           },
-        }];
+        ];
       if (s.type === 'sse') {
         this.note(`MCP server ${name}: SSE is not supported by this ACP adapter; skipping.`);
         return [];
       }
       if (typeof s.url === 'string')
-        return [{
-          name,
-          source: 'acp-client',
-          scope: 'extension' as const,
-          config: { type: 'http' as const, url: s.url, headers, exposure: 'direct' as const },
-        }];
+        return [
+          {
+            name,
+            source: 'acp-client',
+            scope: 'extension' as const,
+            config: { type: 'http' as const, url: s.url, headers, exposure: 'direct' as const },
+          },
+        ];
       return [];
     });
   }
@@ -212,11 +225,19 @@ export class OmsAcpAgent {
     let sessionId = requestedSessionId ?? '';
     const terminals = new Map<string, string>();
     const ask: AskPermission = (req, signal) =>
-      this.ctx!.request(methods.client.session.requestPermission, req, { cancellationSignal: signal, stopWaitingOnCancel: true });
+      this.ctx!.request(methods.client.session.requestPermission, req, {
+        cancellationSignal: signal,
+        stopWaitingOnCancel: true,
+      });
     const gate = createPermissionGate({ sessionId: () => sessionId, ask, note: (line) => this.note(line) });
     let mapperRef: ReturnType<typeof createEventMapper> | undefined;
-    const clientIo = createClientIo(this.ctx, () => sessionId, this.clientCapabilities, terminals, gate.commandGuard, (toolCallId, terminalId) =>
-      mapperRef?.terminal(toolCallId, terminalId),
+    const clientIo = createClientIo(
+      this.ctx,
+      () => sessionId,
+      this.clientCapabilities,
+      terminals,
+      gate.commandGuard,
+      (toolCallId, terminalId) => mapperRef?.terminal(toolCallId, terminalId),
     );
     const emit = (update: SessionUpdate) => sessionId && this.update(sessionId, update);
     const servers = this.clientServers(mcpServers);
@@ -226,17 +247,23 @@ export class OmsAcpAgent {
       createPlanExtension((entries) => emit({ sessionUpdate: 'plan', entries } as SessionUpdate)),
     ];
     if (servers.length)
-      extensions.push(createMcpExtension({
-        loadConfig: () => ({ servers, errors: [] }),
-        openUrl: (url) => this.note(`MCP sign-in: ${url}`),
-        updateConfig: () => {},
-      }) as never);
+      extensions.push(
+        createMcpExtension({
+          loadConfig: () => ({ servers, errors: [] }),
+          openUrl: (url) => this.note(`MCP sign-in: ${url}`),
+          updateConfig: () => {},
+        }) as never,
+      );
     let chat: ChatSession;
     try {
       chat = await (this.deps.start ?? createChatSession)({
         ...options,
         extensions,
-        extensionTools: [...connectors.extensionTools, PLAN_TOOL_NAME, ...servers.map((s) => `${mcpToolPrefix(s.name)}*`)],
+        extensionTools: [
+          ...connectors.extensionTools,
+          PLAN_TOOL_NAME,
+          ...servers.map((s) => `${mcpToolPrefix(s.name)}*`),
+        ],
         clientIo,
       });
     } catch (error) {
@@ -273,7 +300,10 @@ export class OmsAcpAgent {
   private sendCommandsSoon(sessionId: string): void {
     setImmediate(() => {
       if (this.sessions.has(sessionId))
-        this.update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: availableCommands() } as SessionUpdate);
+        this.update(sessionId, {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: availableCommands(),
+        } as SessionUpdate);
     });
   }
 
@@ -286,7 +316,10 @@ export class OmsAcpAgent {
 
   async loadSession(params: { sessionId: string; cwd: string; mcpServers?: unknown[] }) {
     const state = await this.openSession(params.cwd, params.sessionId, params.mcpServers ?? []);
-    for (const update of replayMessages((state.chat.session.messages ?? []) as unknown[], { root: state.cwd, clean: cleanOutput }))
+    for (const update of replayMessages((state.chat.session.messages ?? []) as unknown[], {
+      root: state.cwd,
+      clean: cleanOutput,
+    }))
       this.update(params.sessionId, update);
     this.sendCommandsSoon(params.sessionId);
     return {};
@@ -295,7 +328,8 @@ export class OmsAcpAgent {
   async prompt(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ stopReason: StopReason }> {
     const state = this.sessions.get(params.sessionId);
     if (!state) throw RequestError.resourceNotFound(params.sessionId);
-    if (state.busy) throw RequestError.invalidParams({ sessionId: params.sessionId }, 'Session already has a prompt turn running');
+    if (state.busy)
+      throw RequestError.invalidParams({ sessionId: params.sessionId }, 'Session already has a prompt turn running');
     const text = promptText(params.prompt);
     state.busy = true;
     state.cancelled = false;
@@ -313,13 +347,20 @@ export class OmsAcpAgent {
         connectors: state.connectors,
         sessionId: params.sessionId,
         emit: (update) => this.update(params.sessionId, update),
-        ask: (req, signal) => this.ctx!.request(methods.client.session.requestPermission, req, { cancellationSignal: signal, stopWaitingOnCancel: true }),
+        ask: (req, signal) =>
+          this.ctx!.request(methods.client.session.requestPermission, req, {
+            cancellationSignal: signal,
+            stopWaitingOnCancel: true,
+          }),
         signal: promptAbort.signal,
       });
       if (slash === 'handled') return { stopReason: 'end_turn' };
       const model = state.chat.session.model;
       if (!model || model.provider === 'unknown')
-        throw RequestError.authRequired(undefined, `No model is set up. Run ${omsCommand()}, then /connect and /model.`);
+        throw RequestError.authRequired(
+          undefined,
+          `No model is set up. Run ${omsCommand()}, then /connect and /model.`,
+        );
       await state.chat.session.prompt(text, { expandPromptTemplates: true });
       if (state.cancelled) return { stopReason: 'cancelled' };
       if (reply?.stopReason === 'error')
@@ -353,11 +394,13 @@ export class OmsAcpAgent {
   }
 
   async close(): Promise<void> {
-    await Promise.all([...this.sessions.entries()].map(async ([id, state]) => {
-      state.unsubscribe?.();
-      await releaseClientTerminals(this.ctx, id, state.terminals);
-      await state.chat.close().catch(() => {});
-    }));
+    await Promise.all(
+      [...this.sessions.entries()].map(async ([id, state]) => {
+        state.unsubscribe?.();
+        await releaseClientTerminals(this.ctx, id, state.terminals);
+        await state.chat.close().catch(() => {});
+      }),
+    );
     this.sessions.clear();
   }
 }
@@ -388,14 +431,23 @@ export async function runAcp(deps: AcpDeps): Promise<number> {
   const restore: Array<() => void> = [];
   if (!output) {
     const write = process.stdout.write.bind(process.stdout);
-    output = new Writable({ write(chunk, _encoding, callback) { void write(chunk, () => callback()); } });
+    output = new Writable({
+      write(chunk, _encoding, callback) {
+        void write(chunk, () => callback());
+      },
+    });
     const original = process.stdout.write;
-    process.stdout.write = ((chunk: unknown, ...rest: never[]) => process.stderr.write(chunk as never, ...rest)) as never;
-    restore.push(() => { process.stdout.write = original; });
+    process.stdout.write = ((chunk: unknown, ...rest: never[]) =>
+      process.stderr.write(chunk as never, ...rest)) as never;
+    restore.push(() => {
+      process.stdout.write = original;
+    });
     for (const key of ['log', 'info', 'debug'] as const) {
       const originalConsole = console[key];
       console[key] = console.error;
-      restore.push(() => { console[key] = originalConsole; });
+      restore.push(() => {
+        console[key] = originalConsole;
+      });
     }
   }
   const stream = ndJsonStream(

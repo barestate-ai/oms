@@ -4,13 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { PlanEntry, SessionUpdate } from '@agentclientprotocol/sdk';
-import {
-  createEventMapper,
-  replayMessages,
-  toolKind,
-  toolTitle,
-  type EventMapperOptions,
-} from '../src/acp/events.ts';
+import { createEventMapper, replayMessages, toolKind, toolTitle, type EventMapperOptions } from '../src/acp/events.ts';
 import { createPlanExtension, PLAN_TOOL_NAME } from '../src/acp/plan-tool.ts';
 
 const cleanTestOutput = (text: string): string => text.replace(/sk-[A-Za-z0-9]+/g, '[secret]');
@@ -51,7 +45,12 @@ test('acp events map text and thinking deltas to streamed chunks', async () => {
 
 test('acp events map a bash tool to execute and complete with text', async () => {
   const { mapper, updates } = collect('/tmp');
-  mapper.handle({ type: 'tool_execution_start', toolCallId: 'bash-1', toolName: 'bash', args: { command: 'echo hi\npwd' } });
+  mapper.handle({
+    type: 'tool_execution_start',
+    toolCallId: 'bash-1',
+    toolName: 'bash',
+    args: { command: 'echo hi\npwd' },
+  });
   mapper.handle({
     type: 'tool_execution_update',
     toolCallId: 'bash-1',
@@ -82,7 +81,13 @@ test('acp events map a bash tool to execute and complete with text', async () =>
 test('acp events suppress update_plan as a normal tool call', async () => {
   const { mapper, updates } = collect('/tmp');
   mapper.handle({ type: 'tool_execution_start', toolCallId: 'plan-1', toolName: 'update_plan', args: { entries: [] } });
-  mapper.handle({ type: 'tool_execution_end', toolCallId: 'plan-1', toolName: 'update_plan', result: {}, isError: false });
+  mapper.handle({
+    type: 'tool_execution_end',
+    toolCallId: 'plan-1',
+    toolName: 'update_plan',
+    result: {},
+    isError: false,
+  });
   await mapper.flush();
   assert.equal(updates.length, 0);
 });
@@ -187,7 +192,12 @@ test('acp events failed tools end with failed status', async () => {
 
 test('acp events use terminal content when terminalFor has a terminal', async () => {
   const { mapper, updates } = collect('/tmp', { terminalFor: (id) => (id === 'bash-term' ? 'terminal-1' : undefined) });
-  mapper.handle({ type: 'tool_execution_start', toolCallId: 'bash-term', toolName: 'bash', args: { command: 'npm test' } });
+  mapper.handle({
+    type: 'tool_execution_start',
+    toolCallId: 'bash-term',
+    toolName: 'bash',
+    args: { command: 'npm test' },
+  });
   mapper.handle({
     type: 'tool_execution_end',
     toolCallId: 'bash-term',
@@ -212,7 +222,12 @@ test('acp events run output through clean before emission', async () => {
     type: 'message_update',
     assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'token sk-12345' },
   });
-  mapper.handle({ type: 'tool_execution_start', toolCallId: 'bash-clean', toolName: 'bash', args: { command: 'echo hi' } });
+  mapper.handle({
+    type: 'tool_execution_start',
+    toolCallId: 'bash-clean',
+    toolName: 'bash',
+    args: { command: 'echo hi' },
+  });
   mapper.handle({
     type: 'tool_execution_end',
     toolCallId: 'bash-clean',
@@ -269,7 +284,11 @@ test('acp plan extension invokes onPlan and defaults priority', async () => {
   const extension = createPlanExtension((entries) => {
     planned = entries;
   });
-  extension({ registerTool: (tool: unknown) => { registered = tool; } } as never);
+  extension({
+    registerTool: (tool: unknown) => {
+      registered = tool;
+    },
+  } as never);
 
   assert.equal(registered?.name, PLAN_TOOL_NAME);
   const result = await registered?.execute(
@@ -293,8 +312,16 @@ test('acp events keep tool calls ahead of later text and mask raw input', async 
     clean: (text) => text.replaceAll('TOP_SECRET_VALUE', '[masked]'),
     readFile: () => new Promise((resolve) => setTimeout(() => resolve('old'), 20)),
   });
-  mapper.handle({ type: 'tool_execution_start', toolCallId: 'w', toolName: 'write', args: { path: 'a.txt', content: 'API_TOKEN=TOP_SECRET_VALUE' } });
-  mapper.handle({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'after' } });
+  mapper.handle({
+    type: 'tool_execution_start',
+    toolCallId: 'w',
+    toolName: 'write',
+    args: { path: 'a.txt', content: 'API_TOKEN=TOP_SECRET_VALUE' },
+  });
+  mapper.handle({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'after' },
+  });
   await mapper.flush();
   assert.deepEqual(
     updates.map((update) => update.sessionUpdate),

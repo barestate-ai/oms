@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { client, methods, ndJsonStream, PROTOCOL_VERSION, type ContentBlock, type SessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  client,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  type ContentBlock,
+  type SessionUpdate,
+} from '@agentclientprotocol/sdk';
 import { Writable, Readable } from 'node:stream';
 import type { ChatSession } from '@oms/engine';
 import { createAcpApp, OmsAcpAgent, promptText, toolKind } from '../src/acp/agent.ts';
@@ -39,7 +46,11 @@ test('acp cleanOutput removes terminal control sequences and knowledge blocks', 
   assert.equal(cleanOutput('a\r\nb'), 'a\nb');
 });
 
-function fakeChat(folder: string, script?: (emit: (event: unknown) => void) => void, model = { provider: 'fake', id: 'model' }) {
+function fakeChat(
+  folder: string,
+  script?: (emit: (event: unknown) => void) => void,
+  model = { provider: 'fake', id: 'model' },
+) {
   const listeners: Array<(event: unknown) => void> = [];
   let aborts = 0;
   let cancels = 0;
@@ -59,7 +70,10 @@ function fakeChat(folder: string, script?: (emit: (event: unknown) => void) => v
         };
       },
       prompt: async () => {
-        if (!script) return new Promise((_resolve, reject) => { rejectPrompt = reject; });
+        if (!script)
+          return new Promise((_resolve, reject) => {
+            rejectPrompt = reject;
+          });
         script(emit);
       },
       abort: async () => {
@@ -75,7 +89,11 @@ function fakeChat(folder: string, script?: (emit: (event: unknown) => void) => v
   return { chat, emit, counts: () => ({ aborts, cancels }) };
 }
 
-async function setup(t: TestContext, script?: (emit: (event: unknown) => void) => void, model?: { provider: string; id: string }) {
+async function setup(
+  t: TestContext,
+  script?: (emit: (event: unknown) => void) => void,
+  model?: { provider: string; id: string },
+) {
   const base = mkdtempSync(join(tmpdir(), 'oms-acp-test-'));
   const folder = join(base, 'folder');
   const stateRoot = join(base, 'state');
@@ -90,7 +108,9 @@ async function setup(t: TestContext, script?: (emit: (event: unknown) => void) =
   const oms = new OmsAcpAgent({ folder, stateRoot, prepare: async () => {}, start: async () => fake.chat as never });
   const agentConnection = createAcpApp(oms).connect(agentStream);
   const clientConnection = client()
-    .onNotification(methods.client.session.update, ({ params }) => { updates.push(params); })
+    .onNotification(methods.client.session.update, ({ params }) => {
+      updates.push(params);
+    })
     .connect(clientStream);
   t.after(() => {
     clientConnection.close();
@@ -109,7 +129,13 @@ test('acp in-process initialize, session/new, prompt, cancel and auth error', as
   const script = (emit: (event: unknown) => void) => {
     emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'hello' } });
     emit({ type: 'tool_execution_start', toolCallId: 'tc1', toolName: 'bash', args: { command: 'echo hi' } });
-    emit({ type: 'tool_execution_end', toolCallId: 'tc1', toolName: 'bash', result: { content: [{ type: 'text', text: 'hi' }] }, isError: false });
+    emit({
+      type: 'tool_execution_end',
+      toolCallId: 'tc1',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: 'hi' }] },
+      isError: false,
+    });
     emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
   };
   const first = await setup(t, script);
@@ -129,9 +155,15 @@ test('acp in-process initialize, session/new, prompt, cancel and auth error', as
   });
   assert.equal(response.stopReason, 'end_turn');
   const got = first.updates.slice(before).map((u) => u.update);
-  assert.ok(got.some((u) => u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text' && u.content.text.includes('hello')));
+  assert.ok(
+    got.some(
+      (u) => u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text' && u.content.text.includes('hello'),
+    ),
+  );
   assert.ok(got.some((u) => u.sessionUpdate === 'tool_call' && u.toolCallId === 'tc1'));
-  assert.ok(got.some((u) => u.sessionUpdate === 'tool_call_update' && u.toolCallId === 'tc1' && u.status === 'completed'));
+  assert.ok(
+    got.some((u) => u.sessionUpdate === 'tool_call_update' && u.toolCallId === 'tc1' && u.status === 'completed'),
+  );
 
   const hanging = await setup(t, undefined);
   const created2 = await hanging.cx.request(methods.agent.session.new, { cwd: hanging.folder, mcpServers: [] });
