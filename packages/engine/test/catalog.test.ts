@@ -152,4 +152,6 @@ test('managed auth marks the control provider configured with a non-secret place
   assert.equal(runtime.getRegisteredProviderConfig('openai')?.apiKey, 'oms-managed-local-placeholder');
   assert.equal(runtime.hasConfiguredAuth('openai'), true);
   assert.ok(runtime.getPhysicalModel('openai', 'gpt-6.1-sol'));
+  registerOmsManagedAuth(runtime, 'xai');
+  assert.equal(runtime.hasConfiguredAuth('xai'), true);
 });

@@ -137,16 +137,12 @@ export async function createSessionModel(
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
   if (options.modelProxy) {
-    for (const provider of [
-      'openai',
-      'anthropic',
-      'opencode',
-      'xiaomi',
-      'xiaomi-token-plan-cn',
-      'xiaomi-token-plan-sgp',
-      'xiaomi-token-plan-ams',
-    ] as const) {
-      if (modelRuntime.getProvider(provider)) registerOmsManagedAuth(modelRuntime, provider);
+    for (const provider of modelRuntime.getProviders()) {
+      if (provider.id !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider.id);
+    }
+    const selectedProvider = options.model?.provider ?? options.modelSelection?.provider;
+    if (selectedProvider && selectedProvider !== CLAUDE_CODE_PROVIDER) {
+      registerOmsManagedAuth(modelRuntime, selectedProvider);
     }
   }
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
