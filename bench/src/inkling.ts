@@ -6,7 +6,6 @@ export const INKLING_MODEL_ID = 'thinkingmachines/Inkling-2-Mini:peft:65536:free
 export const TINKER_BASE_URL = 'https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1';
 export const INKLING_CELL = 'oms3-web:inkling-2-mini';
 
-/** A 24 GB L4/A10 can serve the 20 GB checkpoint only with a reduced, FP8-KV context. */
 export const INKLING_MODEL: ContenderModel = {
   provider: INKLING_PROVIDER,
   id: INKLING_MODEL_ID,

@@ -16,11 +16,11 @@ The cells compared:
 | `codex-web:gpt-sol` | Codex CLI 0.167.0, live web search, Solana MCP | GPT-6.1 Sol, Codex subscription |
 | `claude-code-web:opus-sub` | Claude Code 2.1.319, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
 | `oms3-web:opus-sub` | OMS headless as in the first row, with `--provider claude-code --model opus`: OMS owns the tools and budgets, the installed `claude` CLI is only the model | Claude Opus 5.5 on the Claude Code subscription |
-| `oms3-web:inkling-2-mini` | OMS headless as in the first row, using the bench-only OpenAI-compatible Modal provider | Inkling 2 Mini on a self-hosted Modal GPU endpoint |
+| `oms3-web:inkling-2-mini` | OMS headless as in the first row, using the bench-only OpenAI-compatible Tinker provider | Inkling 2 Mini on the Tinker free tier |
 
 The OMS Claude Code cell runs OMS on the host, so `claude` must be on `PATH` (an absolute, non-`node_modules` directory) there, not in the container. The runner stages the Claude login into a private `home/` in the run directory (refresh token removed) and points the CLI at it with `OMS_CLAUDE_CODE_HOME`; the cell refuses to start if any `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH*`, `CLAUDE_CODE_USE_*` or `AWS_BEARER_TOKEN_BEDROCK` variable is set. OMS applies no input-token cap to Claude Code, and Claude Code usage is a subscription charge, so the API-dollar cap never applies. Its run directories are named `<prefix>-solbh-oms3-web-opus-sub-<variant>`.
 
-Only subscription logins are used for the subscription cells. The staged login files have their refresh tokens removed and any API key deleted, so a run can never rotate your login or spend a provider key. The Inkling cell uses no subscription login; it uses the Modal endpoint named by `INKLING_BASE_URL` and its bearer `INKLING_API_KEY`, and Modal bills GPU time separately rather than per-token API spend.
+Only subscription logins are used for the subscription cells. The staged login files have their refresh tokens removed and any API key deleted, so a run can never rotate your login or spend a provider key. The Inkling cell uses no subscription login; it uses `TINKER_API_KEY` with Tinker's OpenAI-compatible endpoint, or `INKLING_BASE_URL` plus `INKLING_API_KEY` for a compatible self-hosted endpoint. The free-tier Tinker route is rate limited rather than token billed.
 
 ## Prerequisites
 
