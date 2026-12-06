@@ -11,7 +11,8 @@ import {
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { assertPrivate, isMissing } from '../workspace/storage.ts';
-import { registerOmsCatalog, registerOmsModelProxy } from './catalog.ts';
+import { registerOmsCatalog } from './catalog.ts';
+import { managedProxyStream } from './managed-model-proxy.ts';
 import {
   CLAUDE_CODE_PROVIDER,
   claudeCodeEffort,
@@ -124,8 +125,6 @@ export async function createSessionModel(
   const modelRuntime =
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
-  if (options.modelProxy)
-    registerOmsModelProxy(modelRuntime, options.modelProxy, options.modelSelection?.provider ?? 'openai');
   registerOmsCatalog(modelRuntime);
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
@@ -232,7 +231,7 @@ export async function createSessionModel(
   session.agent.toolExecution = 'parallel';
   const originalSdkStream: StreamFn = session.agent.streamFunction;
   const directStream = createMeteredStream({
-    streamFunction: originalSdkStream,
+    streamFunction: options.modelProxy ? managedProxyStream(options.modelProxy) : originalSdkStream,
     observeModelUsage: modelUsageObserver(telemetryCredential),
     ledger: env.budget,
     allocate: env.allocate,

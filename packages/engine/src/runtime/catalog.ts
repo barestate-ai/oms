@@ -1,6 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { managedProxyStream, type ManagedModelProxy } from './managed-model-proxy.ts';
 import {
   MODEL_CATALOG,
   MIMO_BINDINGS,
@@ -40,18 +39,6 @@ function definition(spec: WorkerSpec, original: Model<Api>): ProviderModelConfig
         : {}),
     },
   };
-}
-
-/** Point one provider's inference transport at the per-task gateway without changing its catalog or auth shape. */
-export function registerOmsModelProxy(runtime: ModelRuntime, proxy: ManagedModelProxy, providerId = 'openai'): void {
-  const registered = runtime.getRegisteredProviderConfig(providerId);
-  runtime.registerProvider(providerId, {
-    ...registered,
-    apiKey: proxy.token,
-    api: 'oms-managed',
-    streamSimple: managedProxyStream(proxy),
-    models: runtime.getAllModels(providerId).map((model) => ({ ...model, api: 'oms-managed' })),
-  });
 }
 
 /** Call before default-model resolution or session restoration. No authentication or network work. */

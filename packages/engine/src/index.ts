@@ -10,7 +10,7 @@ export * from './runtime/session.ts';
 export * from './runtime/verifier-backend.ts';
 export * from './runtime/usage.ts';
 export * from './runtime/run-record.ts';
-export { registerOmsCatalog, registerOmsModelProxy } from './runtime/catalog.ts';
+export { registerOmsCatalog } from './runtime/catalog.ts';
 export {
   backendFor,
   executionBackend,
