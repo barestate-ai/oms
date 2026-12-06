@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore } from '@earendil-works/pi-ai';
 import { MODEL_CATALOG, MIMO_BINDINGS } from '@oms/core/catalog';
-import { registerOmsCatalog } from '../src/runtime/catalog.ts';
+import { registerOmsCatalog, registerOmsModelProxy } from '../src/runtime/catalog.ts';
 
 async function runtimeFixture() {
   const credentials: CredentialStore = {
@@ -143,4 +143,12 @@ test('real OpenCode provider wrapper keeps the conversation header and exact cor
     assert.equal(result.stopReason, 'error');
     assert.equal(calls, 1);
   }
+});
+
+test('managed proxy registration declares the API required for its custom stream', async () => {
+  const runtime = await runtimeFixture();
+  registerOmsModelProxy(runtime, { baseUrl: 'https://gateway.test/oms', token: 'task-token' });
+  const registered = runtime.getRegisteredProviderConfig('openai');
+  assert.equal(registered?.api, 'oms-managed');
+  assert.ok(runtime.getAllModels('openai').every((model) => model.api === 'oms-managed'));
 });

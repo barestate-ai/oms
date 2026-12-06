@@ -48,8 +48,9 @@ export function registerOmsModelProxy(runtime: ModelRuntime, proxy: ManagedModel
   runtime.registerProvider(providerId, {
     ...registered,
     apiKey: proxy.token,
+    api: 'oms-managed',
     streamSimple: managedProxyStream(proxy),
-    models: runtime.getAllModels(providerId).map((model) => ({ ...model })),
+    models: runtime.getAllModels(providerId).map((model) => ({ ...model, api: 'oms-managed' })),
   });
 }
 
