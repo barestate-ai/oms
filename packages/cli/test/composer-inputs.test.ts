@@ -42,9 +42,15 @@ test('Ctrl+Z in the composer takes back a word, not one character', () => {
   assert.equal(composer.document.text, 'hello');
 });
 
-test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected it does nothing', () => {
+test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected it does nothing', async () => {
   const copied: string[] = [];
-  const composer = createFileEditorPane('', () => {}, { wrap: true, copyOnSelect: (text) => copied.push(text) });
+  const composer = createFileEditorPane('', () => {}, {
+    wrap: true,
+    copyOnSelect: (text) => {
+      copied.push(text);
+      return true;
+    },
+  });
   for (const character of 'keep cut') composer.focus.handleInput?.(character);
   composer.focus.handleInput?.('\x18');
   assert.equal(composer.document.text, 'keep cut');
@@ -53,14 +59,46 @@ test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected i
   composer.focus.handleInput?.('\x1b[1;2D');
   composer.focus.handleInput?.('\x18');
   assert.deepEqual(copied, ['cut']);
+  await Promise.resolve();
   assert.equal(composer.document.text, 'keep ');
+});
+
+test('Ctrl+X keeps the composer selection when the clipboard write fails', async () => {
+  const f = chatFixture();
+  const terminal = new InterfaceTerminal(100, 30);
+  const attempts: string[] = [];
+  const run = runOmsInterface(f.harness, {
+    terminal,
+    clipboard: async (text) => {
+      attempts.push(text);
+      if (attempts.length === 1) throw new Error('Clipboard unavailable (test)');
+    },
+  });
+  try {
+    await terminal.screen();
+    terminal.send('keep cut');
+    await terminal.until((s) => composerText(s) === 'keep cut');
+    terminal.send('\x01');
+    terminal.send('\x18');
+    const screen = await terminal.until((s) => s.includes('Clipboard unavailable (test)'));
+    assert.equal(composerText(screen), 'keep cut');
+    terminal.send('\x18');
+    await terminal.until((s) => s.includes('Copied!') && composerText(s) !== 'keep cut');
+    assert.deepEqual(attempts, ['keep cut', 'keep cut']);
+  } finally {
+    await quit(terminal, run);
+    terminal.vt.dispose();
+  }
 });
 
 test('a double click in the composer selects the word under it and copies it', () => {
   const copied: string[] = [];
   const composer = createFileEditorPane('alpha beta', () => {}, {
     wrap: true,
-    copyOnSelect: (text) => copied.push(text),
+    copyOnSelect: (text) => {
+      copied.push(text);
+      return true;
+    },
   });
   composer.view.render(40);
   const click = (type: 'press' | 'release' | 'click', clickCount?: number) =>
