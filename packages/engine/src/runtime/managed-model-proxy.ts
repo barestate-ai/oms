@@ -39,21 +39,16 @@ function integer(value: unknown): value is number {
 function receiptUsage(value: unknown): UsageTotals | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const receipt = value as Record<string, unknown>;
-  if (
-    !integer(receipt.inputTokens) ||
-    !integer(receipt.outputTokens) ||
-    !integer(receipt.tokens) ||
-    !integer(receipt.spendMicroUsd)
-  ) {
-    return undefined;
-  }
+  if (!integer(receipt.tokens) || !integer(receipt.spendMicroUsd)) return undefined;
+  const output = integer(receipt.outputTokens) ? receipt.outputTokens : 0;
   const cacheRead = integer(receipt.cacheReadTokens) ? receipt.cacheReadTokens : 0;
   const cacheWrite = integer(receipt.cacheWriteTokens) ? receipt.cacheWriteTokens : 0;
-  const input = receipt.inputTokens;
-  const output = receipt.outputTokens;
-  const tokens = receipt.tokens;
-  if (input + output + cacheRead + cacheWrite !== tokens) return undefined;
-  return { input, output, cacheRead, cacheWrite, tokens, spendMicroUsd: receipt.spendMicroUsd };
+  const classified = (integer(receipt.inputTokens) ? receipt.inputTokens : 0) + output + cacheRead + cacheWrite;
+  if (classified > receipt.tokens) return undefined;
+  // A receipt may disclose only totals. Exact spend is authoritative, so assigning the
+  // unclassified remainder to input is accounting-neutral and preserves the token partition.
+  const input = (integer(receipt.inputTokens) ? receipt.inputTokens : 0) + receipt.tokens - classified;
+  return { input, output, cacheRead, cacheWrite, tokens: receipt.tokens, spendMicroUsd: receipt.spendMicroUsd };
 }
 
 function text(message: unknown): string {
