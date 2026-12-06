@@ -59,7 +59,7 @@ import {
 } from './solbench-harness/workspace.ts';
 import { lostSubscriptionAuth, scrubCredentials, stageSubscriptionLogin } from './external.ts';
 import { INKLING_CELL, INKLING_MODEL, isInklingModel } from './inkling.ts';
-import { isClaudeCodeCell, omsCellArgs, runOmsContender } from './oms-run.ts';
+import { isClaudeCodeCell, omsCellArgs, runOmsContender, transcriptHitUsageLimit } from './oms-run.ts';
 
 const IMAGE = 'oms-solbench-harness:1';
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -377,11 +377,12 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
     reason: string | null;
     accounting: 'known' | 'unknown';
     dispatches: Array<{ usage: Tokens | null }>;
+    transcriptPath?: string | null;
   };
   const sum = (key: keyof Tokens) => record.dispatches.reduce((total, d) => total + (d.usage?.[key] ?? 0), 0);
   // A request the local input cap refused was never sent (not_dispatched); only an uncertain dispatch leaves usage unknown.
   const unknown = record.accounting === 'unknown';
-  const usageLimited = /usage.?limit|429/i.test(record.reason ?? '');
+  const usageLimited = /usage.?limit|429/i.test(record.reason ?? '') || transcriptHitUsageLimit(record.transcriptPath);
   // A provider stream cut ends the OMS run as infra/usage-unknown; like the other bench tiers it is scored by its final state, and named.
   return {
     exit,

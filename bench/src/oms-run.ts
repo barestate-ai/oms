@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -108,6 +108,26 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     ...omsWebArgs(o.cell, env),
     ...(env.OMS_KNOWLEDGE_TOKEN ? ['--knowledge', '--knowledge-inject'] : []),
   ];
+}
+
+/** Assistant provider errors in a headless transcript that mean the model was throttled, not that the run scored zero. */
+export function transcriptHitUsageLimit(path: string | null | undefined): boolean {
+  if (!path || !existsSync(path)) return false;
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const message = (JSON.parse(line) as { message?: { role?: string; errorMessage?: unknown } }).message;
+      if (
+        message?.role === 'assistant' &&
+        typeof message.errorMessage === 'string' &&
+        /rate.?limit|too many requests|usage.?limit|\b429\b/i.test(message.errorMessage)
+      )
+        return true;
+    } catch {
+      // A partial final line is not evidence.
+    }
+  }
+  return false;
 }
 
 /** Runs one OMS cell through the production headless path, signed in to the Codex or Claude Code subscription. */
