@@ -65,6 +65,7 @@ export { checkToolchain } from './toolchain/check.ts';
 export { planToolchainFix, applyToolchainFix } from './toolchain/fix.ts';
 export { verifyToolchainProject } from './toolchain/verify.ts';
 export { createChainControls, CHAIN_METHODS, type ChainControls } from './runtime/chain.ts';
+export { validateChainRpcUrl } from './runtime/chain-rpc.ts';
 export { taskDiff, taskDiffPath, TASK_DIFF_LIMIT, type TaskDiff } from './runtime/task-diff.ts';
 export {
   decodeProgramError,

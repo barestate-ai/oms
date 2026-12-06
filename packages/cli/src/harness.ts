@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import {
   configuredBackend,
   createTask,
@@ -18,6 +19,7 @@ import {
 import { DEFAULT_BUDGET_CAPS } from '@oms/core';
 import { coAuthorTrailerSetting, runInteractiveHarness } from './interactive.ts';
 import { runHeadlessHarness } from './headless.ts';
+import { runHeadlessTask } from './headless.ts';
 
 interface CommandFlags {
   values: Map<string, string>;
@@ -218,6 +220,9 @@ export async function runHarnessCommand(
         '--model',
         '--headless',
         '--json-out',
+        '--json-events',
+        '--resume',
+        '--task-id',
         '--knowledge',
         '--knowledge-hint',
         '--knowledge-inject',
@@ -230,6 +235,7 @@ export async function runHarnessCommand(
       ],
       [
         '--headless',
+        '--json-events',
         '--knowledge',
         '--knowledge-hint',
         '--knowledge-inject',
@@ -241,16 +247,52 @@ export async function runHarnessCommand(
     const headless = parsed.values.has('--headless');
     const approval = parsed.values.get('--host-approval') ?? 'deny';
     if (approval !== 'deny' && approval !== 'allow') throw new Error('--host-approval must be deny or allow');
-    if (headless && ['--task', '--provider', '--model', '--json-out'].some((key) => !parsed.values.has(key))) {
+    const taskOption = parsed.values.get('--task');
+    const taskPath = taskOption === undefined ? undefined : resolve(taskOption);
+    const headlessTaskFile = headless && taskPath !== undefined && existsSync(taskPath) && statSync(taskPath).isFile();
+    if (headless && !taskOption) throw new Error('Headless requires --task');
+    if (headless && headlessTaskFile && !parsed.values.has('--json-events')) {
+      throw new Error('A headless task file requires --json-events');
+    }
+    if (
+      headless &&
+      !headlessTaskFile &&
+      ['--provider', '--model', '--json-out'].some((key) => !parsed.values.has(key))
+    ) {
       throw new Error('Headless requires --task, --provider, --model and --json-out');
     }
     if (!headless && (!process.stdin.isTTY || !process.stdout.isTTY))
       throw new Error('Run OMS in an interactive terminal');
     if (!headless && parsed.values.has('--json-out')) throw new Error('--json-out requires --headless');
+    if ((!headless || !headlessTaskFile) && parsed.values.has('--json-events'))
+      throw new Error('--json-events requires --headless --task <file>');
+    if ((!headless || !headlessTaskFile) && parsed.values.has('--resume'))
+      throw new Error('--resume requires --headless --task <file>');
     const provider = parsed.values.get('--provider');
     const model = parsed.values.get('--model');
     if (!!provider !== !!model) throw new Error('Provide --provider and --model together');
     const inputTokens = headless || provider === 'claude-code' ? headlessInputTokens(parsed, provider) : undefined;
+    if (headless && headlessTaskFile) {
+      const inputTokens = headlessInputTokens(parsed, provider);
+      return runHeadlessTask({
+        folder: resolve(parsed.values.get('--workspace') ?? process.cwd()),
+        stateRoot: resolve(parsed.values.get('--state-root') ?? join(homedir(), '.oms')),
+        environment: defaultHarnessEnvironment(
+          parsed.values.get('--surfpool-binary'),
+          configuredBackend(parsed.values.get('--sandbox')),
+        ),
+        caps: headlessCaps(parsed),
+        maxOutputTokens: parsed.maxOutputTokens,
+        ...(inputTokens === undefined ? {} : { maxInputTokens: inputTokens }),
+        taskFile: taskPath,
+        ...(parsed.values.has('--task-id') ? { taskId: parsed.values.get('--task-id')! } : {}),
+        ...(parsed.values.has('--resume') ? { resume: parsed.values.get('--resume')! } : {}),
+        ...(provider && model ? { modelSelection: { provider, id: model } } : {}),
+        ...(runtime.modelRuntime ? { modelRuntime: runtime.modelRuntime } : {}),
+        ...(runtime.clock ? { clock: runtime.clock } : {}),
+        web: parsed.values.has('--web') && !parsed.values.has('--no-web'),
+      });
+    }
     const workspace = openWorkspace(
       resolve(parsed.values.get('--workspace') ?? process.cwd()),
       stateOptions(parsed.values),
