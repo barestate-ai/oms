@@ -23,6 +23,39 @@ interface RouteDecision {
   plannerKey: string;
 }
 
+interface UsageTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  tokens: number;
+  spendMicroUsd: number;
+}
+
+function integer(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function receiptUsage(value: unknown): UsageTotals | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const receipt = value as Record<string, unknown>;
+  if (
+    !integer(receipt.inputTokens) ||
+    !integer(receipt.outputTokens) ||
+    !integer(receipt.tokens) ||
+    !integer(receipt.spendMicroUsd)
+  ) {
+    return undefined;
+  }
+  const cacheRead = integer(receipt.cacheReadTokens) ? receipt.cacheReadTokens : 0;
+  const cacheWrite = integer(receipt.cacheWriteTokens) ? receipt.cacheWriteTokens : 0;
+  const input = receipt.inputTokens;
+  const output = receipt.outputTokens;
+  const tokens = receipt.tokens;
+  if (input + output + cacheRead + cacheWrite !== tokens) return undefined;
+  return { input, output, cacheRead, cacheWrite, tokens, spendMicroUsd: receipt.spendMicroUsd };
+}
+
 function text(message: unknown): string {
   if (!message || typeof message !== 'object') return '';
   const content = (message as { content?: unknown }).content;
@@ -219,8 +252,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       context: Context;
       outputCap: number;
       attempt: number;
-      additionalTokens?: number;
-      additionalSpendMicroUsd?: number;
+      additionalUsage?: UsageTotals;
       thinkingLevel?: string;
     },
     signal: AbortSignal | undefined,
@@ -244,32 +276,49 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     );
     let terminal: AssistantMessage | undefined;
     let failure = '';
-    let receiptTokens = 0;
-    let receiptSpendMicroUsd = 0;
-    let receiptExact = false;
+    let receipt: { tokens: number; spendMicroUsd: number } | undefined;
     for await (const envelope of envelopes(response)) {
       if (envelope.type === 'receipt') {
-        const receipt = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown };
-        receiptExact = Number.isSafeInteger(receipt.tokens) && Number.isSafeInteger(receipt.spendMicroUsd);
-        if (!receiptExact) {
+        const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown };
+        if (!integer(value.tokens) || !integer(value.spendMicroUsd)) {
           failure = 'Managed inference returned untrustworthy usage';
           continue;
         }
-        receiptTokens += receipt.tokens as number;
-        receiptSpendMicroUsd += receipt.spendMicroUsd as number;
+        receipt = { tokens: value.tokens, spendMicroUsd: value.spendMicroUsd };
         continue;
       }
       if (envelope.type !== 'event') continue;
       let event = envelope.event as AssistantMessageEvent;
-      if (event.type === 'done' && receiptExact) {
+      if (event.type === 'done' && !receipt) {
+        failure = 'Managed inference finished without a durable usage receipt';
+        continue;
+      }
+      if (event.type === 'done' && receipt) {
+        if (receipt.tokens !== event.message.usage.totalTokens) {
+          failure = 'Managed inference usage does not partition its receipt';
+          continue;
+        }
+        const additional = input.additionalUsage ?? {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          tokens: 0,
+          spendMicroUsd: 0,
+        };
         event = {
           ...event,
           message: {
             ...event.message,
             usage: {
               ...event.message.usage,
-              exactTokens: (input.additionalTokens ?? 0) + receiptTokens,
-              exactSpendMicroUsd: (input.additionalSpendMicroUsd ?? 0) + receiptSpendMicroUsd,
+              input: event.message.usage.input + additional.input,
+              output: event.message.usage.output + additional.output,
+              cacheRead: event.message.usage.cacheRead + additional.cacheRead,
+              cacheWrite: event.message.usage.cacheWrite + additional.cacheWrite,
+              totalTokens: event.message.usage.totalTokens + additional.tokens,
+              exactTokens: event.message.usage.totalTokens + additional.tokens,
+              exactSpendMicroUsd: additional.spendMicroUsd + receipt.spendMicroUsd,
             } as typeof event.message.usage,
           },
         };
@@ -278,7 +327,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       if (event.type === 'done') terminal = event.message;
       if (event.type === 'error') failure = event.error.errorMessage || 'Managed inference failed';
     }
-    if (terminal) return terminal;
+    if (terminal && receipt) return terminal;
     throw new Error(failure || 'Managed inference ended without a terminal event');
   }
 
@@ -307,14 +356,8 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         decision: RouteDecision;
         routerReceipt: { tokens: number; spendMicroUsd: number };
       };
-      if (
-        !Number.isSafeInteger(route.routerReceipt?.tokens) ||
-        !Number.isSafeInteger(route.routerReceipt?.spendMicroUsd)
-      ) {
-        throw new Error('Managed routing returned untrustworthy usage');
-      }
-      let exactTokens = route.routerReceipt.tokens;
-      let exactSpendMicroUsd = route.routerReceipt.spendMicroUsd;
+      const additionalUsage = receiptUsage(route.routerReceipt);
+      if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
       let attempt = 1;
       let workerContext = context;
       const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
@@ -333,15 +376,16 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           },
           signal,
         );
-        const plannerUsage = planner.usage as typeof planner.usage & {
-          exactTokens?: number;
-          exactSpendMicroUsd?: number;
-        };
-        if (typeof plannerUsage.exactTokens !== 'number' || typeof plannerUsage.exactSpendMicroUsd !== 'number') {
+        const plannerUsage = planner.usage as typeof planner.usage & { exactSpendMicroUsd?: number };
+        if (typeof plannerUsage.exactSpendMicroUsd !== 'number') {
           throw new Error('Managed planning returned untrustworthy usage');
         }
-        exactTokens += plannerUsage.exactTokens;
-        exactSpendMicroUsd += plannerUsage.exactSpendMicroUsd;
+        additionalUsage.input += planner.usage.input;
+        additionalUsage.output += planner.usage.output;
+        additionalUsage.cacheRead += planner.usage.cacheRead;
+        additionalUsage.cacheWrite += planner.usage.cacheWrite;
+        additionalUsage.tokens += planner.usage.totalTokens;
+        additionalUsage.spendMicroUsd += plannerUsage.exactSpendMicroUsd;
         const plan = planner.content
           .flatMap((part) => (part.type === 'text' ? [part.text] : []))
           .join('\n')
@@ -370,8 +414,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           context: workerContext,
           outputCap,
           attempt: ++attempt,
-          additionalTokens: exactTokens,
-          additionalSpendMicroUsd: exactSpendMicroUsd,
+          additionalUsage,
           ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
         },
         signal,

@@ -30,6 +30,16 @@ test('documented Xiaomi free writes settle only at the pinned model/provider/end
   assert.equal(normalizePiUsage({ ...model, id: 'arbitrary-free' }, usage), null);
   assert.equal(normalizePiUsage(model, { ...usage, cacheWrite1h: 1 }), null);
 });
+
+test('trusted exact managed totals override control-shell estimates without breaking token partitioning', () => {
+  const exact = { ...usage } as Usage & { exactTokens: number; exactSpendMicroUsd: number };
+  exact.exactTokens = 20;
+  exact.exactSpendMicroUsd = 137;
+  assert.deepEqual(normalizePiUsage(model, exact), { tokens: 20, spendMicroUsd: 137 });
+  exact.exactSpendMicroUsd = 1.5;
+  assert.equal(normalizePiUsage(model, exact), null);
+});
+
 test('OpenAI cache policy rejects post-hook lifetimes including nested breakpoints', () => {
   const openai = {
     ...model,

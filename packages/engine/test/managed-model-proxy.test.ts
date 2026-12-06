@@ -20,7 +20,9 @@ function sse(events: unknown[]): Response {
 test('managed model proxy uses the gateway session, route and phased dispatch protocol', async () => {
   const calls: Array<{ url: string; authorization: string | null; body: any }> = [];
   const planner = fauxAssistantMessage('Use the small migration plan.');
+  planner.usage = { ...planner.usage, input: 6, output: 4, totalTokens: 10 };
   const worker = fauxAssistantMessage('Implemented the task.');
+  worker.usage = { ...worker.usage, input: 12, output: 8, totalTokens: 20 };
   const transport: typeof fetch = async (input, init) => {
     const url = String(input);
     const body = JSON.parse(String(init?.body ?? '{}'));
@@ -47,7 +49,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
           confidence: 1,
           provisional: false,
         },
-        routerReceipt: { tokens: 3, spendMicroUsd: 30 },
+        routerReceipt: { inputTokens: 2, outputTokens: 1, tokens: 3, spendMicroUsd: 30 },
       });
     }
     if (url.endsWith('/api/managed/dispatches')) {
@@ -81,6 +83,8 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.equal(result.content[0]?.type, 'text');
   assert.equal((result.usage as typeof result.usage & { exactTokens?: number }).exactTokens, 33);
   assert.equal((result.usage as typeof result.usage & { exactSpendMicroUsd?: number }).exactSpendMicroUsd, 330);
+  assert.equal(result.usage.totalTokens, 33);
+  assert.equal(result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite, 33);
   assert.deepEqual(
     calls.map((call) => new URL(call.url).pathname),
     [
