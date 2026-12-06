@@ -9,7 +9,6 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 
-const POLICY_VERSION = '2026-11-07.1';
 const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
 
 export interface ManagedModelProxy {
@@ -98,6 +97,7 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
   const root = proxy.baseUrl.replace(/\/$/, '');
   const creationId = randomUUID();
   const localSessionId = randomUUID();
+  let discovery: Promise<{ policyVersion: string; profile: string }> | undefined;
   let session: Promise<{ sessionId: string }> | undefined;
 
   async function request(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -116,14 +116,38 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
     return responseJson(response);
   }
 
-  function managedSession(signal?: AbortSignal): Promise<{ sessionId: string }> {
+  function managedDiscovery(signal?: AbortSignal): Promise<{ policyVersion: string; profile: string }> {
+    discovery ??= (async () => {
+      const response = await transport(root + '/api/models', {
+        method: 'GET',
+        redirect: 'error',
+        credentials: 'omit',
+        signal,
+        headers: { accept: 'application/json', authorization: `Bearer ${proxy.token}` },
+      });
+      const body = (await responseJson(response)) as { policyVersion?: unknown; profiles?: unknown };
+      if (typeof body.policyVersion !== 'string' || !body.policyVersion) {
+        throw new Error('Managed inference did not disclose its policy version');
+      }
+      const profiles = Array.isArray(body.profiles) ? body.profiles.filter((value) => typeof value === 'string') : [];
+      return {
+        policyVersion: body.policyVersion,
+        profile:
+          proxy.profile ??
+          (profiles.includes('oms-auto') ? 'oms-auto' : ((profiles[0] as string | undefined) ?? 'oms-auto')),
+      };
+    })();
+    return discovery;
+  }
+
+  function managedSession(signal?: AbortSignal, policyVersion = ''): Promise<{ sessionId: string }> {
     session ??= request(
       '/api/managed/sessions',
       {
         creationId,
         localSessionId,
         sessionCaps: { ...SESSION_CAPS, wallClockMs: 60 * 60 * 1000 },
-        policyVersion: POLICY_VERSION,
+        policyVersion,
       },
       signal,
     ) as Promise<{ sessionId: string }>;
@@ -227,7 +251,8 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
     const output = createAssistantMessageEventStream();
     void (async () => {
       const signal = options?.signal;
-      const current = await managedSession(signal);
+      const discovery = await managedDiscovery(signal);
+      const current = await managedSession(signal, discovery.policyVersion);
       const logicalTurnId = randomUUID();
       const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
       const route = (await request(
@@ -237,15 +262,15 @@ export function managedProxyStream(proxy: ManagedModelProxy) {
           sessionId: current.sessionId,
           logicalTurnId,
           attempt: 1,
-          profile: proxy.profile ?? 'oms-pro',
+          profile: discovery.profile as 'oms-pro' | 'oms-flash' | 'oms-auto',
           state: { request: text(latestUser) || 'Continue the current task.' },
-          policyVersion: POLICY_VERSION,
+          policyVersion: discovery.policyVersion,
         },
         signal,
       )) as { routeId: string; decision: RouteDecision };
       let attempt = 1;
       let workerContext = context;
-      const outputCap = Math.max(1, Math.min(options?.maxTokens ?? model.maxTokens ?? 4096, 4096));
+      const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       if (route.decision.plannerKey !== 'none') {
         const planner = await dispatch(
           {

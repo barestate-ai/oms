@@ -25,6 +25,9 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
     const url = String(input);
     const body = JSON.parse(String(init?.body ?? '{}'));
     calls.push({ url, authorization: new Headers(init?.headers).get('authorization'), body });
+    if (url.endsWith('/api/models')) {
+      return Response.json({ policyVersion: 'test-policy', profiles: ['oms-pro', 'oms-flash', 'oms-auto'] });
+    }
     if (url.endsWith('/api/managed/sessions')) {
       return Response.json({
         sessionId: 'managed-session',
@@ -70,6 +73,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.deepEqual(
     calls.map((call) => new URL(call.url).pathname),
     [
+      '/oms/api/models',
       '/oms/api/managed/sessions',
       '/oms/api/managed/routes',
       '/oms/api/managed/dispatches',
@@ -77,19 +81,20 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
     ],
   );
   assert.ok(calls.every((call) => call.authorization === 'Bearer task-token'));
-  assert.equal(calls[1]?.body.state.request, 'Migrate the tests.');
-  assert.equal(calls[1]?.body.policyVersion, '2026-11-07.1');
+  assert.equal(calls[2]?.body.state.request, 'Migrate the tests.');
+  assert.equal(calls[2]?.body.policyVersion, 'test-policy');
+  assert.equal(calls[2]?.body.profile, 'oms-auto');
   assert.deepEqual(
-    calls.slice(2).map((call) => [call.body.role, call.body.modelKey, call.body.attempt]),
+    calls.slice(3).map((call) => [call.body.role, call.body.modelKey, call.body.attempt]),
     [
       ['planner', 'sol', 2],
       ['worker', 'mimo-pro', 3],
     ],
   );
-  assert.equal(calls[2]?.body.outputCap, 512);
-  assert.equal(calls[2]?.body.context.tools, undefined);
-  assert.equal(calls[3]?.body.context.tools.length, 1);
-  const workerMessages = calls[3]?.body.context.messages;
+  assert.equal(calls[3]?.body.outputCap, 512);
+  assert.equal(calls[3]?.body.context.tools, undefined);
+  assert.equal(calls[4]?.body.context.tools.length, 1);
+  const workerMessages = calls[4]?.body.context.messages;
   assert.equal(workerMessages.at(-1).role, 'system');
   assert.match(workerMessages.at(-1).content, /small migration plan/);
 });
