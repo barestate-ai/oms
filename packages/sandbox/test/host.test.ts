@@ -191,3 +191,26 @@ test('S2: overlapping shared runs retain dependencies until the last run release
     rmSync(second.home, { recursive: true, force: true });
   }
 });
+
+test('host launch hook receives the prepared argv and maps bounded output', async () => {
+  const o = fixture();
+  try {
+    o.stdoutLimitBytes = 4;
+    let launched: { argv: string[]; cwd: string; outputByteLimit?: number } | undefined;
+    o.launch = async (run) => {
+      launched = run;
+      return { exitCode: null, output: 'abcdef', truncated: false };
+    };
+    const result = await runInSandbox(o);
+    assert.ok(launched);
+    assert.equal(launched.cwd, realpathSync(o.mounts.projectMount.hostPath));
+    assert.equal(launched.outputByteLimit, 4);
+    assert.equal(result.exitCode, 127);
+    assert.equal(result.stdout, 'abcd');
+    assert.equal(result.stderr, '');
+    assert.equal(result.truncated, true);
+    assert.deepEqual(launched.argv.slice(-2), ['-e', 'console.log(process.cwd())']);
+  } finally {
+    rmSync(o.mounts.projectMount.hostPath, { recursive: true, force: true });
+  }
+});

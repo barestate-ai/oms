@@ -63,6 +63,7 @@ export function createSessionTools(
     signal: life.controller.signal,
     surfpool: backend.surfpoolPath(environment),
     outputMode: options.outputMode,
+    clientIo: options.clientIo,
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
   });

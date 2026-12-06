@@ -1,12 +1,10 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import {
   backendFor,
   configuredBackend,
   createChatSession,
   defaultHarnessEnvironment,
   DOCKER_CHAT_REFUSAL,
-  hideKnowledgeBlocks,
   inspectSavedChatBudget,
   latestChatSession,
   omsCommand,
@@ -17,7 +15,7 @@ import {
 import { parseLaunchOptions } from './harness.ts';
 import { commandHelp } from './help.ts';
 import { webSetting } from './interactive.ts';
-import { maskSecrets } from './tui/secret-mask.ts';
+import { cleanOutput } from './acp/clean.ts';
 
 export interface ExecDeps {
   folder: string;
@@ -41,14 +39,6 @@ const CAP_OPTIONS = {
   '--spend-usd': 'spendMicroUsd',
   '--minutes': 'wallClockMs',
 } as const;
-
-/** Terminal sequences, hidden knowledge blocks and anything secret-shaped never reach the output; tabs stay. */
-const clean = (text: string): string =>
-  maskSecrets(
-    stripTerminalSequences(hideKnowledgeBlocks(text))
-      .replace(/\r\n?/g, '\n')
-      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]/g, ''),
-  );
 
 async function parse(args: string[], readStdin: ExecDeps['readStdin'], signal?: AbortSignal) {
   const flags: string[] = [];
@@ -164,20 +154,20 @@ async function runExecPrompt(args: string[], deps: ExecDeps): Promise<number> {
     }
     chat.setHostApproval?.(async ({ command, reasons }) => {
       note(
-        `denied a command that needs approval (${reasons.join(', ')}): ${clean(command).slice(0, 300)}\n  --yolo runs commands without asking and without the sandbox`,
+        `denied a command that needs approval (${reasons.join(', ')}): ${cleanOutput(command).slice(0, 300)}\n  --yolo runs commands without asking and without the sandbox`,
       );
       return false;
     });
     let reply: AssistantMessage | undefined;
     unsubscribe = chat.session.subscribe((event) => {
-      if (event.type === 'tool_execution_start') note(`· ${clean(event.toolName)}`);
+      if (event.type === 'tool_execution_start') note(`· ${cleanOutput(event.toolName)}`);
       if (event.type === 'message_end' && event.message.role === 'assistant') reply = event.message;
     });
     signal?.addEventListener('abort', stop, { once: true });
     signal?.throwIfAborted();
     await chat.session.prompt(prompt, { expandPromptTemplates: false });
 
-    const text = clean(
+    const text = cleanOutput(
       (reply?.content ?? [])
         .flatMap((part) => (part.type === 'text' ? [part.text] : []))
         .join('\n')
@@ -191,7 +181,7 @@ async function runExecPrompt(args: string[], deps: ExecDeps): Promise<number> {
           ? 'oms: interrupted'
           : stopReason === 'length'
             ? 'oms: the reply was cut off at the output limit (--output-tokens raises it)'
-            : `oms: ${clean(reply?.errorMessage || 'the model request did not finish')}`,
+            : `oms: ${cleanOutput(reply?.errorMessage || 'the model request did not finish')}`,
       );
     }
     if (values.has('--json')) {

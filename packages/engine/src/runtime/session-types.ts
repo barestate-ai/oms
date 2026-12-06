@@ -39,6 +39,36 @@ export interface HarnessTaskDefinition {
   snapshotPath?: string;
   testTimeoutMs?: number;
 }
+export interface ClientIo {
+  /** Absolute path inside the session root; returns the editor's buffer text. */
+  readTextFile?(path: string, signal?: AbortSignal): Promise<string>;
+  writeTextFile?(path: string, content: string, signal?: AbortSignal): Promise<void>;
+  /** Runs one fully prepared host argv (already Seatbelt-wrapped when the sandbox is on) in the editor's terminal. */
+  launch?(run: ClientLaunch): Promise<ClientLaunchResult>;
+  /** Approves a shell command before the host approval policy, including helper lanes and YOLO sessions. */
+  guardCommand?(
+    request: { command: string; toolCallId?: string; requester?: string },
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+}
+export interface ClientLaunch {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  toolCallId?: string;
+  onOutput?: (chunk: string) => void;
+  outputByteLimit?: number;
+}
+export interface ClientLaunchResult {
+  exitCode: number | null;
+  signal?: string | null;
+  output: string;
+  truncated: boolean;
+  timedOut?: boolean;
+}
+
 /** What a pinned task session and a folder chat are opened with alike. */
 export interface CommonSessionOptions {
   environment: HarnessEnvironment;
@@ -72,6 +102,8 @@ export interface CommonSessionOptions {
   knowledgeInject?: boolean;
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
+  /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
+  clientIo?: ClientIo;
 }
 export interface HarnessSessionOptions extends CommonSessionOptions {
   workspace: Workspace;

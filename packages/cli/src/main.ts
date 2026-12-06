@@ -189,6 +189,29 @@ try {
     } finally {
       process.off('SIGINT', interrupt);
     }
+  } else if (cmd === 'acp' && rest[0] === 'login') {
+    const stop = new AbortController();
+    process.once('SIGINT', () => stop.abort());
+    const controls = accountControls(omsHome(), stop.signal);
+    process.exitCode = await runAccountCommand('login', rest.slice(1), { controls, signal: stop.signal, log, error: fail });
+  } else if (cmd === 'acp') {
+    const stop = new AbortController();
+    const interrupt = () => stop.abort();
+    process.on('SIGINT', interrupt);
+    try {
+      // Loaded on demand: the protocol SDK is only needed by this command.
+      const { runAcp } = await import('./acp/index.ts');
+      process.exitCode = await runAcp({
+        folder: process.cwd(),
+        stateRoot: omsHome(),
+        prepare: (environment, signal) =>
+          checkLocalPrerequisites(environment, (text) => void process.stderr.write(text), signal),
+        error: fail,
+        signal: stop.signal,
+      });
+    } finally {
+      process.off('SIGINT', interrupt);
+    }
   } else if (cmd === 'join') {
     process.exitCode = await joinLocal(rest);
   } else if (cmd === 'toolchain') {
