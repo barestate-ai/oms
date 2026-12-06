@@ -113,16 +113,16 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
 /** Assistant provider errors in a headless transcript that mean the model was throttled, not that the run scored zero. */
 export function transcriptHitUsageLimit(path: string | null | undefined): boolean {
   if (!path || !existsSync(path)) return false;
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
+  const lines = readFileSync(path, 'utf8').split('\n').reverse();
+  for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const message = (JSON.parse(line) as { message?: { role?: string; errorMessage?: unknown } }).message;
-      if (
-        message?.role === 'assistant' &&
+      if (message?.role !== 'assistant') continue;
+      return (
         typeof message.errorMessage === 'string' &&
         /rate.?limit|too many requests|usage.?limit|\b429\b/i.test(message.errorMessage)
-      )
-        return true;
+      );
     } catch {
       // A partial final line is not evidence.
     }
