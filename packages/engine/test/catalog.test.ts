@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore } from '@earendil-works/pi-ai';
 import { MODEL_CATALOG, MIMO_BINDINGS } from '@oms/core/catalog';
-import { registerOmsCatalog } from '../src/runtime/catalog.ts';
+import { registerOmsCatalog, registerOmsManagedAuth } from '../src/runtime/catalog.ts';
 
 async function runtimeFixture() {
   const credentials: CredentialStore = {
@@ -143,4 +143,13 @@ test('real OpenCode provider wrapper keeps the conversation header and exact cor
     assert.equal(result.stopReason, 'error');
     assert.equal(calls, 1);
   }
+});
+
+test('managed auth marks the control provider configured with a non-secret placeholder', async () => {
+  const runtime = await runtimeFixture();
+  registerOmsCatalog(runtime);
+  registerOmsManagedAuth(runtime, 'openai');
+  assert.equal(runtime.getRegisteredProviderConfig('openai')?.apiKey, 'oms-managed-local-placeholder');
+  assert.equal(runtime.hasConfiguredAuth('openai'), true);
+  assert.ok(runtime.getPhysicalModel('openai', 'gpt-6.1-sol'));
 });

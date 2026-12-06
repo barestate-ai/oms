@@ -733,12 +733,13 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
 
     const sessionId = options.resume === undefined ? undefined : checkpointSessionId(options.resume);
     const chainRpcOverride = chainRpcUrl();
+    const managedProxy = modelProxy();
     chat = await (options.start ?? createChatSession)({
       folder: resolveChatFolder(options.folder, { stateRoot: options.stateRoot }),
       stateRoot: options.stateRoot,
       environment: options.environment,
       ...(chainRpcOverride ? { chainRpcUrl: chainRpcOverride } : {}),
-      ...(modelProxy() ? { modelProxy: modelProxy()! } : {}),
+      ...(managedProxy ? { modelProxy: managedProxy } : {}),
       caps: options.caps,
       maxOutputTokens: options.maxOutputTokens,
       ...(options.maxInputTokens === undefined ? {} : { maxInputTokens: options.maxInputTokens }),
@@ -746,7 +747,11 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
       // The headless container/VM is the outer trust boundary; denying every shell command would make tasks unable to test.
       yolo: true,
       ...(sessionId ? { sessionId } : {}),
-      ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
+      ...(options.modelSelection || (managedProxy && !options.model)
+        ? {
+            modelSelection: options.modelSelection ?? { provider: 'openai', id: 'gpt-6.1-sol' },
+          }
+        : {}),
       ...(options.modelRuntime ? { modelRuntime: options.modelRuntime } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.clock ? { clock: options.clock } : {}),

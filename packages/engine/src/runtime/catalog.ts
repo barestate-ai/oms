@@ -41,6 +41,17 @@ function definition(spec: WorkerSpec, original: Model<Api>): ProviderModelConfig
   };
 }
 
+/** Mark one provider locally selectable for a managed session without copying the gateway bearer token into provider auth. */
+export function registerOmsManagedAuth(runtime: ModelRuntime, providerId = 'openai'): void {
+  const registered = runtime.getRegisteredProviderConfig(providerId);
+  runtime.registerProvider(providerId, {
+    ...registered,
+    // This value is only a local auth-shaped placeholder. Managed inference authenticates inside
+    // managedProxyStream; a wrong fallback therefore cannot disclose the gateway token to a vendor.
+    apiKey: 'oms-managed-local-placeholder',
+  });
+}
+
 /** Call before default-model resolution or session restoration. No authentication or network work. */
 export function registerOmsCatalog(runtime: ModelRuntime): void {
   const specs = [...Object.values(MODEL_CATALOG)];

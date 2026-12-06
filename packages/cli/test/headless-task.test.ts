@@ -339,3 +339,25 @@ test('headless task reports an exhausted cap as CAP_REACHED and exits nonzero', 
   assert.equal(seen.at(-1)?.type, 'error');
   assert.equal((seen.at(-1) as any).data.code, 'CAP_REACHED');
 });
+
+test('managed inference defaults to a priced OpenAI control model without exposing its token to provider auth', async (t) => {
+  const f = await fixture(t);
+  const oldUrl = process.env.OMS_MODEL_PROXY_URL;
+  const oldToken = process.env.OMS_MODEL_PROXY_TOKEN;
+  process.env.OMS_MODEL_PROXY_URL = 'https://gateway.test/oms';
+  process.env.OMS_MODEL_PROXY_TOKEN = 'gateway-secret';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.OMS_MODEL_PROXY_URL;
+    else process.env.OMS_MODEL_PROXY_URL = oldUrl;
+    if (oldToken === undefined) delete process.env.OMS_MODEL_PROXY_TOKEN;
+    else process.env.OMS_MODEL_PROXY_TOKEN = oldToken;
+  });
+  let captured: Parameters<NonNullable<HeadlessTaskOptions['start']>>[0] | undefined;
+  f.options.start = async (options) => {
+    captured = options;
+    throw new Error('capture only');
+  };
+  assert.equal(await runHeadlessTask(f.options), 1);
+  assert.deepEqual(captured?.modelSelection, { provider: 'openai', id: 'gpt-6.1-sol' });
+  assert.equal(captured?.modelProxy?.token, 'gateway-secret');
+});
