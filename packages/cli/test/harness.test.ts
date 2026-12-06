@@ -147,7 +147,11 @@ test('headless native Claude omits the default input cap and rejects an explicit
     const explicit = parseLaunchOptions(['--input-tokens', '128'], ['--input-tokens']);
     assert.equal(headlessInputTokens(explicit, provider), 128);
   }
-  const exempt = parseLaunchOptions(['--subscription-spend-exempt'], ['--subscription-spend-exempt'], ['--subscription-spend-exempt']);
+  const exempt = parseLaunchOptions(
+    ['--subscription-spend-exempt'],
+    ['--subscription-spend-exempt'],
+    ['--subscription-spend-exempt'],
+  );
   assert.equal(headlessInputTokens(exempt, 'tinker-inkling'), undefined);
   const exemptExplicit = parseLaunchOptions(
     ['--subscription-spend-exempt', '--input-tokens', '128'],
