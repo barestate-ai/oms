@@ -33,7 +33,7 @@ export function inklingEndpoint(env: NodeJS.ProcessEnv = process.env): { baseUrl
   } catch {
     throw new Error('INKLING_BASE_URL must be a valid URL');
   }
-  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname);
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname.replace(/^\[|\]$/g, ''));
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))
     throw new Error('INKLING_BASE_URL must use https, except on loopback');
   const apiKey = env.INKLING_API_KEY?.trim() || env.TINKER_API_KEY?.trim();

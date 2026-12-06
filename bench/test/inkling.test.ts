@@ -34,6 +34,10 @@ test('the Inkling endpoint requires HTTPS and a bearer key, and normalizes the O
     inklingEndpoint({ INKLING_BASE_URL: 'http://127.0.0.1:8000', INKLING_API_KEY: 'k' }).baseUrl,
     'http://127.0.0.1:8000/v1',
   );
+  assert.equal(
+    inklingEndpoint({ INKLING_BASE_URL: 'http://[::1]:8000', INKLING_API_KEY: 'k' }).baseUrl,
+    'http://[::1]:8000/v1',
+  );
 });
 
 test('the Inkling provider registers one OpenAI-compatible chat model', async (t) => {
