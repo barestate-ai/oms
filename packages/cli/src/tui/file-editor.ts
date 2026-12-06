@@ -711,13 +711,18 @@ class FileEditor implements Component, Focusable {
     }
     // Code editors cut with their own clipboard keys; elsewhere Ctrl+X cuts a selection as the screen copies it.
     if (!this.code && matchesKey(data, 'ctrl+x') && doc.selectedText && this.copyOnSelect) {
-      const { text, anchor, cursor, selectedText } = doc;
-      void Promise.resolve(this.copyOnSelect(selectedText)).then((copied) => {
-        if (!copied || doc.text !== text || doc.anchor !== anchor || doc.cursor !== cursor) return;
-        doc.insert('');
+      const { selectedText } = doc;
+      const rollback = doc.cutSelection();
+      this.invalidate();
+      const restore = () => {
+        if (!rollback?.()) return;
         this.invalidate();
+        this.revealPending = true;
         this.requestRender();
-      });
+      };
+      void Promise.resolve(this.copyOnSelect(selectedText)).then((copied) => {
+        if (!copied) restore();
+      }, restore);
       return true;
     }
     if (matchesKey(data, 'ctrl+u')) {

@@ -63,6 +63,39 @@ test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected i
   assert.equal(composer.document.text, 'keep ');
 });
 
+test('Ctrl+X removes the selected text before a pending clipboard write can delay submission', async () => {
+  const f = chatFixture();
+  const terminal = new InterfaceTerminal(100, 30);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const copied: string[] = [];
+  const run = runOmsInterface(f.harness, {
+    terminal,
+    clipboard: (text) => {
+      copied.push(text);
+      return promise;
+    },
+  });
+  try {
+    await terminal.screen();
+    terminal.send('keep cut');
+    await terminal.until((s) => composerText(s) === 'keep cut');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x18');
+    terminal.send('\r');
+    await terminal.until(() => f.prompts.length === 1);
+    assert.deepEqual(f.prompts, ['keep ']);
+    assert.deepEqual(copied, ['cut']);
+  } finally {
+    resolve();
+    f.abortGate.resolve();
+    f.promptGate.resolve();
+    await quit(terminal, run);
+    terminal.vt.dispose();
+  }
+});
+
 test('Ctrl+X keeps the composer selection when the clipboard write fails', async () => {
   const f = chatFixture();
   const terminal = new InterfaceTerminal(100, 30);
@@ -89,6 +122,19 @@ test('Ctrl+X keeps the composer selection when the clipboard write fails', async
     await quit(terminal, run);
     terminal.vt.dispose();
   }
+});
+
+test('a failed cut does not undo an intervening edit that leaves the same draft and caret', async () => {
+  const { promise, reject } = Promise.withResolvers<boolean>();
+  const composer = createFileEditorPane('keep cut', () => {}, { wrap: true, copyOnSelect: () => promise });
+  composer.document.select(5, 8);
+  composer.focus.handleInput?.('\x18');
+  composer.focus.handleInput?.('x');
+  composer.focus.handleInput?.('\x7f');
+  reject(new Error('Clipboard unavailable (test)'));
+  await Promise.resolve();
+  assert.equal(composer.document.text, 'keep ');
+  assert.equal(composer.document.cursor, 5);
 });
 
 test('a double click in the composer selects the word under it and copies it', () => {
