@@ -82,7 +82,7 @@ export interface OmsCellArgsInput {
   inputTokens: number;
 }
 
-/** Headless `oms run` arguments of a bench cell. Claude Code builds its own request, so it gets no --input-tokens cap. */
+/** Headless `oms run` arguments of a bench cell. Claude Code builds its own request, and Inkling is free-tier/provider-bounded, so neither gets a conservative local byte cap. */
 export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = process.env): string[] {
   if (isClaudeCodeCell(o.model)) assertNoAnthropicCredential(env);
   return [
@@ -100,7 +100,7 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     '4',
     '--output-tokens',
     String(o.outputTokens),
-    ...(isClaudeCodeCell(o.model) ? [] : ['--input-tokens', String(o.inputTokens)]),
+    ...(isClaudeCodeCell(o.model) || isInklingModel(o.model) ? [] : ['--input-tokens', String(o.inputTokens)]),
     '--tokens',
     '20000000',
     '--surfpool-binary',

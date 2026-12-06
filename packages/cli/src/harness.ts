@@ -102,7 +102,7 @@ export const headlessCaps = (parsed: CommandFlags & LaunchOptions) => ({
   wallClockMs: parsed.values.has('--minutes') ? parsed.caps.wallClockMs : 40 * 60_000,
 });
 
-/** Claude Code constructs its own request, so a serialized-input token cap cannot be enforced. */
+/** Claude Code constructs its own request. Subscription-exempt bounded runs need no conservative default byte cap; an explicit cap is still honored. */
 export function headlessInputTokens(
   parsed: Pick<CommandFlags, 'values'>,
   provider: string | undefined,
@@ -114,6 +114,7 @@ export function headlessInputTokens(
       );
     return undefined;
   }
+  if (!parsed.values.has('--input-tokens') && parsed.values.has('--subscription-spend-exempt')) return undefined;
   return Math.min(integer(parsed.values.get('--input-tokens'), 65_536, '--input-tokens'), 1_000_000);
 }
 
