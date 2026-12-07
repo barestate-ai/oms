@@ -33,6 +33,7 @@ import { colorBg, colorText, type OmsTheme } from './theme.ts';
 
 /** How a changed line is marked in the gutter: added, modified, or text removed just above. */
 export type ChangeMark = 'add' | 'mod' | 'del';
+export type CopyOnSelect = (text: string) => boolean | Promise<boolean>;
 export interface EditorClipboard {
   write(text: string): void | Promise<void>;
   read(): Promise<string | undefined>;
@@ -55,7 +56,7 @@ export interface FileEditorOptions {
   /** Soft-wrap long lines at the width (the chat composer); code editors scroll sideways instead. */
   wrap?: boolean;
   /** Text selected with the mouse (a drag, or a double or triple click) goes here, as the rest of the screen copies it. */
-  copyOnSelect?: (text: string) => void;
+  copyOnSelect?: CopyOnSelect;
 }
 
 export interface FileEditorPane {
@@ -257,7 +258,7 @@ class FileEditor implements Component, Focusable {
   private readonly lineNumbers: boolean;
   private readonly requestFocus: (() => boolean | void) | undefined;
   private readonly code: CodeEditing | undefined;
-  private readonly copyOnSelect: ((text: string) => void) | undefined;
+  private readonly copyOnSelect: CopyOnSelect | undefined;
   private spans: { text: string; language: Language; spans: Span[] } | undefined;
   private indentFor: { text: string; indent: Indent } | undefined;
   /** The next reveal centers the caret (after a jump) instead of scrolling the minimum. */
@@ -710,8 +711,18 @@ class FileEditor implements Component, Focusable {
     }
     // Code editors cut with their own clipboard keys; elsewhere Ctrl+X cuts a selection as the screen copies it.
     if (!this.code && matchesKey(data, 'ctrl+x') && doc.selectedText && this.copyOnSelect) {
-      this.copyOnSelect(doc.selectedText);
-      doc.insert('');
+      const { selectedText } = doc;
+      const rollback = doc.cutSelection();
+      this.invalidate();
+      const restore = () => {
+        if (!rollback?.()) return;
+        this.invalidate();
+        this.revealPending = true;
+        this.requestRender();
+      };
+      void Promise.resolve(this.copyOnSelect(selectedText)).then((copied) => {
+        if (!copied) restore();
+      }, restore);
       return true;
     }
     if (matchesKey(data, 'ctrl+u')) {
@@ -844,7 +855,7 @@ class FileEditor implements Component, Focusable {
 
   private copySelected(): void {
     const text = this.document.selectedText;
-    if (text) this.copyOnSelect?.(text);
+    if (text) void this.copyOnSelect?.(text);
   }
 
   /** Put the caret on a 1-based line and column and show it centered. */

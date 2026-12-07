@@ -325,6 +325,38 @@ test('typing drops a copied selection, so the next Ctrl+C works as usual', async
   }
 });
 
+test('Ctrl+C cancels a running turn on the first press after copying a mouse selection', async () => {
+  const s = await withNote('Alpha bravo charlie delta.');
+  try {
+    s.terminal.send('Start a running turn');
+    s.terminal.send('\r');
+    await s.terminal.until(() => s.f.prompts.length === 1);
+    const screen = await s.terminal.until((text) => text.includes('Alpha bravo'));
+    const rows = screen.split('\n');
+    const y = rows.findIndex((row) => row.includes('Alpha bravo'));
+    const x = rows[y]!.indexOf('Alpha');
+    s.terminal.send(press(x, y));
+    s.terminal.send(drag(x + 5, y));
+    s.terminal.send(release(x + 5, y));
+    await s.terminal.until(() => s.copied.length === 1);
+    s.terminal.send(CTRL_C);
+    await s.terminal.until(() => s.f.abortRequested() || s.copied.length > 1);
+    assert.equal(s.f.abortRequested(), true, 'the first Ctrl+C aborts');
+    assert.equal(s.copied.length, 1, 'the text was already copied on release');
+    s.f.abortGate.resolve();
+    s.f.promptGate.resolve();
+    await s.terminal.until((text) => text.includes('/ commands'));
+    s.terminal.send(CTRL_C);
+    await s.terminal.until((text) => text.includes('ctrl+c again to quit'));
+    assert.equal(s.copied.length, 1, 'cancelling also cleared the mouse selection');
+  } finally {
+    s.f.abortGate.resolve();
+    s.f.promptGate.resolve();
+    await quit(s.terminal, s.run);
+    s.terminal.vt.dispose();
+  }
+});
+
 test('the visible text inside a link is read from a drawn row, past colors and other links', () => {
   const url = 'https://example.com/a';
   const row = `  see \x1b[1m\x1b]8;;${url}\x1b\\the docs\x1b]8;;\x1b\\\x1b[22m and \x1b]8;;https://x.y/\x07x.y\x1b]8;;\x07`;

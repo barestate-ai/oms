@@ -786,9 +786,10 @@ export async function runOmsInterface(
     (active ? active.cancellable && !active.cancellation : true);
   /** Copy as a mouse selection in the conversation does, with the same note. */
   const copyAndFlash = (text: string) =>
-    void copySelectionText(text, false, clipboard).then((result) =>
-      renderer.flash(result === true ? 'Copied!' : typeof result === 'string' ? result : 'Copy failed'),
-    );
+    copySelectionText(text, false, clipboard).then((result) => {
+      renderer.flash(result === true ? 'Copied!' : typeof result === 'string' ? result : 'Copy failed');
+      return result === true;
+    });
   const input = createFileEditorPane(
     '',
     () => {
@@ -2397,15 +2398,19 @@ export async function runOmsInterface(
         else if (matchesKey(data, 'ctrl+q')) {
           pending.answer(false);
           quit();
-        } else if (matchesKey(data, 'ctrl+c') && renderer.hasActiveSelection()) {
-          // A selection (the command on the card, say) is copied; the card stays.
-          void renderer.copyActiveSelectionToClipboard();
-          renderer.resetTextSelection();
-          requestRender();
         } else if (matchesKey(data, 'ctrl+c')) {
+          const selected = renderer.hasActiveSelection();
+          const copy = selected && !canInterrupt();
+          if (copy) void renderer.copyActiveSelectionToClipboard();
+          if (selected) {
+            renderer.resetTextSelection();
+            requestRender();
+          }
           // Ctrl+C cancels the work that is waiting on the answer.
-          pending.answer(false);
-          cancel();
+          if (!copy) {
+            pending.answer(false);
+            cancel();
+          }
         }
         return { consume: true };
       }
@@ -2426,17 +2431,17 @@ export async function runOmsInterface(
         return { consume: true };
       }
       const ctrlC = matchesKey(data, 'ctrl+c');
-      // A selection just made on screen: Ctrl+C copies it again and drops it, whatever has focus (an editor would copy
-      // its own line over it, a shell would get an interrupt). Any other key drops a selection, so this one is fresh.
-      if (ctrlC && renderer.hasActiveSelection()) {
-        void renderer.copyActiveSelectionToClipboard();
+      const selected = ctrlC && renderer.hasActiveSelection();
+      const interruptSelection = selected && canInterrupt();
+      if (selected) {
+        if (!interruptSelection) void renderer.copyActiveSelectionToClipboard();
         renderer.resetTextSelection();
         disarmQuit();
         requestRender();
-        return { consume: true };
+        if (!interruptSelection) return { consume: true };
       }
       // Ctrl+C belongs to the shell and the editor when they have focus; anywhere else it cancels work, and twice quits.
-      let interruptKey = ctrlC && focus !== 'terminal' && focus !== 'editor';
+      let interruptKey = interruptSelection || (ctrlC && focus !== 'terminal' && focus !== 'editor');
       // Text selected in the composer is copied when nothing is running; running work is stopped first.
       const draftSelection =
         interruptKey && focus === 'input' && !setup && !paletteInput && !canInterrupt()
