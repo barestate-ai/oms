@@ -586,25 +586,68 @@ test('a developer key saved over a program key after the build is not opened to 
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
 });
 
-test('a key a developer writes in place through the linked throwaway is kept, never copied into the checkout', async (t) => {
+test('a key a developer writes in place through the linked throwaway is preserved as a project file before cleanup', async (t) => {
   const f = anchorFixture(t);
   const key = join(f.project, 'target/deploy/prog-keypair.json');
-  let privateDir: string | undefined;
+  let privateTemp: string | undefined;
   const build = f.deps.runBuild;
   f.deps.runBuild = async (options) => {
+    const target = readlinkSync(key);
     writeFileSync(key, 'DEV-KEY-IN-PLACE');
-    privateDir = dirname(readlinkSync(key));
+    privateTemp = dirname(dirname(target));
     return build(options);
   };
   t.after(() => {
-    if (privateDir) rmSync(dirname(privateDir), { recursive: true, force: true });
+    if (privateTemp) rmSync(privateTemp, { recursive: true, force: true });
   });
   const result = await verifyProject(f, f.deps);
   // The saved key is no longer the seeded program id, so verification stops instead of deploying it.
   assert.equal(result.status, 'fail');
   assert.match(result.errors.join('\n'), /did not keep the throwaway program key/);
-  assert.equal(lstatSync(key).isSymbolicLink(), true, 'the link is left in place');
+  assert.equal(
+    lstatSync(key).isFile(),
+    true,
+    'the saved key is a regular project file, not a link into temporary storage',
+  );
   assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
+  assert.ok(privateTemp, 'the build reached the seeded key');
+  assert.equal(existsSync(privateTemp), false, 'temporary storage can be cleaned once the key is preserved');
+});
+
+test('a recovered program key is read-only to the build on a rerun', seatbelt, async (t) => {
+  const f = anchorFixture(t);
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass', 'the first run seeds and cleans up normally');
+
+  // What an interrupted verification can leave behind: the checkout entry is a link to a private recovered key.
+  const recoveredTemp = mkdtempSync(join(tmpdir(), 'oms-verify-'));
+  mkdirSync(join(recoveredTemp, 'keys'), { mode: 0o700 });
+  const recovered = join(realpathSync(recoveredTemp), 'keys', 'prog-keypair.json');
+  writeFileSync(recovered, 'RECOVERED-KEY', { mode: 0o600 });
+  symlinkSync(recovered, join(f.project, 'target/deploy/prog-keypair.json'));
+  t.after(() => rmSync(recoveredTemp, { recursive: true, force: true }));
+
+  const bin = mkdtempSync(join(tmpdir(), 'oms-verify-bin-'));
+  const savedPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = savedPath;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(bin, 'anchor'),
+    ['#!/bin/sh', `echo tampered > '${recovered}' 2>/dev/null; echo $? > target/recovered-write`, 'exit 0'].join('\n'),
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${bin}:${savedPath}`;
+  f.deps.runBuild = async (options) => runOnHost(options);
+
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'pass', result.errors.join('\n'));
+  assert.notEqual(
+    readFileSync(join(f.project, 'target/recovered-write'), 'utf8').trim(),
+    '0',
+    'the build cannot overwrite the recovered key',
+  );
+  assert.equal(readFileSync(recovered, 'utf8'), 'RECOVERED-KEY');
 });
 
 test('a symlinked target is refused and nothing is created through it', async (t) => {

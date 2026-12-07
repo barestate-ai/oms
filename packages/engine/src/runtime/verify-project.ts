@@ -1,12 +1,18 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  fsyncSync,
   lstatSync,
+  openSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -174,6 +180,15 @@ function programKeypairs(root: string): string[] {
   );
 }
 
+/** Every entry occupying a program key path, including a recovered link cleanup left behind after an interrupted run. */
+function programKeypairEntries(root: string, names: string[]): string[] {
+  const deploy = join(root, 'target', 'deploy');
+  return names.flatMap((name) => {
+    const path = join(deploy, `${name}-keypair.json`);
+    return lstatSync(path, { throwIfNoEntry: false }) ? [path] : [];
+  });
+}
+
 const MAX_GIT_POINTER_BYTES = 1024 * 1024;
 
 /** Text of a regular file Git would read (a link is followed, as Git does); anything else, or a file too big to trust, throws. */
@@ -231,6 +246,8 @@ interface SeededKey {
   target: string;
   /** Identity of the link this run made, so cleanup never removes a link a developer put there instead. */
   identity: { dev: number; ino: number };
+  /** Identity and modification time of the regular private file this run wrote. */
+  targetIdentity: { dev: number; ino: number; mtimeMs: number };
   bytes: Buffer;
   publicKey: Buffer;
 }
@@ -281,12 +298,14 @@ async function seedThrowawayKeys(root: string, names: string[], privateDir: stri
       continue;
     }
     const info = lstatSync(link);
+    const targetInfo = lstatSync(target);
     // Recorded before anything can fail, so cleanup also owns a key whose seeding is interrupted.
     keys.push({
       name,
       link,
       target,
       identity: { dev: info.dev, ino: info.ino },
+      targetIdentity: { dev: targetInfo.dev, ino: targetInfo.ino, mtimeMs: targetInfo.mtimeMs },
       bytes: readFileSync(target),
       publicKey,
     });
@@ -303,15 +322,45 @@ function inside(child: string, parent: string): boolean {
  * A private key is trusted only while the private directory is itself and the key is a regular file at its own path inside
  * it: no link, and no linked parent, so a sandboxed build cannot point cleanup somewhere else.
  */
-function privateKeyFile(path: string, dir: string): boolean {
+function privateKeyFile(path: string, dir: string, identity?: { dev: number; ino: number }): boolean {
   try {
     if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) return false;
-    if (!lstatSync(path).isFile() || !inside(path, dir)) return false;
+    const info = lstatSync(path);
+    if (!info.isFile() || info.nlink !== 1 || !inside(path, dir)) return false;
+    if (identity && (info.dev !== identity.dev || info.ino !== identity.ino)) return false;
     return realpathSync(path) === path;
   } catch {
     return false;
   }
 }
+
+/** Read the exact private file this run wrote, without following a swapped link or opening a replacement inode. */
+function readPrivateKey(key: SeededKey, privateDir: string): { bytes: Buffer; mtimeMs: number } | undefined {
+  if (!privateKeyFile(key.target, privateDir, key.targetIdentity)) return undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(key.target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const info = fstatSync(fd);
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      info.dev !== key.targetIdentity.dev ||
+      info.ino !== key.targetIdentity.ino
+    )
+      return undefined;
+    return { bytes: readFileSync(fd), mtimeMs: info.mtimeMs };
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+  }
+}
+
+const unchangedSeed = (key: SeededKey, current: { bytes: Buffer; mtimeMs: number }): boolean =>
+  current.bytes.equals(key.bytes) && current.mtimeMs === key.targetIdentity.mtimeMs;
 
 /** Whether the entry at the link path is still the exact link this run made (same inode, same target). */
 function ownedLink(key: SeededKey): boolean {
@@ -335,8 +384,9 @@ function ownedLink(key: SeededKey): boolean {
 function openableThrowawayKeys(keys: SeededKey[], privateDir: string): string[] {
   return keys.flatMap((key) => {
     try {
-      if (!ownedLink(key) || !privateKeyFile(key.target, privateDir)) return [];
-      return readFileSync(key.target).equals(key.bytes) ? [key.link, key.target] : [];
+      if (!ownedLink(key)) return [];
+      const current = readPrivateKey(key, privateDir);
+      return current && unchangedSeed(key, current) ? [key.link, key.target] : [];
     } catch {
       return [];
     }
@@ -363,34 +413,84 @@ function replacedProgramKey(keys: SeededKey[], privateDir: string): string | und
   for (const key of keys) {
     let current: Buffer | undefined;
     try {
-      if (ownedLink(key) && privateKeyFile(key.target, privateDir)) current = readFileSync(key.target);
+      const state = ownedLink(key) ? readPrivateKey(key, privateDir) : undefined;
+      current = state && unchangedSeed(key, state) ? state.bytes : undefined;
     } catch {
       current = undefined;
     }
     const programId = current && keypairPublicKey(current);
-    if (!current?.equals(key.bytes) || !programId?.equals(key.publicKey))
+    if (!current || !programId?.equals(key.publicKey))
       return `The build did not keep the throwaway program key for ${key.name} (expected program id ${encodeBase58(key.publicKey)}); verification stopped before deploying or testing with a key it did not seed.`;
   }
   return undefined;
 }
 
+/** Write bytes as a new regular file in the deploy directory, then atomically put it at the owned link's path when possible. */
+function preserveSavedKey(key: SeededKey, bytes: Buffer, replaceLink: boolean): string | undefined {
+  const deploy = dirname(key.link);
+  try {
+    if (!lstatSync(deploy).isDirectory() || realpathSync(deploy) !== deploy) return undefined;
+  } catch {
+    return undefined;
+  }
+  const recovery = join(deploy, `.${basename(key.link)}.oms-recovered-${randomUUID()}`);
+  let fd: number | undefined;
+  try {
+    fd = openSync(recovery, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    // Renaming over the link never follows it. If the entry is no longer ours, or rename cannot replace it,
+    // the uniquely named recovery file is still a durable copy and is deliberately left behind.
+    if (replaceLink && ownedLink(key)) {
+      try {
+        renameSync(recovery, key.link);
+        return key.link;
+      } catch {}
+    }
+    return recovery;
+  } catch {
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {}
+    try {
+      unlinkSync(recovery);
+    } catch {}
+    return undefined;
+  }
+}
+
 /**
- * Remove only the links this run made, and only while the private key is still our unchanged regular file. Nothing is ever
- * copied back into the checkout: a key saved through a link is left in place and its private directory is retained, so no
- * developer file is moved, overwritten or lost, even when cleanup cannot finish.
+ * Remove only the links this run made, and only while the private key is still our unchanged regular file. A key changed
+ * through one of those links is first copied into the checkout as a regular file; if that copy cannot be proven, the
+ * private directory is retained rather than risking the only copy.
  */
-function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean } {
+function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean; preserved: string[] } {
   let retained = false;
+  const preserved: string[] = [];
   for (const key of keys) {
     try {
       const owned = ownedLink(key);
-      // Never read through a path the build could have swapped: only a regular file inside the private dir counts.
-      if (!privateKeyFile(key.target, privateDir)) {
+      if (!privateKeyFile(key.target, privateDir, key.targetIdentity)) {
         if (owned) unlinkSync(key.link);
+        if (lstatSync(key.target, { throwIfNoEntry: false })) retained = true;
         continue;
       }
-      if (!readFileSync(key.target).equals(key.bytes)) {
+      const current = readPrivateKey(key, privateDir);
+      if (!current) {
+        // The inode is still ours but cannot be read back, so cleanup cannot prove it is the throwaway key.
         retained = true;
+        continue;
+      }
+      if (!unchangedSeed(key, current)) {
+        const saved = preserveSavedKey(key, current.bytes, owned);
+        if (!saved) {
+          retained = true;
+          continue;
+        }
+        preserved.push(saved);
         continue;
       }
       // Re-check right before unlinking: a developer may have replaced the entry while the key was read.
@@ -400,7 +500,7 @@ function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained
       retained = true;
     }
   }
-  return { retained };
+  return { retained, preserved };
 }
 
 const clean = (text: string) =>
@@ -542,9 +642,11 @@ export async function verifyProject(
     const privateDir = join(realpathSync(temp), 'keys');
     keyDir = privateDir;
     await mkdir(privateDir, { mode: 0o700 });
-    await seedThrowawayKeys(project.root, programNames(project, anchor), privateDir, seeded);
-    // The private keys stay read-only inside every sandbox, whatever their parent (temp) allows.
-    const keyControl = [privateDir, ...seeded.flatMap((key) => [key.link, key.target])];
+    const names = programNames(project, anchor);
+    const recoveredKeys = programKeypairEntries(project.root, names);
+    await seedThrowawayKeys(project.root, names, privateDir, seeded);
+    // Private, seeded and recovered keys stay read-only inside every sandbox, whatever their parent (temp) allows.
+    const keyControl = [...new Set([privateDir, ...recoveredKeys, ...seeded.flatMap((key) => [key.link, key.target])])];
     const env = {
       HOME: home,
       PATH: pathEnv,
@@ -674,16 +776,18 @@ export async function verifyProject(
     try {
       await backend?.dispose();
     } finally {
-      const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false };
+      const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false, preserved: [] };
       if (temp && !released.retained) await rm(temp, { recursive: true, force: true });
-      else if (released.retained && keyDir)
-        outcome = {
-          ...outcome,
-          errors: [
-            ...outcome.errors,
-            `A program key saved during verification was left in place; its private copy is kept at ${keyDir} so nothing is lost.`,
-          ],
-        };
+      const notices: string[] = [];
+      if (released.preserved.length)
+        notices.push(
+          `A program key saved during verification was preserved as a regular file at ${released.preserved.join(', ')}.`,
+        );
+      if (released.retained && keyDir)
+        notices.push(
+          `A program key saved during verification could not be copied into the project; its private copy is kept at ${keyDir} so nothing is lost.`,
+        );
+      if (notices.length) outcome = { ...outcome, errors: [...outcome.errors, ...notices] };
     }
     clearTimeout(timer);
   }
