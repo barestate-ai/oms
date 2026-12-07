@@ -498,6 +498,32 @@ test('the throwaway keypairs a verification generated are removed, so the next o
   }
 });
 
+test('cleanup removes only the keypairs the build generated, never one a developer made during the run', async (t) => {
+  const f = fixture(t);
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
+    writeFileSync(join(f.project, 'target/deploy/built-keypair.json'), 'GENERATED-BY-THIS-BUILD');
+    return build(options);
+  };
+  const createBackend = f.deps.createBackend;
+  f.deps.createBackend = async (...args) => {
+    const backend = await createBackend(...args);
+    return {
+      ...backend,
+      sandbox: {
+        async run(argv, opts) {
+          writeFileSync(join(f.project, 'target/deploy/mine-keypair.json'), 'DEVELOPER-KEY');
+          return backend.sandbox.run(argv, opts);
+        },
+      },
+    };
+  };
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  assert.equal(existsSync(join(f.project, 'target/deploy/built-keypair.json')), false);
+  assert.equal(readFileSync(join(f.project, 'target/deploy/mine-keypair.json'), 'utf8'), 'DEVELOPER-KEY');
+});
+
 test('a Cargo program is deployed with the key its own build generated', async (t) => {
   const f = fixture(t, false);
   writeFileSync(

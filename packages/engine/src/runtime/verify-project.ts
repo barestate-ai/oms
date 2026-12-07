@@ -263,8 +263,9 @@ export async function verifyProject(
     return ms;
   };
   let temp: string | undefined;
-  /** Set once target/deploy is known to hold no keypair of the project's own. */
-  let throwawayKeysRoot: string | undefined;
+  /** The project's root once target/deploy is known to hold no keypair of its own, and the keys its build then generated. */
+  let keysRoot: string | undefined;
+  let generatedKeys = new Map<string, number>();
   let backend: VerifierBackend | undefined;
   try {
     try {
@@ -289,7 +290,7 @@ export async function verifyProject(
       // address) and never opens them: it asks the user to step aside.
       const existingKeys = programKeypairs(project.root);
       if (existingKeys.length) return result('fail', [existingKeysBlocked(existingKeys)], existingKeysRemedy);
-      throwawayKeysRoot = project.root;
+      keysRoot = project.root;
       const host = hostBackend();
       const { binary } = defaultHarnessEnvironment(options.surfpoolBinary, 'host');
       remaining();
@@ -322,8 +323,8 @@ export async function verifyProject(
               argv: spec.argv,
               surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
               protectedPaths,
-              // Only keys this run's build generated can exist by now: a project that already had some is refused above.
-              localProgramKeypairs: command ? undefined : programKeypairs(spec.codeRoot),
+              // Only the keys this run's build generated: a project that already had some is refused above.
+              localProgramKeypairs: command ? undefined : [...generatedKeys.keys()],
               env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
             };
           },
@@ -337,36 +338,41 @@ export async function verifyProject(
       const surf = await backend.surfnets.start(undefined);
       const rpc = loopbackRpc(host.rpcUrl(surf.port));
       await surf.call('surfnet_setAccount', [encodeBase58(publicKey), { lamports: 1_000_000_000_000 }]);
-      const build = await deps.runBuild({
-        argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
-        backend: 'host',
-        taskName,
-        phase: 'run',
-        mounts: {
-          projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
-          extraMounts: [],
-          readOnlyMounts: [],
-          volumes: [],
-          shadowMounts: [],
-        },
-        cwd: project.root,
-        // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
-        // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
-        // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
-        env: {
-          ...env,
-          HOME: homedir(),
-          CARGO_NET_OFFLINE: 'true',
-          SOLANA_RPC_URL: rpc,
-          SURFNET_RPC_URL: rpc,
-          ANCHOR_PROVIDER_URL: rpc,
-        },
-        // `target*`: cargo-build-sbf stages temporary directories beside target/.
-        writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
-        protectedPaths,
-        signal,
-        timeoutMs: remaining(),
-      });
+      const build = await deps
+        .runBuild({
+          argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
+          backend: 'host',
+          taskName,
+          phase: 'run',
+          mounts: {
+            projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
+            extraMounts: [],
+            readOnlyMounts: [],
+            volumes: [],
+            shadowMounts: [],
+          },
+          cwd: project.root,
+          // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
+          // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
+          // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
+          env: {
+            ...env,
+            HOME: homedir(),
+            CARGO_NET_OFFLINE: 'true',
+            SOLANA_RPC_URL: rpc,
+            SURFNET_RPC_URL: rpc,
+            ANCHOR_PROVIDER_URL: rpc,
+          },
+          // `target*`: cargo-build-sbf stages temporary directories beside target/.
+          writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
+          protectedPaths,
+          signal,
+          timeoutMs: remaining(),
+          // Whatever keys exist once the build ends are the ones it generated; the tests may open exactly these.
+        })
+        .finally(() => {
+          generatedKeys = new Map(programKeypairs(project.root).map((key) => [key, lstatSync(key).ino]));
+        });
       if (build.timedOut) timeout.abort(timeoutReason);
       remaining();
       if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
@@ -417,8 +423,12 @@ export async function verifyProject(
       } finally {
         // Every keypair now in target/deploy was generated by this run's build (none existed), so the next verification
         // starts clean instead of refusing over the throwaway keys this one left.
-        if (throwawayKeysRoot)
-          await Promise.all(programKeypairs(throwawayKeysRoot).map((key) => rm(key, { force: true })));
+        // Only a key still the very file the build generated is removed; one a developer made meanwhile is never touched.
+        await Promise.all(
+          [...generatedKeys].map(async ([key, ino]) => {
+            if (lstatSync(key, { throwIfNoEntry: false })?.ino === ino) await rm(key, { force: true });
+          }),
+        );
         if (temp) await rm(temp, { recursive: true, force: true });
       }
     }
