@@ -1,5 +1,17 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, matchesGlob, resolve } from 'node:path';
@@ -167,6 +179,80 @@ async function writeThrowawayKeypair(path: string): Promise<Buffer> {
   return publicKey;
 }
 
+/** A throwaway keypair living in the private directory, linked into the checkout where the build and tests look for it. */
+interface SeededKey {
+  link: string;
+  target: string;
+  bytes: Buffer;
+}
+
+/**
+ * Programs whose keypairs the build would otherwise generate inside the checkout: the Cargo programs, and for Anchor also the
+ * names in Anchor.toml's [programs.*] tables.
+ */
+function programNames(project: ProjectSnapshot, anchor: boolean): string[] {
+  const named = project.files.find((file) => file.path === 'Anchor.toml')?.data?.programs;
+  const fromAnchor = anchor
+    ? Object.values((named ?? {}) as Record<string, unknown>).flatMap((table) =>
+        table && typeof table === 'object' ? Object.keys(table) : [],
+      )
+    : [];
+  return [...new Set([...cargoPrograms(project), ...fromAnchor])].filter((name) => /^[\w-]+$/.test(name));
+}
+
+/**
+ * Put a throwaway keypair, generated in the private directory, where each program's key would go. Nothing is created over an
+ * entry that already exists, and only these links (never a file the build or the developer wrote there) are cleaned up.
+ */
+async function seedThrowawayKeys(root: string, names: string[], privateDir: string): Promise<SeededKey[]> {
+  const deploy = join(root, 'target', 'deploy');
+  mkdirSync(deploy, { recursive: true });
+  if (realpathSync(deploy) !== deploy) return [];
+  const keys: SeededKey[] = [];
+  for (const name of names) {
+    const link = join(deploy, `${name}-keypair.json`);
+    const target = join(privateDir, `${name}-keypair.json`);
+    await writeThrowawayKeypair(target);
+    try {
+      symlinkSync(target, link);
+    } catch {
+      continue;
+    }
+    keys.push({ link, target, bytes: readFileSync(target) });
+  }
+  return keys;
+}
+
+/**
+ * What the tests may open: each throwaway key by its private path and by its link (the sandbox checks both), but only while the
+ * link is still ours and the key unchanged, so a developer's key saved there meanwhile is never opened.
+ */
+function openableThrowawayKeys(keys: SeededKey[]): string[] {
+  return keys.flatMap(({ link, target, bytes }) => {
+    try {
+      const intact =
+        lstatSync(link).isSymbolicLink() && readlinkSync(link) === target && readFileSync(target).equals(bytes);
+      return intact ? [link, target] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Remove the links this run made. A developer's file that replaced one is left alone; one written through it is kept as a file. */
+function releaseThrowawayKeys(keys: SeededKey[]) {
+  for (const { link, target, bytes } of keys) {
+    try {
+      if (!lstatSync(link).isSymbolicLink() || readlinkSync(link) !== target) continue;
+      const current = readFileSync(target);
+      unlinkSync(link);
+      if (!current.equals(bytes)) writeFileSync(link, current, { flag: 'wx', mode: 0o600 });
+    } catch {
+      // Gone already, or replaced meanwhile: not ours to touch.
+    }
+  }
+}
+
 const clean = (text: string) =>
   stripVTControlCharacters(text)
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
@@ -263,9 +349,7 @@ export async function verifyProject(
     return ms;
   };
   let temp: string | undefined;
-  /** The project's root once target/deploy is known to hold no keypair of its own, and the keys its build then generated. */
-  let keysRoot: string | undefined;
-  let generatedKeys = new Map<string, number>();
+  let seeded: SeededKey[] = [];
   let backend: VerifierBackend | undefined;
   try {
     try {
@@ -290,7 +374,6 @@ export async function verifyProject(
       // address) and never opens them: it asks the user to step aside.
       const existingKeys = programKeypairs(project.root);
       if (existingKeys.length) return result('fail', [existingKeysBlocked(existingKeys)], existingKeysRemedy);
-      keysRoot = project.root;
       const host = hostBackend();
       const { binary } = defaultHarnessEnvironment(options.surfpoolBinary, 'host');
       remaining();
@@ -303,6 +386,11 @@ export async function verifyProject(
       const pathEnv = await prepareHome(home);
       const publicKey = await writeThrowawayKeypair(wallet);
       const protectedPaths = gitControlPaths(project.root);
+      // Throwaway program keys come from the private directory, never from the checkout: the tests may open exactly these
+      // files, and cleanup touches only the links made here.
+      const keyDir = join(realpathSync(temp), 'keys');
+      await mkdir(keyDir, { mode: 0o700 });
+      seeded = await seedThrowawayKeys(project.root, programNames(project, anchor), keyDir);
       const env = {
         HOME: home,
         PATH: pathEnv,
@@ -323,8 +411,8 @@ export async function verifyProject(
               argv: spec.argv,
               surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
               protectedPaths,
-              // Only the keys this run's build generated: a project that already had some is refused above.
-              localProgramKeypairs: command ? undefined : [...generatedKeys.keys()],
+              // Only the private throwaway keys linked in by this run.
+              localProgramKeypairs: command ? undefined : openableThrowawayKeys(seeded),
               env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
             };
           },
@@ -338,41 +426,36 @@ export async function verifyProject(
       const surf = await backend.surfnets.start(undefined);
       const rpc = loopbackRpc(host.rpcUrl(surf.port));
       await surf.call('surfnet_setAccount', [encodeBase58(publicKey), { lamports: 1_000_000_000_000 }]);
-      const build = await deps
-        .runBuild({
-          argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
-          backend: 'host',
-          taskName,
-          phase: 'run',
-          mounts: {
-            projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
-            extraMounts: [],
-            readOnlyMounts: [],
-            volumes: [],
-            shadowMounts: [],
-          },
-          cwd: project.root,
-          // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
-          // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
-          // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
-          env: {
-            ...env,
-            HOME: homedir(),
-            CARGO_NET_OFFLINE: 'true',
-            SOLANA_RPC_URL: rpc,
-            SURFNET_RPC_URL: rpc,
-            ANCHOR_PROVIDER_URL: rpc,
-          },
-          // `target*`: cargo-build-sbf stages temporary directories beside target/.
-          writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
-          protectedPaths,
-          signal,
-          timeoutMs: remaining(),
-          // Whatever keys exist once the build ends are the ones it generated; the tests may open exactly these.
-        })
-        .finally(() => {
-          generatedKeys = new Map(programKeypairs(project.root).map((key) => [key, lstatSync(key).ino]));
-        });
+      const build = await deps.runBuild({
+        argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
+        backend: 'host',
+        taskName,
+        phase: 'run',
+        mounts: {
+          projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
+          extraMounts: [],
+          readOnlyMounts: [],
+          volumes: [],
+          shadowMounts: [],
+        },
+        cwd: project.root,
+        // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
+        // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
+        // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
+        env: {
+          ...env,
+          HOME: homedir(),
+          CARGO_NET_OFFLINE: 'true',
+          SOLANA_RPC_URL: rpc,
+          SURFNET_RPC_URL: rpc,
+          ANCHOR_PROVIDER_URL: rpc,
+        },
+        // `target*`: cargo-build-sbf stages temporary directories beside target/.
+        writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
+        protectedPaths,
+        signal,
+        timeoutMs: remaining(),
+      });
       if (build.timedOut) timeout.abort(timeoutReason);
       remaining();
       if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
@@ -421,14 +504,7 @@ export async function verifyProject(
       try {
         await backend?.dispose();
       } finally {
-        // Every keypair now in target/deploy was generated by this run's build (none existed), so the next verification
-        // starts clean instead of refusing over the throwaway keys this one left.
-        // Only a key still the very file the build generated is removed; one a developer made meanwhile is never touched.
-        await Promise.all(
-          [...generatedKeys].map(async ([key, ino]) => {
-            if (lstatSync(key, { throwIfNoEntry: false })?.ino === ino) await rm(key, { force: true });
-          }),
-        );
+        releaseThrowawayKeys(seeded);
         if (temp) await rm(temp, { recursive: true, force: true });
       }
     }
