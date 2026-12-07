@@ -5,6 +5,7 @@ const supportedApis: Record<string, true> = {
   'openai-responses': true,
   'anthropic-messages': true,
   'openai-codex-responses': true,
+  'devin-local': true,
 };
 const costFields = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 
@@ -69,6 +70,11 @@ function curatedSpec(model: Model<Api>): WorkerSpec | undefined {
             ([provider, binding]) => provider === model.provider && binding.baseUrl === model.baseUrl,
           ))),
   );
+}
+
+/** Devin Local runs through the operator-installed CLI, which has no reliable client output cap. */
+export function isDevinLocalModel(model: Model<Api>): boolean {
+  return model.provider === 'devin' && model.api === 'devin-local' && model.baseUrl === 'devin-cli://local';
 }
 
 /** Pi input/cache fields are disjoint; reasoning and cacheWrite1h are subsets, not extra tokens.
@@ -162,7 +168,9 @@ export function modelReservationBound(
   // Native Codex and Claude Code do not accept a reliable client output cap. Reserve their entire catalog output capacity.
   // Subscription spend is a conservative catalog-equivalent bound, not an invoice or free usage.
   const outputTokens =
-    model.api === 'openai-codex-responses' || isClaudeCodeModel(model) ? model.maxTokens : maxOutputTokens;
+    model.api === 'openai-codex-responses' || isClaudeCodeModel(model) || isDevinLocalModel(model)
+      ? model.maxTokens
+      : maxOutputTokens;
   if (outputTokens === 0 || outputTokens > model.contextWindow) return null;
   // `inputBound` is the caller-proven upper bound on provider-visible input (e.g. the
   // measured transcript the payload hook holds the serialized request to). It may be lower
