@@ -11,7 +11,6 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  renameSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -423,70 +422,48 @@ function replacedProgramKey(keys: SeededKey[], privateDir: string): string | und
   return undefined;
 }
 
-/** Move the saved private inode into the checkout. Moving, never copying, keeps a writer that is still open writing the key the user keeps. */
-function preserveSavedKey(key: SeededKey, replaceLink: boolean): string | undefined {
-  const deploy = dirname(key.link);
-  try {
-    if (!lstatSync(deploy).isDirectory() || realpathSync(deploy) !== deploy) return undefined;
-  } catch {
-    return undefined;
-  }
-  // The primary destination atomically replaces only the link this run made. If that is impossible, the fallback is a new
-  // random name ending in -keypair.json: future verification refuses it and Seatbelt never opens it to project commands.
-  if (replaceLink && ownedLink(key)) {
-    try {
-      renameSync(key.target, key.link);
-      return key.link;
-    } catch {}
-  }
-  const recovery = join(deploy, `${key.name}-recovered-${randomUUID()}-keypair.json`);
-  try {
-    renameSync(key.target, recovery);
-    return recovery;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
- * Remove only the links this run made, and only while the private key is still our unchanged regular file. A key changed
- * through one of those links is first moved into the checkout as a regular file; if that move cannot be proven, the
- * private directory is retained rather than risking the only copy.
+ * Remove only the links this run made, and only once the private key behind each is proven to be our unchanged throwaway.
+ * Nothing is ever copied into the checkout. A key that changed (someone saved through the link) or cannot be proven
+ * unchanged keeps its link and its private copy: the private directory is retained and the user is told where it is.
+ * The link is removed before the last check, so a save still in flight through it lands before that check, never after.
  */
-function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean; preserved: string[] } {
+function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean } {
   let retained = false;
-  const preserved: string[] = [];
   for (const key of keys) {
     try {
-      const owned = ownedLink(key);
-      if (!privateKeyFile(key.target, privateDir, key.targetIdentity)) {
-        if (owned) unlinkSync(key.link);
+      if (!ownedLink(key)) {
+        // Not our link any more: leave the entry alone, and keep our private copy if it is still there.
         if (lstatSync(key.target, { throwIfNoEntry: false })) retained = true;
         continue;
       }
-      const current = readPrivateKey(key, privateDir);
-      if (!current) {
-        // The inode is still ours but cannot be read back, so cleanup cannot prove it is the throwaway key.
+      if (!privateKeyFile(key.target, privateDir, key.targetIdentity)) {
+        // The private file is no longer the regular file we wrote (swapped for a link or replaced): it holds no saved key
+        // of ours, so drop our link rather than leave a checkout path that resolves to whatever was swapped in.
+        unlinkSync(key.link);
+        if (lstatSync(key.target, { throwIfNoEntry: false })) retained = true;
+        continue;
+      }
+      const before = readPrivateKey(key, privateDir);
+      if (!before || !unchangedSeed(key, before)) {
         retained = true;
         continue;
       }
-      if (!unchangedSeed(key, current)) {
-        const saved = preserveSavedKey(key, owned);
-        if (!saved) {
-          retained = true;
-          continue;
-        }
-        preserved.push(saved);
-        continue;
+      unlinkSync(key.link);
+      const after = readPrivateKey(key, privateDir);
+      if (!after || !unchangedSeed(key, after)) {
+        // Changed between the check and the unlink: put the link back so the save stays where it was made.
+        try {
+          symlinkSync(key.target, key.link);
+        } catch {}
+        retained = true;
       }
-      // Re-check right before unlinking: a developer may have replaced the entry while the key was read.
-      if (ownedLink(key)) unlinkSync(key.link);
     } catch {
-      // The key could not be proven ours and unchanged: keep it rather than risk a saved key.
+      // Not provably ours and unchanged: keep it rather than risk a saved key.
       retained = true;
     }
   }
-  return { retained, preserved };
+  return { retained };
 }
 
 const clean = (text: string) =>
@@ -761,20 +738,23 @@ export async function verifyProject(
   } finally {
     try {
       await backend?.dispose();
-    } finally {
-      const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false, preserved: [] };
-      if (temp && !released.retained) await rm(temp, { recursive: true, force: true });
-      const notices: string[] = [];
-      if (released.preserved.length)
-        notices.push(
-          `A program key saved during verification was preserved as a regular file at ${released.preserved.join(', ')}.`,
-        );
-      if (released.retained && keyDir)
-        notices.push(
-          `A program key saved during verification could not be moved into the project; its private copy is kept at ${keyDir} so nothing is lost.`,
-        );
-      if (notices.length) outcome = { ...outcome, errors: [...outcome.errors, ...notices] };
+    } catch (error) {
+      // A failed teardown must not hide the verification result or skip key cleanup.
+      const detail = clean(error instanceof Error ? error.message : String(error));
+      outcome = { ...outcome, errors: [...outcome.errors, `Cleanup after verification failed: ${detail}`] };
     }
+    const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false };
+    try {
+      if (temp && !released.retained) await rm(temp, { recursive: true, force: true });
+    } catch {}
+    if (released.retained && keyDir)
+      outcome = {
+        ...outcome,
+        errors: [
+          ...outcome.errors,
+          `A program key in target/deploy changed during verification or could not be checked, so it was left as it was: the link still points to its only copy at ${keyDir}. Move that file into target/deploy yourself if you want to keep it.`,
+        ],
+      };
     clearTimeout(timer);
   }
   return outcome;
