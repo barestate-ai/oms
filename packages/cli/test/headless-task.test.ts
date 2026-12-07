@@ -27,6 +27,7 @@ async function fixture(t: TestContext) {
     caps: { tokens: 100_000, spendMicroUsd: 1_000_000, wallClockMs: 120_000 },
     maxOutputTokens: 128,
     taskFile,
+    hostApproval: 'allow',
     taskId: 't_test',
     runtimeDir: join(f.base, 'run'),
     input,
@@ -360,4 +361,18 @@ test('managed inference defaults to a priced OpenAI control model without exposi
   assert.equal(await runHeadlessTask(f.options), 1);
   assert.deepEqual(captured?.modelSelection, { provider: 'openai', id: 'gpt-6.1-sol' });
   assert.equal(captured?.modelProxy?.token, 'gateway-secret');
+});
+
+test('headless task refuses host commands unless --host-approval allow', live, async (t) => {
+  for (const hostApproval of ['deny', undefined] as const) {
+    const f = await fixture(t);
+    f.options.hostApproval = hostApproval;
+    f.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'printf shell > command.txt' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('Could not run it.'),
+    ]);
+    await runHeadlessTask(f.options);
+    assert.equal(existsSync(join(f.project, 'command.txt')), false, `hostApproval ${hostApproval}`);
+    assert.match(f.lines.join(''), /Host command denied/);
+  }
 });
