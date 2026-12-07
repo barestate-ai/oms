@@ -105,12 +105,15 @@ export function normalizePiUsage(
   const longWrite = usage.cacheWrite1h ?? 0;
   const spec = curatedSpec(model);
   const free = isTinkerInklingFreeRoute(model);
+  const trusted = usage as Usage & { exactSpendMicroUsd?: unknown; exactTokens?: unknown };
+  const exactSpend = count(trusted.exactSpendMicroUsd) ? trusted.exactSpendMicroUsd : undefined;
   if (
-    Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
-    (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
-    (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
-    (!free && usage.cacheRead > 0 && rates.cacheRead === 0) ||
-    (!free && usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free')
+    exactSpend === undefined &&
+    (Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
+      (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
+      (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
+      (!free && usage.cacheRead > 0 && rates.cacheRead === 0) ||
+      (!free && usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free'))
   )
     return null;
   const calculated =
@@ -121,8 +124,16 @@ export function normalizePiUsage(
     rates.input * 2 * longWrite;
   const reported = usage.cost?.total;
   if (typeof reported !== 'number' || !Number.isFinite(reported) || reported < 0) return null;
-  const spendMicroUsd = free ? 0 : Math.ceil(Math.max(calculated, reported * 1_000_000));
-  return count(spendMicroUsd) ? { tokens, spendMicroUsd } : null;
+  // Trusted managed transports attach exact multi-phase control-plane totals after validation.
+  if (
+    (trusted.exactSpendMicroUsd !== undefined && !count(trusted.exactSpendMicroUsd)) ||
+    (trusted.exactTokens !== undefined && !count(trusted.exactTokens))
+  )
+    return null;
+  const spendMicroUsd =
+    trusted.exactSpendMicroUsd ?? (free ? 0 : Math.ceil(Math.max(calculated, reported * 1_000_000)));
+  const totalTokens = trusted.exactTokens ?? tokens;
+  return count(spendMicroUsd) && count(totalTokens) ? { tokens: totalTokens, spendMicroUsd } : null;
 }
 
 /** The output cap a request to this model carries: the session cap lowered to the model's own maximum, never raised. */

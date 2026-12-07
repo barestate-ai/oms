@@ -13,6 +13,7 @@ import {
 } from './knowledge-service.ts';
 import type { OmsAccountControls } from './oms-account.ts';
 import { installedProgramClients, programReferenceExtension } from './program-reference.ts';
+import { validateChainRpcUrl } from './chain-rpc.ts';
 import { backendFor, type ExecutionBackend } from './execution-backend.ts';
 import { createSandboxTools } from './sandbox-tools.ts';
 import type { SessionHooks } from './session-hooks.ts';
@@ -34,6 +35,8 @@ export interface SessionTools {
   /** Read on every call, never cached: a /login or /logout takes effect on the next call. */
   knowledgeSource: () => KnowledgeConfig | undefined;
   edgeCheck: ReturnType<typeof createEdgeCheck> | undefined;
+  chainRpcUrl: string;
+  diagnosisRpcUrl: string;
 }
 
 export function createSessionTools(
@@ -47,6 +50,9 @@ export function createSessionTools(
   const { root } = env;
   const backend = backendFor(environment);
   const taskRoot = backend.taskRoot(root.codeRoot);
+  const configuredChainRpcUrl = options.chainRpcUrl ? validateChainRpcUrl(options.chainRpcUrl) : undefined;
+  const chainRpcUrl = configuredChainRpcUrl ?? backend.rpcUrl(env.surfnetPort);
+  const diagnosisRpcUrl = configuredChainRpcUrl ?? `http://127.0.0.1:${env.surfnetPort}`;
   const sandboxTools = createSandboxTools({
     onSpawn: life.processes!.onSpawn,
     backend,
@@ -60,6 +66,7 @@ export function createSessionTools(
     leaseDir: root.leaseDir,
     sourceControlDir: root.sourceControlDir,
     surfnetPort: env.surfnetPort,
+    rpcUrl: chainRpcUrl,
     signal: life.controller.signal,
     surfpool: backend.surfpoolPath(environment),
     outputMode: options.outputMode,
@@ -100,7 +107,18 @@ export function createSessionTools(
     account: () => account.searchCredential(),
   });
   const edgeCheck = edge ? createEdgeCheck(edge) : undefined;
-  return { taskRoot, backend, sandboxTools, toolchainReadiness, toolchainSummary, web, knowledgeSource, edgeCheck };
+  return {
+    taskRoot,
+    backend,
+    sandboxTools,
+    toolchainReadiness,
+    toolchainSummary,
+    web,
+    knowledgeSource,
+    edgeCheck,
+    chainRpcUrl,
+    diagnosisRpcUrl,
+  };
 }
 
 /** What the main chat and every helper read with: the program reference, the transaction diagnosis and the knowledge tools. */
@@ -109,7 +127,7 @@ export function readingExtensions(env: RuntimeEnvironment, tools: SessionTools):
     programReferenceExtension,
     createDiagnosisExtension({
       codeRoot: env.root.codeRoot,
-      rpcUrl: `http://127.0.0.1:${env.surfnetPort}`,
+      rpcUrl: tools.diagnosisRpcUrl,
       knowledge: tools.knowledgeSource,
     }),
     ...[createKnowledgeExtension(tools.knowledgeSource)].filter((extension) => extension !== undefined),
