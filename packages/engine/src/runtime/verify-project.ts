@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, matchesGlob } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { encodeBase58 } from '@oms/core';
-import { runOnHost } from '@oms/sandbox';
+import { hostSandbox, runOnHost } from '@oms/sandbox';
 import { toolchainBuildCommand } from '../toolchain/build.ts';
 import { checkToolchain } from '../toolchain/check.ts';
 import { readProject, type ProjectSnapshot } from '../toolchain/project.ts';
@@ -35,6 +35,8 @@ export interface VerifyProjectOptions {
 export interface VerifyProjectDependencies {
   createBackend: typeof createVerifierBackend;
   runBuild: typeof runOnHost;
+  /** Whether host commands are confined on this machine; the build refuses to run when they are not. */
+  hostSandbox?: typeof hostSandbox;
 }
 
 const programDependencies = new Set(['anchor-lang', 'solana-program', 'pinocchio']);
@@ -129,6 +131,15 @@ const result = (
   failingTests: string[] = [],
 ): ProjectVerification => ({ status, failingTests, errors, diagnosis });
 
+/** Output of a build that the sandbox (no network, no toolchain writes) stopped rather than the project's own code. */
+const SANDBOX_BLOCKED =
+  /operation not permitted|os error 1\b|dns error|could not resolve host|spurious network|attempting to make an HTTP request|offline was specified|failed to (?:download|fetch|install)\b|unable to update/i;
+
+const buildOutsideSandbox =
+  'Build could not run inside the OMS sandbox (no network; writes only to target/ and Cargo.lock; toolchain installs and switches are blocked).';
+const buildRemedy =
+  'Run the build yourself in a terminal (anchor build, or cargo build-sbf) to fetch dependencies and settle the Solana toolchain, then run verify again. OMS never runs project builds outside the sandbox.';
+
 const noDiagnosis = 'No Solana runtime error was recognized in the command output.';
 
 async function commandFailure(
@@ -169,6 +180,10 @@ async function commandFailure(
         'Build with --arch v3 on compatible platform-tools; verify deployment feature support separately.',
     );
   }
+  if (stage === 'Build' && SANDBOX_BLOCKED.test(output)) {
+    errors.unshift(buildOutsideSandbox);
+    return result('fail', errors.slice(0, 5), buildRemedy);
+  }
   if (!errors.length) errors.push(`${stage} exited ${run.exitCode}.`);
   const diagnosis = await diagnose(output, { idls: () => readLocalIdls(root) }).catch(() => undefined);
   const explanation = /\bAssertionError\b/.test(output)
@@ -179,7 +194,7 @@ async function commandFailure(
 
 export async function verifyProject(
   options: VerifyProjectOptions,
-  deps: VerifyProjectDependencies = { createBackend: createVerifierBackend, runBuild: runOnHost },
+  deps: VerifyProjectDependencies = { createBackend: createVerifierBackend, runBuild: runOnHost, hostSandbox },
 ): Promise<ProjectVerification> {
   const timeoutMs = options.timeoutMs ?? VERIFY_TIMEOUT_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)
@@ -204,6 +219,12 @@ export async function verifyProject(
       if (!existsSync(join(path, 'Anchor.toml')) && !existsSync(join(path, 'Cargo.toml')))
         return result('not a Solana project');
       const project = readProject(path);
+      if ((deps.hostSandbox ?? hostSandbox)() !== 'seatbelt')
+        return result(
+          'fail',
+          ['Project builds run only inside the OMS Seatbelt sandbox, which is unavailable on this machine.'],
+          'Run the build yourself in a terminal (anchor build, or cargo build-sbf) and run the tests there. OMS never runs project builds outside the sandbox.',
+        );
       const anchor = project.files.some((file) => file.path === 'Anchor.toml');
       const programs = anchor ? [] : cargoPrograms(project);
       if (!anchor && !programs.length) return result('not a Solana project');
@@ -268,10 +289,21 @@ export async function verifyProject(
           shadowMounts: [],
         },
         cwd: project.root,
-        env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
+        // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
+        // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
+        // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
+        env: {
+          ...env,
+          HOME: homedir(),
+          CARGO_NET_OFFLINE: 'true',
+          SOLANA_RPC_URL: rpc,
+          SURFNET_RPC_URL: rpc,
+          ANCHOR_PROVIDER_URL: rpc,
+        },
+        // `target*`: cargo-build-sbf stages temporary directories beside target/.
+        writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
         signal,
         timeoutMs: remaining(),
-        unsandboxed: true,
       });
       if (build.timedOut) timeout.abort(timeoutReason);
       remaining();

@@ -26,6 +26,8 @@ export interface SeatbeltPolicy {
   toolchains?: string[];
   /** Custom Cargo home: its credential files stay unreadable after toolchain access is reopened. */
   cargoHome?: string;
+  /** When set, root is writable only at these paths (a build's output), even if root sits under a writable tree. */
+  writeScope?: string[];
   /** Pinned verifier files and git control: never writable, even inside root. */
   readOnly: string[];
   /** The only network destination: 127.0.0.1:<port>. */
@@ -56,6 +58,19 @@ const TOOLCHAIN_DIRS = [
   '.bun',
   '.fnm',
 ];
+/** A scope entry is a subpath; one ending in `*` also matches any sibling whose name starts with it (tool temp names). */
+const scopeRules = (scope: readonly string[]): string[] => {
+  const exact = scope.filter((p) => !p.endsWith('*'));
+  const prefixes = scope.filter((p) => p.endsWith('*')).map((p) => p.slice(0, -1));
+  const escape = (p: string) => p.replace(/[.^$*+?()[\]{}|\\]/g, '\\$&').replaceAll('"', '\\"');
+  return [
+    ...(exact.length ? [`(allow file-write* ${subpaths(exact)})`] : []),
+    ...prefixes.map((p) => {
+      if (/[\0\n\r]/.test(p)) throw new Error('seatbelt path contains a control character');
+      return `(allow file-write* (regex #"^${escape(p)}[^/]*(/|$)"))`;
+    }),
+  ];
+};
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath ${quote(p)})`).join(' ');
 /** Directories from home (inclusive) down to root's parent: only their listings are reopened. */
 const ancestors = (root: string, home: string): string[] => {
@@ -105,6 +120,9 @@ export function seatbeltProfile(policy: SeatbeltPolicy): string {
     '(deny file-write* (subpath "/"))',
     `(allow file-write* ${subpaths([policy.root, ...policy.writable])})`,
     '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/(tty|pty|fd/)"))',
+    ...(policy.writeScope
+      ? [`(deny file-write* (subpath ${quote(policy.root)}))`, ...scopeRules(policy.writeScope)]
+      : []),
     ...(policy.readOnly.length
       ? [`(deny file-write* ${policy.readOnly.map((p) => `(literal ${quote(p)}) (subpath ${quote(p)})`).join(' ')})`]
       : []),
@@ -196,6 +214,12 @@ export function seatbeltArgv(
       ...o.mounts.readOnlyMounts.map((mount) => mount.hostPath),
       ...(env.SURFPOOL_BINARY ? [env.SURFPOOL_BINARY] : []),
     ]).filter((dir) => !within(home, dir)),
+    writeScope: o.writeScope?.map((scope) => {
+      const prefix = scope.endsWith('*');
+      const target = resolved(path.resolve(root, prefix ? scope.slice(0, -1) : scope));
+      if (!within(target, resolved(root))) throw new Error('seatbelt write scope must be inside the task root');
+      return prefix ? `${target}*` : target;
+    }),
     readOnly: unique(o.protectedPaths ?? []),
     toolchains,
     cargoHome: resolved(cargoHome),

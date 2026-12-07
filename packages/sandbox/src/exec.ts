@@ -52,6 +52,11 @@ export interface HostRunOptions extends RunOptionsBase {
   surfnet?: { port: number; websocketPort?: number };
   /** Exact worktree-generated program keys needed by a local deployment. */
   localProgramKeypairs?: string[];
+  /**
+   * Narrow the worktree to read-only except these paths (absolute, inside the task root): a build may write its output
+   * and nothing else of the project. Seatbelt only; a worktree under the temp directory is narrowed the same way.
+   */
+  writeScope?: string[];
   /** The user turned Seatbelt off (YOLO): the command runs as the user, with their HOME, network and writes. */
   unsandboxed?: boolean;
   /**

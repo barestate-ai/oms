@@ -52,7 +52,13 @@ export function hostEnvironment(
   }
   // Only the caller can name the trusted Surfpool; a shell variable must not open loopback in the Seatbelt profile.
   if (extra.SURFPOOL_BINARY) result.SURFPOOL_BINARY = extra.SURFPOOL_BINARY;
-  for (const name of ['ANCHOR_WALLET', 'ANCHOR_PROVIDER_URL', 'CARGO_NET_GIT_FETCH_WITH_CLI', 'GIT_ALLOW_PROTOCOL'])
+  for (const name of [
+    'ANCHOR_WALLET',
+    'ANCHOR_PROVIDER_URL',
+    'CARGO_NET_GIT_FETCH_WITH_CLI',
+    'CARGO_NET_OFFLINE',
+    'GIT_ALLOW_PROTOCOL',
+  ])
     if (extra[name] !== undefined) result[name] = extra[name];
   return result;
 }
