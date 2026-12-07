@@ -169,7 +169,10 @@ test('a drag in the code editor hands the selected text to copyOnSelect', async 
       render() {},
       notice() {},
       focusChanged() {},
-      copyOnSelect: (text) => copied.push(text),
+      copyOnSelect: (text) => {
+        copied.push(text);
+        return true;
+      },
     },
   );
   pane.focus.focused = true;

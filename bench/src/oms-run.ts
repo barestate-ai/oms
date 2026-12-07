@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -6,6 +6,7 @@ import { omsBase, parseRunRecord, registerOmsCatalog, SEARCH_BACKENDS, type RunR
 import type { ContenderModel } from './contenders.ts';
 import type { CodexCredential } from './subscription.ts';
 import { parseContender } from './matrix.ts';
+import { isInklingModel, registerInklingProvider, TINKER_BASE_URL } from './inkling.ts';
 import { runHarnessCommand } from '@oms/cli';
 
 export interface OmsContenderRun {
@@ -81,7 +82,7 @@ export interface OmsCellArgsInput {
   inputTokens: number;
 }
 
-/** Headless `oms run` arguments of a bench cell. Claude Code builds its own request, so it gets no --input-tokens cap. */
+/** Headless `oms run` arguments of a bench cell. Claude Code builds its own request, and Inkling is free-tier/provider-bounded, so neither gets a conservative local byte cap. */
 export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = process.env): string[] {
   if (isClaudeCodeCell(o.model)) assertNoAnthropicCredential(env);
   return [
@@ -99,7 +100,7 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     '4',
     '--output-tokens',
     String(o.outputTokens),
-    ...(isClaudeCodeCell(o.model) ? [] : ['--input-tokens', String(o.inputTokens)]),
+    ...(isClaudeCodeCell(o.model) || isInklingModel(o.model) ? [] : ['--input-tokens', String(o.inputTokens)]),
     '--tokens',
     '20000000',
     '--surfpool-binary',
@@ -109,6 +110,26 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
   ];
 }
 
+/** Assistant provider errors in a headless transcript that mean the model was throttled, not that the run scored zero. */
+export function transcriptHitUsageLimit(path: string | null | undefined): boolean {
+  if (!path || !existsSync(path)) return false;
+  const lines = readFileSync(path, 'utf8').split('\n').reverse();
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const message = (JSON.parse(line) as { message?: { role?: string; errorMessage?: unknown } }).message;
+      if (message?.role !== 'assistant') continue;
+      return (
+        typeof message.errorMessage === 'string' &&
+        /rate.?limit|too many requests|usage.?limit|\b429\b/i.test(message.errorMessage)
+      );
+    } catch {
+      // A partial final line is not evidence.
+    }
+  }
+  return false;
+}
+
 /** Runs one OMS cell through the production headless path, signed in to the Codex or Claude Code subscription. */
 export async function runOmsContender(o: OmsContenderRun): Promise<number> {
   const stamp = onlineStamp(o.contender, o.args);
@@ -116,9 +137,10 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
   try {
     const authPath = join(scratch, 'auth.json');
     const claude = isClaudeCodeCell(o.selection);
-    if (claude ? !o.claudeHome : !o.subscriptionCredential) throw new Error(`${o.contender} has no subscription login`);
+    const inkling = isInklingModel(o.selection);
+    if (!claude && !inkling && !o.subscriptionCredential) throw new Error(`${o.contender} has no subscription login`);
     if (claude) assertNoAnthropicCredential();
-    writeFileSync(authPath, JSON.stringify(claude ? {} : { 'openai-codex': o.subscriptionCredential }), {
+    writeFileSync(authPath, JSON.stringify(claude || inkling ? {} : { 'openai-codex': o.subscriptionCredential }), {
       mode: 0o600,
     });
     const runtime = await ModelRuntime.create({
@@ -129,6 +151,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
     });
     if (!o.args.includes('--task') || !o.args[o.args.indexOf('--task') + 1]) throw new Error('Cell runs need --task');
     registerOmsCatalog(runtime);
+    if (inkling) registerInklingProvider(runtime);
     // The native Claude Code provider registers itself inside the OMS session, so the session resolves that model.
     const model = claude ? o.selection : runtime.getModel(o.selection.provider, o.selection.id);
     if (!model) throw new Error(`Unknown model ${o.selection.provider}/${o.selection.id}`);
@@ -139,7 +162,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       [
         '--headless',
         ...o.args,
-        '--subscription-spend-exempt',
+        ...(inkling ? [] : ['--subscription-spend-exempt']),
         '--provider',
         model.provider,
         '--model',
@@ -147,7 +170,10 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         '--json-out',
         headlessOut,
       ],
-      { modelRuntime: runtime },
+      {
+        modelRuntime: runtime,
+        ...(inkling ? { maxNoProgressTurns: Number.POSITIVE_INFINITY, useProviderContextWindow: true } : {}),
+      },
     ).finally(() => {
       delete process.env.OMS_CLAUDE_CODE_HOME;
     });
@@ -155,7 +181,11 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       ...JSON.parse(readFileSync(headlessOut, 'utf8')),
       contender: o.contender,
       runIndex: o.runIndex,
-      funding: 'subscription',
+      funding: inkling
+        ? 'baseUrl' in model && model.baseUrl === TINKER_BASE_URL
+          ? 'allowance'
+          : 'api'
+        : 'subscription',
       ...stamp,
     });
     mkdirSync(dirname(o.jsonOut), { recursive: true, mode: 0o700 });

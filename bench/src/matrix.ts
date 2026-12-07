@@ -44,6 +44,7 @@ const ONLINE: Record<string, OnlineLabel> = {
   'codex-web:gpt-sol': 'web + Solana MCP',
   'oms3-web:gpt-sol': 'web + Solana MCP',
   'oms3-web:opus-sub': 'web + Solana MCP',
+  'oms3-web:inkling-2-mini': 'web + Solana MCP',
   'claude-code-web:opus-sub': 'web + Solana MCP',
 };
 

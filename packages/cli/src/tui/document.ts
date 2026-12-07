@@ -109,6 +109,19 @@ export class FileDocument {
     this.edit(start, end, text, undefined, group && text.length > 0 && !/[\r\n]/.test(text) ? 'type' : undefined);
   }
 
+  cutSelection(): (() => boolean) | undefined {
+    if (this.anchor === this.cursor) return undefined;
+    this.insert('');
+    const edit = this.past.at(-1);
+    const { text, anchor, cursor } = this;
+    return () => {
+      if (!edit || this.past.at(-1) !== edit || this.text !== text || this.anchor !== anchor || this.cursor !== cursor)
+        return false;
+      this.undo();
+      return true;
+    };
+  }
+
   /** Replace [start, end) as one undo step; the selection afterwards is `after`, or the caret after the new text. */
   replaceRange(start: number, end: number, text: string, after?: Selection): void {
     if (start > end || !this.boundaries.includes(start) || !this.boundaries.includes(end)) {

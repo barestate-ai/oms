@@ -3,9 +3,16 @@ import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertNoAnthropicCredential, omsCellArgs, omsWebArgs, onlineStamp } from '../src/oms-run.ts';
+import {
+  assertNoAnthropicCredential,
+  omsCellArgs,
+  omsWebArgs,
+  onlineStamp,
+  transcriptHitUsageLimit,
+} from '../src/oms-run.ts';
 import { lostSubscriptionAuth, stageSubscriptionLogin } from '../src/external.ts';
 import { parseContender, SUBSCRIPTION_MODELS } from '../src/matrix.ts';
+import { INKLING_MODEL } from '../src/inkling.ts';
 
 const OMS = 'oms3-web:gpt-sol';
 
@@ -83,6 +90,36 @@ test('the Claude Code cell launches with web on, no input cap and no key; the Co
   assert.ok(!claude.some((arg) => /api|key|token$/i.test(arg) && arg !== '--output-tokens' && arg !== '--tokens'));
   const codex = omsCellArgs(cellInput('oms3-web:gpt-sol', SUBSCRIPTION_MODELS.oms3!['gpt-sol']!), search);
   assert.equal(codex[codex.indexOf('--input-tokens') + 1], '1000000');
+  const inkling = omsCellArgs(cellInput('oms3-web:inkling-2-mini', INKLING_MODEL), search);
+  assert.ok(!inkling.includes('--input-tokens'));
+});
+
+test('the OMS usage-limit detector reads assistant provider errors, not ordinary tool text', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oms-usage-limit-transcript-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hit = join(dir, 'hit.jsonl');
+  writeFileSync(
+    hit,
+    `${JSON.stringify({ type: 'message', message: { role: 'assistant', errorMessage: 'tinker is rate limiting requests' } })}\n`,
+  );
+  assert.equal(transcriptHitUsageLimit(hit), true);
+  writeFileSync(
+    hit,
+    `${JSON.stringify({ type: 'message', message: { role: 'assistant', errorMessage: 'Tinker usage limit was reached. Try again after the limit resets.' } })}\n`,
+  );
+  assert.equal(transcriptHitUsageLimit(hit), true);
+  const recovered = join(dir, 'recovered.jsonl');
+  writeFileSync(
+    recovered,
+    `${JSON.stringify({ type: 'message', message: { role: 'assistant', errorMessage: 'tinker is rate limiting requests' } })}\n${JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'recovered' }] } })}\n`,
+  );
+  assert.equal(transcriptHitUsageLimit(recovered), false);
+  const miss = join(dir, 'miss.jsonl');
+  writeFileSync(
+    miss,
+    `${JSON.stringify({ type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text: '429 in command output' }] } })}\n`,
+  );
+  assert.equal(transcriptHitUsageLimit(miss), false);
 });
 
 test('the Claude Code cell refuses any Anthropic credential in the environment', () => {

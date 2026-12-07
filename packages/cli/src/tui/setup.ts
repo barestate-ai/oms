@@ -905,20 +905,22 @@ export class SetupPane {
         this.replaceAll = matchesKey(data, 'ctrl+a') && field.getValue() !== '';
         return;
       }
-      if (masked && this.replaceAll) field.setValue('');
+      const before = field.getValue();
+      const replace = masked && this.replaceAll;
+      if (replace) field.setValue('');
       this.replaceAll = false;
       // pi's Ctrl+U deletes only up to the caret; here it clears the whole field, as the hint says.
       if (matchesKey(data, 'ctrl+u') || (masked && field.getValue() === '' && matchesKey(data, 'backspace'))) {
         field.setValue('');
       } else {
         if (masked) field.handleInput('\x05');
-        const before = field.getValue();
         field.handleInput(data);
         const value = field.getValue();
         // Control and format characters (bidi overrides, zero-width marks) are refused as before; so is an oversized
         // paste, but aloud.
         if (value.length > 16_384 || /[\p{Cc}\p{Cf}]/u.test(value)) {
           field.setValue(before);
+          this.replaceAll = replace;
           if (value.length > 16_384) this.message = 'That is too long for this field';
         } else if (value !== before) this.message = '';
       }
