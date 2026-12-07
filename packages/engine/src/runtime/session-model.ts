@@ -11,7 +11,8 @@ import {
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { assertPrivate, isMissing } from '../workspace/storage.ts';
-import { registerOmsCatalog } from './catalog.ts';
+import { registerOmsCatalog, registerOmsManagedAuth } from './catalog.ts';
+import { managedProxyStream } from './managed-model-proxy.ts';
 import {
   CLAUDE_CODE_PROVIDER,
   claudeCodeEffort,
@@ -31,6 +32,7 @@ import { createHarnessSettings } from './settings-controls.ts';
 import { RAW_OUTPUT_TOOL } from './solana-diagnosis.ts';
 import { withToolExecutionModes } from './tool-execution.ts';
 import { createMeteredStream, type ModelUsageObserver } from './usage.ts';
+import { isClaudeCodeModel } from '@oms/core/usage';
 
 /** Registered tools pi would otherwise drop: deps_fetch is part of the build profile. */
 export function sessionToolNames(
@@ -62,6 +64,15 @@ export interface SessionModel {
   nativeChat: NativeChatControls;
   /** Throws when the agent's auth file is readable by others; a no-op when the host injected its own model runtime. */
   checkAuthFile(): void;
+}
+
+function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0] | undefined): void {
+  if (!model) return;
+  if (isClaudeCodeModel(model) || model.api === 'openai-codex-responses') {
+    throw new Error(
+      'Managed inference requires a priced API control model; subscription-native Claude Code and Codex selections are unsupported',
+    );
+  }
 }
 
 type ModelUsageCredential = () => { origin: string; token: string } | undefined;
@@ -127,6 +138,15 @@ export async function createSessionModel(
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
   registerDevinLocalProvider(modelRuntime, codeRoot);
+  if (options.modelProxy) {
+    for (const provider of modelRuntime.getProviders()) {
+      if (provider.id !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider.id);
+    }
+    const selectedProvider = options.model?.provider ?? options.modelSelection?.provider;
+    if (selectedProvider && selectedProvider !== CLAUDE_CODE_PROVIDER) {
+      registerOmsManagedAuth(modelRuntime, selectedProvider);
+    }
+  }
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
     statePath: join(sessionsDir, `${env.sessionId}.claude.json`),
@@ -141,6 +161,7 @@ export async function createSessionModel(
       ? modelRuntime.getModel(options.modelSelection.provider, options.modelSelection.id)
       : undefined);
   if (options.modelSelection && !selectedModel) throw new Error('The selected model is not in the installed catalog');
+  if (options.modelProxy) validateManagedShellModel(selectedModel);
   const settingsManager = createHarnessSettings(agentRoot);
   const resourceLoader = new DefaultResourceLoader({
     cwd: codeRoot,
@@ -237,7 +258,9 @@ export async function createSessionModel(
   session.agent.toolExecution = 'parallel';
   const originalSdkStream: StreamFn = session.agent.streamFunction;
   const directStream = createMeteredStream({
-    streamFunction: originalSdkStream,
+    streamFunction: options.modelProxy
+      ? managedProxyStream(options.modelProxy, options.caps.wallClockMs)
+      : originalSdkStream,
     observeModelUsage: modelUsageObserver(telemetryCredential),
     ledger: env.budget,
     allocate: env.allocate,

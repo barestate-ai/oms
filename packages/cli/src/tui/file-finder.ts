@@ -10,6 +10,7 @@ import {
   type TuiMouseEventResult,
 } from '@earendil-works/pi-tui';
 import type { ChangeMarker } from './explorer.ts';
+import { LineInput } from './line-input.ts';
 import type { ProjectIndex, TextMatch } from './search.ts';
 import { colorBg, colorText, type OmsTheme, type ThemeRole } from './theme.ts';
 import { displayText } from './transcript.ts';
@@ -58,7 +59,7 @@ const clean = (text: string): string => displayText(text, 300).replace(/[\r\n\t]
  */
 export class FileFinder {
   readonly view: Component;
-  readonly input = new Input({ prompt: '❯ ', placeholder: 'file name · :line · #text · /command' });
+  readonly input = new LineInput({ prompt: '❯ ', placeholder: 'file name · :line · #text · /command' });
   private shown = false;
   private files: string[] | undefined;
   private matches: TextMatch[] = [];

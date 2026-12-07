@@ -22,7 +22,14 @@ import {
   userBand,
 } from './transcript-render.ts';
 
-export { copyableText } from './transcript-render.ts';
+export {
+  continuationOf,
+  copyableText,
+  joinTranscriptRows,
+  WRAPPED_AT_SPACE,
+  WRAPPED_IN_WORD,
+  type Join,
+} from './transcript-render.ts';
 
 const ENTRY_CHARS = 12_000;
 const HISTORY_CHARS = 192_000;
@@ -763,12 +770,13 @@ export class Conversation {
       case 'assistant': {
         const parts: string[][] = [];
         for (const part of first.blocks) {
-          if (part.type === 'text') parts.push(proseRows(s, part.text, width));
+          if (part.type === 'text') parts.push(proseRows(s, part.text, width, false, !first.streaming));
           else
             parts.push(
               thoughtRows(s, part.text, width, {
                 live: first.streaming && first.thinkMs === undefined,
                 expanded: !this.thinkingHidden || this.opened.has(block.key),
+                marks: !first.streaming,
                 ...(first.thinkMs === undefined ? {} : { ms: first.thinkMs }),
               }),
             );

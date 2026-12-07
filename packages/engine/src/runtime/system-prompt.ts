@@ -177,7 +177,6 @@ export function sharedCommitAttributionHint(attribution: {
     rules.push(`If you create a git commit in this turn, say in your reply that ${attribution.fallbackNotice}`);
   return rules.join('\n');
 }
-
 export const CLAUDE_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(

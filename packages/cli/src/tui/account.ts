@@ -1,4 +1,11 @@
-import { matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type Focusable } from '@earendil-works/pi-tui';
+import {
+  hyperlink,
+  matchesKey,
+  truncateToWidth,
+  wrapTextWithAnsi,
+  type Component,
+  type Focusable,
+} from '@earendil-works/pi-tui';
 import { copyToClipboard } from '@earendil-works/pi-coding-agent';
 import type { OmsAccountControls } from '@oms/engine';
 import { colorText, type OmsTheme } from './theme.ts';
@@ -11,6 +18,8 @@ interface AccountOptions {
   close(): void;
   /** An optional line shown once after a successful sign-in. */
   tip?(): string | undefined;
+  /** Writes the copied device code. The system clipboard by default. */
+  copy?(text: string): Promise<void>;
 }
 export class AccountPane {
   readonly body: Component;
@@ -96,7 +105,8 @@ export class AccountPane {
     const lines = [status, displayText(snapshot.origin, 2048)];
     if (this.device && this.pending)
       lines.push(
-        `Open: ${this.device.verificationUri}`,
+        // A click on the address opens it again; the account flow has already opened it in the browser.
+        `Open: ${hyperlink(displayText(this.device.verificationUri, 2048), this.device.verificationUri)}`,
         `Device code: ${this.device.userCode}`,
         `Expires: ${new Date(this.device.expiresAt).toLocaleTimeString()}`,
         'Approve only a code you just requested',
@@ -114,9 +124,11 @@ export class AccountPane {
   }
   handleInput(data: string): void {
     if (this.disposed) return;
-    if (matchesKey(data, 'escape') || (!this.pending && matchesKey(data, 'enter'))) this.options.close();
+    // Ctrl+C backs out as Esc does (cancelling a pending sign-in), like pi's own lists.
+    if (matchesKey(data, 'escape') || matchesKey(data, 'ctrl+c') || (!this.pending && matchesKey(data, 'enter')))
+      this.options.close();
     else if (matchesKey(data, 'ctrl+x') && this.device) {
-      void copyToClipboard(this.device.userCode)
+      void (this.options.copy ?? copyToClipboard)(this.device.userCode)
         .then(
           () => {
             this.message = 'Code copied';

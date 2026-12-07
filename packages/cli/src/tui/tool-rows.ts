@@ -1,6 +1,4 @@
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { getCapabilities, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { knowledgeTopic, KNOWLEDGE_TOOL_NAMES, type AgentCallDetails } from '@oms/engine';
 import {
   countLines,
@@ -69,7 +67,7 @@ function duration(call: ToolCall, now: number): number | undefined {
 interface HeaderOptions {
   chips?: string[];
   right?: string;
-  /** The target is a file path: shortened in the middle and linked. */
+  /** The target is a file path: shortened in the middle. Not a link: a click on the row opens or folds it. */
   path?: string;
 }
 /** '● Verb  target  chip …… right', cut to the width. */
@@ -79,13 +77,10 @@ function header(ctx: RowContext, state: ToolState, verb: string, target: string,
   const right = options.right ? s.faint(options.right) : '';
   const lead = `${dot(s, state, ctx.lit)} ${s.bold(verb)}`;
   const room = ctx.width - visibleWidth(lead) - visibleWidth(chipText) - (right ? visibleWidth(right) + 2 : 0) - 2;
-  let shown = '';
-  if (target && room > 1) {
-    const text = options.path ? middleEllipsis(target, room) : truncateToWidth(target, room, '…');
-    const link =
-      options.path && getCapabilities().hyperlinks ? pathToFileURL(resolve(ctx.cwd ?? '.', options.path)).href : '';
-    shown = '  ' + (link ? hyperlink(s.muted(text), link) : s.muted(text));
-  }
+  const shown =
+    target && room > 1
+      ? '  ' + s.muted(options.path ? middleEllipsis(target, room) : truncateToWidth(target, room, '…'))
+      : '';
   const left = lead + shown + chipText;
   return right ? left + ' '.repeat(Math.max(1, ctx.width - visibleWidth(left) - visibleWidth(right))) + right : left;
 }

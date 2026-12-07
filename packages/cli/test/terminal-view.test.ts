@@ -9,14 +9,16 @@ function screen(columns = 20, rows = 4) {
   const input: string[] = [];
   const sizes: Array<[number, number]> = [];
   let frames = 0;
+  let refused = 0;
   const view = new TerminalView({
     columns,
     rows,
     requestRender: () => frames++,
     input: (data) => input.push(data),
     resize: (c, r) => sizes.push([c, r]),
+    refused: () => refused++,
   });
-  return { view, input, sizes, frames: () => frames };
+  return { view, input, sizes, frames: () => frames, refused: () => refused };
 }
 
 test('VT parser applies carriage overwrite, cursor positioning and erase instead of forwarding controls', async () => {
@@ -242,12 +244,13 @@ test('split UTF-16 input is encoded as complete Unicode scalars before reaching 
 });
 
 test('pending parser writes and input are bounded; disposal refuses later work', async () => {
-  const { view, input, frames } = screen();
+  const { view, input, frames, refused } = screen();
   const first = view.write(Buffer.from('a'.repeat(4096)));
   const second = view.write(Buffer.from('b'.repeat(4096)));
   await assert.rejects(view.write(Buffer.alloc(MAX_PENDING_VT_BYTES + 1)), /pending|limit|large/i);
   view.handleInput('x'.repeat(MAX_TERMINAL_INPUT_BYTES + 1));
   assert.equal(input.length, 0);
+  assert.equal(refused(), 1, 'the dropped input is reported, not silent');
   await Promise.all([first, second]);
   await view.flush();
   assert.ok(frames() <= 2, 'parser completion must coalesce frame work');

@@ -73,6 +73,10 @@ export interface CommonSessionOptions {
   commitAttribution?: CommitAttributionSource;
   /** The search_docs rule and the top task-matched doc snippets in the first user turn (headless). Defaults on whenever a knowledge credential exists. */
   knowledgeInject?: boolean;
+  /** Trusted RPC endpoint for chain reads and command environments. Absent means the session's local Surfpool. */
+  chainRpcUrl?: string;
+  /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
+  modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
 }
@@ -125,6 +129,8 @@ export interface ChatSession extends SessionCore {
 }
 export interface ChatSessionOptions extends CommonSessionOptions {
   folder: ChatFolder;
+  /** Cancels runtime startup, before ownership passes to the caller. */
+  startupSignal?: AbortSignal;
   /** Where OMS keeps this folder's state: `<stateRoot>/folders/<key>`. */
   stateRoot: string;
   /** Start with YOLO on. */

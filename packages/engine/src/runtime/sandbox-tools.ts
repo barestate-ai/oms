@@ -39,6 +39,7 @@ export interface SandboxToolsOptions {
   leaseDir: string;
   sourceControlDir: string;
   surfnetPort: number;
+  rpcUrl?: string;
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpool?: string;
   /** Trusted attribution source, read as each command starts; the sandbox never reads git configuration files. */
@@ -161,7 +162,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       });
     return operation;
   };
-  const rpcUrl = backend.rpcUrl(options.surfnetPort);
+  const rpcUrl = options.rpcUrl ?? backend.rpcUrl(options.surfnetPort);
   const initialIdentity = options.commitAttribution?.().identity ?? {};
   const runSpec: ToolRunSpec = {
     onSpawn: options.onSpawn,
