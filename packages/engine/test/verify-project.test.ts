@@ -470,13 +470,32 @@ test('refuses to verify a project whose target/deploy already holds a program ke
   }
 });
 
-test('an existing program keypair does not block a project that supplies its own verify command', async (t) => {
+test('an existing program keypair blocks a custom verify command too, which could rename the key to read it', async (t) => {
   const f = fixture(t);
   mkdirSync(join(f.project, '.oms'));
   writeFileSync(join(f.project, '.oms/verify.json'), JSON.stringify({ command: 'true' }));
   mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
   writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), 'SECRET-EXISTING-DEPLOY-KEY');
-  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  f.deps.runBuild = async () => assert.fail('the build must not run');
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /already holds program keypairs/);
+});
+
+test('the throwaway keypairs a verification generated are removed, so the next one is not refused', async (t) => {
+  const f = fixture(t);
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
+    writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), 'GENERATED-BY-THIS-BUILD');
+    writeFileSync(join(f.project, 'target/deploy/prog.so'), 'built');
+    return build(options);
+  };
+  for (let run = 0; run < 2; run++) {
+    assert.equal((await verifyProject(f, f.deps)).status, 'pass', `run ${run}`);
+    assert.equal(existsSync(join(f.project, 'target/deploy/prog-keypair.json')), false);
+    assert.equal(readFileSync(join(f.project, 'target/deploy/prog.so'), 'utf8'), 'built');
+  }
 });
 
 test('a Cargo program is deployed with the key its own build generated', async (t) => {
@@ -517,12 +536,21 @@ test('a gitdir file bigger than 4 KiB still has its gitdir protected from the te
   assert.equal(planted, false);
 });
 
-test('a .git that is a link to a gitdir file has the gitdir it names protected from the tests', seatbelt, async (t) => {
-  const { result, planted, report } = await gitControlWrite(t, (f, gitdir) => {
-    const pointerFile = join(gitdir, 'pointer');
-    writeFileSync(pointerFile, `gitdir: ${gitdir}\n`);
-    symlinkSync(pointerFile, join(f.project, '.git'));
-  });
+test('a .git that links to a file refuses verification without reading it', async (t) => {
+  const f = fixture(t);
+  const key = join(f.project, 'payer-keypair.json');
+  writeFileSync(key, 'SECRET-USER-KEY');
+  symlinkSync(key, join(f.project, '.git'));
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /not a Git directory or gitdir file/);
+  assert.doesNotMatch(result.errors.join('\n'), /SECRET/);
+});
+
+test('a .git that links to a Git directory has that directory protected from the tests', seatbelt, async (t) => {
+  const { result, planted, report } = await gitControlWrite(t, (f, gitdir) =>
+    symlinkSync(gitdir, join(f.project, '.git')),
+  );
   assert.equal(result.status, 'pass', result.errors.join('\n'));
   assert.notEqual(readFileSync(report, 'utf8').trim(), '0');
   assert.equal(planted, false);
@@ -533,7 +561,7 @@ test('a .git that is a pipe refuses verification instead of stalling it', { time
   execFileSync('mkfifo', [join(f.project, '.git')]);
   const result = await verifyProject(f, f.deps);
   assert.equal(result.status, 'fail');
-  assert.match(result.errors.join('\n'), /not a Git pointer file|neither a Git directory/);
+  assert.match(result.errors.join('\n'), /not a Git directory or gitdir file/);
 });
 
 /**
