@@ -11,7 +11,13 @@ import {
   type TuiMouseEventResult,
 } from '@earendil-works/pi-tui';
 import type { TaskFileAccess } from '@oms/engine';
-import { createFileEditorPane, type ChangeMark, type EditorClipboard, type FileEditorPane } from './file-editor.ts';
+import {
+  createFileEditorPane,
+  type ChangeMark,
+  type CopyOnSelect,
+  type EditorClipboard,
+  type FileEditorPane,
+} from './file-editor.ts';
 import { colorBg, colorText, type OmsTheme } from './theme.ts';
 import { displayText } from './transcript.ts';
 import type { FileDocument } from './document.ts';
@@ -52,7 +58,7 @@ export interface WorkbenchOptions {
   root?: string;
   clipboard?: EditorClipboard;
   /** Text selected with the mouse in a code pane (a drag, or a double or triple click). Not used by the prompts. */
-  copyOnSelect?: (text: string) => void;
+  copyOnSelect?: CopyOnSelect;
   /** Gutter marks for a file's changed lines, by 0-based row. */
   marks?: (path: string) => ReadonlyMap<number, ChangeMark> | undefined;
   /** A file became the active one in its tab (not for reports). */

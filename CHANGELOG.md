@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.7
+
+- `oms acp` runs OMS as an Agent Client Protocol agent, so Zed, JetBrains and other ACP editors can use it. Editor terminals, file access, permission prompts (including a prompt before anything touches mainnet), client MCP servers and saved-session loading all work through the protocol.
+- `oms verify` builds and tests Solana projects on a fresh local Surfpool chain.
+- `oms mcp` serves the verifier, offline diagnosis and program references, and hosted Solana knowledge over stdio.
+- `oms diagnose -` explains a Solana failure from standard input; `oms program` shows the bundled program reference.
+- The Oh My Sol Claude Code plugin checks changed Solana projects before stopping and explains failed Solana Bash commands.
+- In a shared session, commits are attributed to the person whose prompt started the turn, with the other participants added as co-authors. A teammate without a complete git identity falls back to the host's, and the agent says so.
+- Devin Local is a provider driven by the installed `devin` CLI, and Claude Code's real effort levels are available through the thinking-level control (`OMS_CLAUDE_EFFORT` sets the starting level, `high` by default).
+- `oms run --headless --task <file> --json-events` runs a task without the interface and streams JSON events, with spend, token and time limits and `steer`, `stop`, `pause` and `resume` commands on stdin.
+- Fixed regressions in the terminal interface: Ctrl+C after a mouse selection now stops a running turn, a GitHub sign-in link split across output no longer opens a partial address, and Ctrl+X in the composer works again. Streaming answers draw faster.
+- Updated production dependencies to clear known security advisories, and CI now audits the production install.
+- Added an Inkling 2 Mini cell to the Solana Bench harness, and the README now shows Solana Bench token savings and Claude Fable results.
+
 ## 0.1.6
 
 - Sign-in pages open in your browser by themselves: `/connect` sign-ins, hosted connectors and GitHub in `/connectors`. Over SSH they are shown to copy instead.

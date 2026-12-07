@@ -17,6 +17,8 @@ import path from 'node:path';
 import type { HostRunOptions, SandboxResult } from './exec.ts';
 import { hostSandbox, seatbeltArgv } from './seatbelt.ts';
 
+const GIT_IDENTITY_ENV = new Set(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']);
+
 const ALLOWED_ENV = [
   'PATH',
   'HOME',
@@ -32,6 +34,10 @@ const ALLOWED_ENV = [
   'SOLANA_RPC_URL',
   'SURFNET_RPC_URL',
   'OMS_OUTPUT_DIR',
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
 ];
 
 /** Deliberately construct a fresh environment; never spread the engine environment. */
@@ -47,11 +53,21 @@ export function hostEnvironment(
     RUSTUP_HOME: inherited.HOME && path.join(inherited.HOME, '.rustup'),
   };
   for (const name of ALLOWED_ENV) {
-    const value = extra[name] ?? (name === 'HOME' ? undefined : (inherited[name] ?? toolchainDefault[name]));
+    const value =
+      extra[name] ??
+      (name === 'HOME' || GIT_IDENTITY_ENV.has(name) ? undefined : (inherited[name] ?? toolchainDefault[name]));
     if (value !== undefined) result[name] = value;
   }
   // Only the caller can name the trusted Surfpool; a shell variable must not open loopback in the Seatbelt profile.
   if (extra.SURFPOOL_BINARY) result.SURFPOOL_BINARY = extra.SURFPOOL_BINARY;
+  for (const name of [
+    'ANCHOR_WALLET',
+    'ANCHOR_PROVIDER_URL',
+    'CARGO_NET_GIT_FETCH_WITH_CLI',
+    'CARGO_NET_OFFLINE',
+    'GIT_ALLOW_PROTOCOL',
+  ])
+    if (extra[name] !== undefined) result[name] = extra[name];
   return result;
 }
 
@@ -186,6 +202,39 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
   }
   o.signal?.throwIfAborted();
   const { home, cleanup } = acquireHostRun(o, root);
+  if (o.launch) {
+    const env = hostEnvironment({ HOME: o.unsandboxed ? homedir() : home, ...o.env });
+    const argv = hostArgv(o, root, home, env, o.argv);
+    const outputByteLimit = o.stdoutLimitBytes ?? 1024 * 1024;
+    try {
+      const launched = await o.launch({
+        argv,
+        cwd,
+        env: env as Record<string, string>,
+        timeoutMs: o.timeoutMs,
+        signal: o.signal,
+        onOutput: o.onOutput ? (chunk) => o.onOutput?.(Buffer.from(chunk)) : undefined,
+        outputByteLimit,
+      });
+      let output = Buffer.from(launched.output, 'utf8');
+      let truncated = launched.truncated;
+      if (output.length > outputByteLimit) {
+        output = output.subarray(0, outputByteLimit);
+        truncated = true;
+      }
+      const timedOut = launched.timedOut === true;
+      return {
+        exitCode: timedOut ? 124 : (launched.exitCode ?? 127),
+        stdout: output.toString('utf8'),
+        stderr: '',
+        truncated,
+        timedOut,
+        cancelled: o.signal?.aborted === true,
+      };
+    } finally {
+      cleanup();
+    }
+  }
   return new Promise<SandboxResult>((resolve, reject) => {
     const env = hostEnvironment({ HOME: o.unsandboxed ? homedir() : home, ...o.env });
     const argv = hostArgv(o, root, home, env, o.argv);

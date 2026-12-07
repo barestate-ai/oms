@@ -7,7 +7,7 @@ import { getTheme } from '../src/tui/theme.ts';
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** Rows as they read: no colour, links or pi's cursor markers. */
-const plain = (rows: string[]) => stripVTControlCharacters(rows.join('\n')).replace(/\x1b_[^\x07]*\x07/g, '');
+const plain = (rows: readonly string[]) => stripVTControlCharacters(rows.join('\n')).replace(/\x1b_[^\x07]*\x07/g, '');
 const KEY = {
   enter: '\r',
   left: '\x1b[D',
@@ -150,6 +150,24 @@ test('IN4: an oversized paste is refused with a message, and the field keeps wha
   await flush();
   assert.equal(answer, `abc${'k'.repeat(16_381)}`);
   f.pane.dispose();
+});
+
+test('a refused replacement paste keeps an existing masked key', async () => {
+  const answers: string[] = [];
+  const f = connect(async (interaction) => {
+    answers.push(await interaction.prompt({ type: 'secret', message: 'Key' }));
+  });
+  try {
+    await f.start();
+    f.type('existing-key', KEY.ctrlA, paste('k'.repeat(16_385)));
+    assert.match(f.body(), /That is too long for this field/);
+    assert.equal(f.field(), 'Secret: ••••••••');
+    f.type(KEY.enter);
+    await flush();
+    assert.deepEqual(answers, ['existing-key']);
+  } finally {
+    f.pane.dispose();
+  }
 });
 
 test('IN4: Ctrl+U clears the whole field wherever the caret is; a secret needs a value but text may be empty', async () => {

@@ -16,7 +16,7 @@ import type { OmsSession } from '@oms/engine';
 import { ChangesStore, diffTarget, readChanges, revert, type FileChange } from './changes.ts';
 import type { FocusTarget } from './commands.ts';
 import { Explorer, type SidebarSection } from './explorer.ts';
-import type { EditorClipboard } from './file-editor.ts';
+import type { CopyOnSelect, EditorClipboard } from './file-editor.ts';
 import { FileFinder } from './file-finder.ts';
 import { BottomPanel, type OutputEntry, type PanelTab } from './bottom-panel.ts';
 import { parseProblems } from './problems.ts';
@@ -68,7 +68,7 @@ export interface IdeOptions {
   startedAt: number;
   copy: (text: string) => void;
   /** Text selected with the mouse in a code editor, copied as a selection anywhere else on screen is. */
-  copyOnSelect?: (text: string) => void;
+  copyOnSelect?: CopyOnSelect;
   /** The editor changed which file is active, or a buffer was rebuilt. */
   focusChanged: () => void;
   clipboard?: EditorClipboard;

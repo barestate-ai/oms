@@ -18,7 +18,6 @@ const POLICY: Settings = {
   themes: [],
   enableSkillCommands: false,
   defaultTools: [],
-  enableInstallTelemetry: false,
   enableAnalytics: false,
   images: { blockImages: true },
   doubleEscapeAction: 'none',

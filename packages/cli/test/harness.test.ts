@@ -142,11 +142,31 @@ test('headless caps default to $4 and 40 minutes but honor explicit flags', () =
 
 test('headless native Claude omits the default input cap and rejects an explicit unsupported cap before opening a workspace', async (t) => {
   assert.equal(headlessInputTokens(parseLaunchOptions([]), 'claude-code'), undefined);
+  assert.equal(headlessInputTokens(parseLaunchOptions([]), 'devin'), undefined);
+  assert.throws(
+    () => headlessInputTokens(parseLaunchOptions(['--input-tokens', '128'], ['--input-tokens']), 'devin'),
+    /--input-tokens is unavailable for Devin Local/,
+  );
   for (const provider of ['openai', 'openai-codex', undefined]) {
     assert.equal(headlessInputTokens(parseLaunchOptions([]), provider), 65_536);
     const explicit = parseLaunchOptions(['--input-tokens', '128'], ['--input-tokens']);
     assert.equal(headlessInputTokens(explicit, provider), 128);
   }
+  const exempt = parseLaunchOptions(
+    ['--subscription-spend-exempt'],
+    ['--subscription-spend-exempt'],
+    ['--subscription-spend-exempt'],
+  );
+  assert.equal(headlessInputTokens(exempt, 'openai'), 65_536);
+  assert.equal(headlessInputTokens(exempt, 'tinker-inkling'), 65_536);
+  assert.equal(headlessInputTokens(parseLaunchOptions([]), 'tinker-inkling', true), undefined);
+  const exemptExplicit = parseLaunchOptions(
+    ['--subscription-spend-exempt', '--input-tokens', '128'],
+    ['--subscription-spend-exempt', '--input-tokens'],
+    ['--subscription-spend-exempt'],
+  );
+  assert.equal(headlessInputTokens(exemptExplicit, 'tinker-inkling'), 128);
+  assert.equal(headlessInputTokens(exemptExplicit, 'tinker-inkling', true), 128);
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'oms-claude-input-cap-')));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   await assert.rejects(

@@ -1,7 +1,7 @@
 import { approveHostCommand, type HostApproval, type HostApprovalPolicy, type HostTrust } from './host-approval.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { posix, relative, isAbsolute } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   createBashToolDefinition,
@@ -17,10 +17,12 @@ import { hostSandbox, runInSandbox, type MountPlan, type SandboxResult } from '@
 import { Type, type TSchema } from 'typebox';
 import { dependencyFetchArgv } from './deps-fetch.ts';
 import type { ExecutionBackend, ToolRunSpec } from './execution-backend.ts';
+import type { ClientIo } from './session-types.ts';
 import { CommandLogs, type LogPage } from './command-logs.ts';
 import { createTaskFileAccess, MAX_TASK_FILE_BYTES, type TaskFileAccess } from './task-files.ts';
 import { createTaskTerminal, type OwnedTaskTerminal, type TaskTerminal } from './task-terminal.ts';
 import { BUILD_TIMEOUT_MS } from './build-profile.ts';
+import { gitIdentityEnvironment, type CommitAttributionSource } from './git-identity.ts';
 
 export interface SandboxToolsOptions {
   backend: ExecutionBackend;
@@ -38,8 +40,11 @@ export interface SandboxToolsOptions {
   leaseDir: string;
   sourceControlDir: string;
   surfnetPort: number;
+  rpcUrl?: string;
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpool?: string;
+  /** Trusted attribution source, read as each command starts; the sandbox never reads git configuration files. */
+  commitAttribution?: CommitAttributionSource;
   signal: AbortSignal;
   timeoutMs?: number;
   /** Trusted program-toolchain profile; never selected by a model command. */
@@ -47,6 +52,8 @@ export interface SandboxToolsOptions {
   remainingWallClockMs?: () => number;
   /** Opt in for commands only; raw file protocols and verifier evidence stay unchanged. */
   outputMode?: 'head-tail';
+  /** Trusted editor integration for task-file buffers and approved bash launches. */
+  clientIo?: ClientIo;
 }
 
 const NETWORK_BLOCK =
@@ -68,10 +75,49 @@ function taskPath(path: string, root: string): string {
   return resolved;
 }
 
+const PRIVATE_PATH_NAMES = new Set(['.git', '.oms', '.keys', '.env.agent']);
+
+/** Enforce the task-file write boundary on the host before an editor buffer is asked to save. */
+export function assertWritable(root: string, path: string, protectedPaths: readonly string[] = []): void {
+  const canonicalRoot = realpathSync(root);
+  const target = posix.resolve(canonicalRoot, path);
+  const inside = (value: string) => value === canonicalRoot || value.startsWith(canonicalRoot + posix.sep);
+  const hasPrivateSegment = (value: string) =>
+    posix
+      .relative(canonicalRoot, value)
+      .split(posix.sep)
+      .some((part) => PRIVATE_PATH_NAMES.has(part));
+  if (!inside(target) || target === canonicalRoot || hasPrivateSegment(target))
+    throw new Error('path is outside the admitted task files');
+  let ancestor = target;
+  while (!existsSync(ancestor)) {
+    const next = posix.dirname(ancestor);
+    if (next === ancestor) throw new Error('no existing task ancestor');
+    ancestor = next;
+  }
+  const canonicalAncestor = realpathSync(ancestor);
+  if (!inside(canonicalAncestor)) throw new Error('path escapes the task through a symlink');
+  const canonicalTarget = posix.resolve(canonicalAncestor, posix.relative(ancestor, target));
+  if (hasPrivateSegment(canonicalTarget)) throw new Error('private/control path is unavailable');
+  if (
+    protectedPaths.some((file) => {
+      const canonical = existsSync(file) ? realpathSync(file) : file;
+      return (
+        canonicalTarget === canonical ||
+        canonicalTarget.startsWith(canonical + posix.sep) ||
+        canonical.startsWith(canonicalTarget + posix.sep)
+      );
+    })
+  )
+    throw new Error('pinned verifier files are not writable');
+}
+
 export interface SandboxTools {
   extension: ExtensionFactory;
   setHostApproval(approve: HostApproval | undefined): void;
   execute(argv: string[], signal?: AbortSignal, timeoutMs?: number): Promise<SandboxResult>;
+  /** Trusted user shell commands keep the session host identity rather than the current guest turn's author. */
+  executeUser(argv: string[], signal?: AbortSignal, timeoutMs?: number): Promise<SandboxResult>;
   /**
    * The file and shell tools for one helper, on a queue of its own. A read-only helper's commands run with the folder
    * unwritable (Seatbelt on macOS) and it gets no edit or write tool.
@@ -112,6 +158,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const logs = new CommandLogs();
   const defaultTimeout = options.timeoutMs ?? (options.buildProfile ? BUILD_TIMEOUT_MS : 60_000);
   const toolSignal = new AsyncLocalStorage<AbortSignal | undefined>();
+  const toolCallId = new AsyncLocalStorage<string | undefined>();
   const lifetime = new AbortController();
   const lifetimeSignal = AbortSignal.any([options.signal, lifetime.signal]);
   const uncertainCleanup: unknown[] = [];
@@ -156,7 +203,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       });
     return operation;
   };
-  const rpcUrl = backend.rpcUrl(options.surfnetPort);
+  const rpcUrl = options.rpcUrl ?? backend.rpcUrl(options.surfnetPort);
+  const initialIdentity = options.commitAttribution?.().identity ?? {};
   const runSpec: ToolRunSpec = {
     onSpawn: options.onSpawn,
     ...(options.sharedSource ? { sharedSource: true } : {}),
@@ -171,11 +219,16 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       return options.hostTrust?.yolo === true;
     },
     buildProfile: options.buildProfile,
-    env: backend.commandEnv({ rpcUrl, buildProfile: options.buildProfile, surfpool: options.surfpool }),
+    env: backend.commandEnv({
+      rpcUrl,
+      buildProfile: options.buildProfile,
+      surfpool: options.surfpool,
+      gitIdentity: options.commitAttribution?.().identity,
+    }),
     stdoutLimitBytes: MAX_TASK_FILE_BYTES * 2,
     stderrLimitBytes: MAX_TASK_FILE_BYTES,
   };
-  const runOptions = (argv: string[], signal: AbortSignal, timeoutMs: number) => {
+  const runOptions = (argv: string[], signal: AbortSignal, timeoutMs: number, user = false) => {
     const lane = currentLane();
     // The spread reads the live YOLO flag, so a helper's next command follows /yolo like the parent's.
     const spec: ToolRunSpec =
@@ -189,11 +242,27 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
               ...(lane.readOnly ? [root] : (lane.protectedPaths?.() ?? [])),
             ],
           };
-    return backend.runOptions(spec, { argv, signal, timeoutMs });
+    return backend.runOptions(
+      {
+        ...spec,
+        env: {
+          ...spec.env,
+          ...gitIdentityEnvironment(user ? initialIdentity : (options.commitAttribution?.().identity ?? {})),
+        },
+      },
+      { argv, signal, timeoutMs },
+    );
   };
   // One container serves every command and file operation of the task. Host mode runs processes directly.
   const session = backend.openSession(runSpec, lifetimeSignal);
-  const run = (argv: string[], signal: AbortSignal | undefined, timeoutMs: number, capture: boolean) =>
+  const run = (
+    argv: string[],
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+    capture: boolean,
+    useClientLaunch = false,
+    user = false,
+  ) =>
     enqueue(async () => {
       const operationSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
       operationSignal.throwIfAborted();
@@ -208,7 +277,23 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
           ? await terminal.execute(argv, operationSignal, timeout, log?.push)
           : session
             ? await session.exec(argv, { signal: operationSignal, timeoutMs: timeout, onOutput: log?.push })
-            : await runInSandbox({ ...runOptions(argv, operationSignal, timeout), onOutput: log?.push });
+            : await runInSandbox({
+                ...runOptions(argv, operationSignal, timeout, user),
+                ...(useClientLaunch && backend.name === 'host' && !terminal && options.clientIo?.launch
+                  ? {
+                      launch: (launched: {
+                        argv: string[];
+                        cwd: string;
+                        env: Record<string, string>;
+                        timeoutMs: number;
+                        signal?: AbortSignal;
+                        onOutput?: (chunk: string) => void;
+                        outputByteLimit?: number;
+                      }) => options.clientIo!.launch!({ ...launched, toolCallId: toolCallId.getStore() }),
+                    }
+                  : {}),
+                onOutput: log?.push,
+              });
         if (!log) return result;
         const preview = log.finish();
         return { ...result, stdout: preview.text, stderr: '', truncated: preview.truncated, logId: log.id };
@@ -220,7 +305,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const approve = async (command: string, signal?: AbortSignal): Promise<void> => {
     if (!backend.approvesCommands) return;
     const { hostTrust } = options;
-    if (hostTrust && (hostTrust.yolo || sandboxed())) return;
+    // An explicit deny policy (headless `--host-approval deny`) refuses even where a sandbox or YOLO would let a command through.
+    if (options.approvalPolicy !== 'deny' && hostTrust && (hostTrust.yolo || sandboxed())) return;
     await approveHostCommand(command, root, {
       policy: options.approvalPolicy,
       approve: hostApproval,
@@ -229,10 +315,15 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       requester: currentLane().label,
     });
   };
-  const execute = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout) =>
+  const execute = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout, useClientLaunch = false) =>
     (async () => {
       await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
-      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail');
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', useClientLaunch);
+    })();
+  const executeUser = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout) =>
+    (async () => {
+      await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', false, true);
     })();
   const startTerminal = (columns: number, rows: number): Promise<TaskTerminal> =>
     enqueue(async () => {
@@ -247,7 +338,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
         const created = await createTaskTerminal({
           columns,
           rows,
-          run: runOptions(['/bin/sh', '-i'], lifetimeSignal, Math.min(remaining, 2_147_483_647)),
+          run: runOptions(['/bin/sh', '-i'], lifetimeSignal, Math.min(remaining, 2_147_483_647), true),
         });
         terminal = created;
         void created.exited.then(
@@ -280,7 +371,9 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     return {
       ...tool,
       execute: (callId, input, signal, onUpdate, context) =>
-        toolSignal.run(signal, () => tool.execute(callId, input, signal, onUpdate, { ...context, cwd: root })),
+        toolCallId.run(callId, () =>
+          toolSignal.run(signal, () => tool.execute(callId, input, signal, onUpdate, { ...context, cwd: root })),
+        ),
     };
   }
   const files = createTaskFileAccess(
@@ -288,11 +381,40 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     root,
     options.protectedPaths,
   );
+  const clientReadFile = async (path: string, signal?: AbortSignal): Promise<Buffer> => {
+    await files.access(path, signal);
+    const bytes = Buffer.from(await options.clientIo!.readTextFile!(taskPath(path, root), signal), 'utf8');
+    if (bytes.byteLength > MAX_TASK_FILE_BYTES) throw new Error('Task file exceeds 64 KiB');
+    if (bytes.includes(0)) throw new Error('Binary task files are unavailable in this text editor');
+    return bytes;
+  };
+  const readFileBytes = async (path: string, signal?: AbortSignal): Promise<Buffer> =>
+    options.clientIo?.readTextFile ? clientReadFile(path, signal) : (await files.read(path, signal)).bytes;
+  const clientWriteFile = async (path: string, content: string, signal?: AbortSignal): Promise<void> => {
+    if (Buffer.byteLength(content, 'utf8') > MAX_TASK_FILE_BYTES) throw new Error('write exceeds 64 KiB');
+    if (content.includes('\0')) throw new Error('Binary task files are unavailable in this text editor');
+    const absolute = taskPath(path, root);
+    assertWritable(root, absolute, options.protectedPaths ?? []);
+    await options.clientIo!.writeTextFile!(absolute, content, signal);
+    currentLane().onWrite?.(relative(root, absolute));
+  };
+  const guardCommand = async (command: string, signal?: AbortSignal): Promise<void> => {
+    const guard = options.clientIo?.guardCommand;
+    if (!guard) return;
+    let allowed = false;
+    try {
+      allowed = await guard({ command, toolCallId: toolCallId.getStore(), requester: currentLane().label }, signal);
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) throw new Error('The user did not approve this command.');
+  };
   const shell: BashOperations = {
     async exec(command, _cwd, request) {
+      await guardCommand(command, request.signal);
       const timeout = request.timeout === undefined ? defaultTimeout : request.timeout * 1000;
       if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Command timeout must be positive');
-      const result = await execute(['/bin/sh', '-c', command], request.signal, timeout);
+      const result = await execute(['/bin/sh', '-c', command], request.signal, timeout, true);
       request.onData(Buffer.from(result.stdout + result.stderr));
       const blocked = result.exitCode === 0 || !sandboxed() ? undefined : sandboxBlock(result.stdout + result.stderr);
       if (blocked) request.onData(Buffer.from(`\nBlocked by the sandbox (${blocked}). /yolo allows it.\n`));
@@ -301,10 +423,11 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     },
   };
   const edits = new Map<string, string>();
+  const clientEdits = new Map<string, string>();
   const read = createReadToolDefinition(root, {
     autoResizeImages: false,
     operations: {
-      readFile: async (path) => (await files.read(path, toolSignal.getStore())).bytes,
+      readFile: async (path) => readFileBytes(path, toolSignal.getStore()),
       access: (path) => files.access(path, toolSignal.getStore()),
       detectImageMimeType: async () => null,
     },
@@ -314,16 +437,35 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const edit = createEditToolDefinition(root, {
     operations: {
       async readFile(path) {
-        const snapshot = await files.read(path, toolSignal.getStore());
+        const signal = toolSignal.getStore();
+        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) {
+          const buffer = await clientReadFile(path, signal);
+          clientEdits.set(taskPath(path, root), buffer.toString('utf8'));
+          return buffer;
+        }
+        const snapshot = await files.read(path, signal);
         edits.set(taskPath(path, root), snapshot.revision);
         return snapshot.bytes;
       },
       async writeFile(path, content) {
+        const signal = toolSignal.getStore();
         const key = taskPath(path, root);
+        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) {
+          const expected = clientEdits.get(key);
+          if (expected === undefined) throw new Error('An edit requires its current editor buffer');
+          try {
+            const current = (await clientReadFile(path, signal)).toString('utf8');
+            if (current !== expected) throw new Error('The editor buffer changed while the edit was being prepared');
+            await clientWriteFile(path, content, signal);
+          } finally {
+            clientEdits.delete(key);
+          }
+          return;
+        }
         const expected = edits.get(key);
         if (!expected) throw new Error('An edit requires its current file revision');
         try {
-          await files.write(path, Buffer.from(content, 'utf8'), expected, toolSignal.getStore());
+          await files.write(path, Buffer.from(content, 'utf8'), expected, signal);
           currentLane().onWrite?.(relative(root, path));
         } finally {
           edits.delete(key);
@@ -337,7 +479,12 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const write = createWriteToolDefinition(root, {
     operations: {
       async writeFile(path, content) {
-        await files.write(path, Buffer.from(content, 'utf8'), undefined, toolSignal.getStore());
+        const signal = toolSignal.getStore();
+        if (options.clientIo?.writeTextFile) {
+          await clientWriteFile(path, content, signal);
+          return;
+        }
+        await files.write(path, Buffer.from(content, 'utf8'), undefined, signal);
         currentLane().onWrite?.(relative(root, path));
       },
       mkdir: (path) => files.makeDirectory(path, toolSignal.getStore()),
@@ -350,7 +497,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     write.execute = async (callId, input, signal, onUpdate, context) => {
       let before: string | undefined | null;
       try {
-        before = (await files.read(input.path, toolSignal.getStore() ?? signal)).bytes.toString('utf8');
+        before = (await readFileBytes(input.path, toolSignal.getStore() ?? signal)).toString('utf8');
       } catch (error) {
         before = /ENOENT/.test(String(error)) ? undefined : null;
       }
@@ -382,10 +529,11 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     // Pi's ordinary bash wrapper applies a second 50 KiB tail-only truncation.
     // Return our already-bounded preview directly, without a host temp-path leak.
     bash.execute = async (_callId, { command, timeout }, signal) => {
+      await guardCommand(command, signal);
       const timeoutMs = timeout === undefined ? defaultTimeout : timeout * 1000;
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Command timeout must be positive');
       const started = Date.now();
-      const result = await execute(['/bin/sh', '-c', command], signal, timeoutMs);
+      const result = await execute(['/bin/sh', '-c', command], signal, timeoutMs, true);
       return {
         content: [{ type: 'text', text: result.stdout || '(no output)' }],
         details: {},
@@ -458,6 +606,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       pi.on('user_bash', () => ({ operations: shell }));
     },
     execute,
+    executeUser,
     helperTools({ label, readOnly, onWrite, protectedPaths }) {
       const lane: Lane = { tail: Promise.resolve(), queued: 0, readOnly, label, onWrite, protectedPaths };
       helperLanes.add(lane);

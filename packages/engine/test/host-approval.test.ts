@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approveHostCommand, hostCommandRisks } from '../src/runtime/host-approval.ts';
+import {
+  approveHostCommand,
+  hostCommandRisks,
+  shellChainApproval,
+  shellCommandCanSignOrSend,
+} from '../src/runtime/host-approval.ts';
 
 const commands = [
   ['cat ~/.ssh/id_ed25519', 'credential or wallet files'],
@@ -133,4 +138,101 @@ test('the approval request names the helper that asks', async () => {
     },
   });
   assert.equal(seen, 'build#2');
+});
+
+test('a chain command never uses or stores a session-level approval', async () => {
+  const allowed = new Set<string>();
+  const asked: string[] = [];
+  const approve = async (request: { command: string }) => {
+    asked.push(request.command);
+    return 'session' as const;
+  };
+  const command = 'solana transfer recipient 1 --url https://nd-123.quiknode.pro/abc';
+  await approveHostCommand(command, '/task', { approve, allowed });
+  assert.equal(allowed.has(command), false);
+  allowed.add(command);
+  await approveHostCommand(command, '/task', { approve, allowed });
+  assert.deepEqual(asked, [command, command]);
+
+  const devnet = 'solana transfer recipient 1 --url devnet';
+  await approveHostCommand(devnet, '/task', { approve, allowed });
+  assert.equal(allowed.has(devnet), false);
+  await approveHostCommand(devnet, '/task', { approve, allowed });
+
+  await approveHostCommand('npm test', '/task', { approve, allowed });
+  await approveHostCommand('npm test', '/task', { approve, allowed });
+  assert.deepEqual(asked, [command, command, devnet, devnet, 'npm test']);
+});
+
+test('wrapped chain commands ask every time and never store a session approval', async () => {
+  const allowed = new Set<string>();
+  const asked: string[] = [];
+  const approve = async (request: { command: string }) => {
+    asked.push(request.command);
+    return 'session' as const;
+  };
+  const commands = [
+    'npx anchor deploy',
+    'time solana transfer recipient 1 --url devnet',
+    'sudo -u bob spl-token mint m 1',
+  ];
+  for (const command of commands) {
+    await approveHostCommand(command, '/task', { approve, allowed });
+    assert.equal(allowed.has(command), false, command);
+    allowed.add(command);
+    await approveHostCommand(command, '/task', { approve, allowed });
+  }
+  assert.deepEqual(
+    asked,
+    commands.flatMap((command) => [command, command]),
+  );
+});
+
+test('chain commands: read-only subcommands never need approval, signing ones do, unknown ones fail closed', () => {
+  const url = '--url https://rpc.example.com';
+  for (const command of [
+    `solana balance ${url}`,
+    `solana config get ${url}`,
+    `solana program show Prog1 ${url}`,
+    `spl-token accounts ${url}`,
+    `anchor idl fetch Prog1 --provider.cluster mainnet`,
+    'command -v solana',
+    'which anchor',
+    `sudo -u bob solana slot ${url}`,
+    `xargs solana confirm ${url}`,
+    `npx anchor build`,
+  ]) {
+    assert.equal(shellChainApproval(command), undefined, command);
+    assert.equal(shellCommandCanSignOrSend(command), false, command);
+  }
+  for (const command of [
+    `solana transfer Recipient1 1 ${url}`,
+    `solana config set ${url}`,
+    `solana program deploy x.so ${url}`,
+    `spl-token burn Acct1 1 ${url}`,
+    `anchor test --provider.cluster mainnet`,
+    `anchor test --skip-local-validator --provider.cluster mainnet`,
+    `anchor test`,
+    `solana mystery ${url}`,
+    `solana --odd-flag balance ${url}`,
+    `solana balance; solana transfer Recipient1 1 ${url}`,
+  ]) {
+    assert.ok(shellChainApproval(command), command);
+    assert.equal(shellCommandCanSignOrSend(command), true, command);
+  }
+  // Mainnet text in a command that runs no chain CLI still asks, since it may send a signed transaction another way.
+  assert.ok(shellChainApproval('curl -d @tx.json https://api.mainnet-beta.solana.com'));
+  assert.match(shellChainApproval('solana mystery -u m')!.reason, /which is not a known read-only subcommand/);
+});
+
+test('a read-only chain command can be allowed for the session, a signing one cannot', async () => {
+  const allowed = new Set<string>();
+  let asked = 0;
+  const approve = async () => (asked++, 'session' as const);
+  await approveHostCommand('solana balance -um', '/task', { approve, allowed });
+  await approveHostCommand('solana balance -um', '/task', { approve, allowed });
+  assert.equal(asked, 1);
+  await approveHostCommand('solana transfer Recipient1 1 -um', '/task', { approve, allowed });
+  await approveHostCommand('solana transfer Recipient1 1 -um', '/task', { approve, allowed });
+  assert.equal(asked, 3);
 });

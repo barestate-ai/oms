@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { assertPrivate, isMissing, readPrivateJson, syncDirectory, writePrivateJson } from '../workspace/storage.ts';
 import { readInferencePreferences } from './inference-preferences.ts';
+import { omsClientHeader } from './oms-client.ts';
 
 export interface AccountInteraction {
   signal?: AbortSignal;
@@ -34,6 +35,7 @@ export interface OmsAccountOptions {
   withUserOperation: <T>(action: () => Promise<T>) => Promise<T>;
   fetch?: typeof fetch;
   openBrowser?: (url: string) => Promise<void>;
+  clientId?: 'oms-cli' | 'oms-mcp';
 }
 interface AccountCredential {
   origin: string;
@@ -128,6 +130,7 @@ export function createOmsAccountControls(options: OmsAccountOptions): OmsAccount
   let loginTask: Promise<void> | undefined;
   let loggingOut = false;
   const transport = options.fetch ?? globalThis.fetch;
+  const clientId = options.clientId ?? 'oms-cli';
 
   function combined(signal?: AbortSignal): AbortSignal {
     return signal ? AbortSignal.any([options.signal, signal]) : options.signal;
@@ -147,6 +150,7 @@ export function createOmsAccountControls(options: OmsAccountOptions): OmsAccount
         credentials: 'omit',
         signal: requestSignal,
         headers: {
+          'x-oms-client': omsClientHeader(),
           accept: 'application/json',
           'cache-control': 'no-store',
           ...(body ? { 'content-type': 'application/json' } : {}),
@@ -192,7 +196,7 @@ export function createOmsAccountControls(options: OmsAccountOptions): OmsAccount
   async function performLogin(interaction: AccountInteraction, signal: AbortSignal): Promise<void> {
     cancelled(signal);
     const started = Date.now();
-    const grant = await request('/api/auth/device/code', signal, { client_id: 'oms-cli' });
+    const grant = await request('/api/auth/device/code', signal, { client_id: clientId });
     const data = grant.data;
     if (
       !grant.ok ||
@@ -235,7 +239,7 @@ export function createOmsAccountControls(options: OmsAccountOptions): OmsAccount
         reply = await request('/api/auth/device/token', signal, {
           grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
           device_code: deviceCode,
-          client_id: 'oms-cli',
+          client_id: clientId,
         });
       } catch {
         cancelled(signal);

@@ -11,6 +11,12 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
       'Open the chat in the current folder. Plain `oms` does the same, and takes the same options.\n' +
       "It resumes this folder's newest conversation; --new starts a separate one and keeps the old ones.",
   },
+  acp: {
+    usage: ['acp'],
+    about:
+      'Serve OMS as an Agent Client Protocol agent over standard input and output. Editors such as Zed launch this;\n' +
+      'only protocol messages are written to standard output.',
+  },
   exec: {
     usage: [
       'exec [--continue] [--json] [--provider <provider> --model <model>] [--spend-usd <n>] [--tokens <n>]',
@@ -39,6 +45,15 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
       'Name a custom program error. The code is decimal, hex or "custom program error: 0x…". It reads the built-in\n' +
       "Anchor, System and SPL tables and this project's target/idl/*.json, with no network.",
   },
+  diagnose: {
+    usage: ['diagnose -'],
+    about: 'Explain a Solana failure from standard input using only local IDLs and built-in knowledge.',
+  },
+  program: {
+    usage: ['program <name> [instruction]'],
+    about: 'Look up a Solana program or instruction from the bundled reference.',
+  },
+  mcp: { usage: ['mcp'], about: 'Serve OMS Solana tools on standard input and output using MCP.' },
   sessions: {
     usage: ['sessions [--json]', 'sessions --prune [--yes]'],
     about:
@@ -79,6 +94,10 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
   toolchain: {
     usage: ['toolchain check|fix [--project <path>] [--apply] [--verify]'],
     about: 'Find and repair Anchor and Kit version and build mismatches.',
+  },
+  verify: {
+    usage: ['verify [--project <dir>] [--json] [--minutes <n>]'],
+    about: 'Build and test a Solana project against a fresh local Surfpool chain (default time cap: 5 minutes).',
   },
   workspace: {
     usage: ['workspace init <repository> --ignore gitignore|exclude|require-existing'],

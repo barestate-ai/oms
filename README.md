@@ -2,7 +2,7 @@
 
 **Oh My Sol is a terminal coding agent built for Solana. Run the model you already use and get more Solana work done, checked on a local chain, behind guardrails you can read.**
 
-1. **More Solana work done, on fewer tokens.** Run the same model in OMS and in its own lab's harness, and OMS comes out ahead on every model tested. On Solana Bench it outscores Codex CLI and Claude Code (377 vs 273 for Codex CLI on GPT-6.1 Sol). On fresh Solana tasks it passes more runs (96% vs 76% on GPT-6.1 Sol) with 42% to 62% fewer input tokens per solved task. [Benchmarks](#benchmarks)
+1. **More Solana work done, on fewer tokens.** Run the same model in OMS and in its own lab's harness, and OMS comes out ahead on every model tested. On Solana Bench it outscores Codex CLI and Claude Code while using fewer tokens (377 vs 273 for Codex CLI on GPT-6.1 Sol with 26% fewer input tokens per run and 46% fewer per point, and 383 vs 304 for Claude Code on Claude Fable with 59% fewer tokens in basic and 62% fewer in swap). On fresh Solana tasks it passes more runs (96% vs 76% on GPT-6.1 Sol) with 42% to 62% fewer input tokens per solved task. [Benchmarks](#benchmarks)
 2. **"Done" means the code runs.** The model can't close its own task. You pin the requirements and tests up front, in files the agent can't edit. An independent checker runs them on a fresh local Solana chain, and only a pass settles the task. [How a task closes](#when-a-task-is-done)
 3. **Guardrails you can read.** On macOS each command runs in a Seatbelt sandbox: writes stay in the worktree, temp files and build caches, `~/.ssh`, `~/.config/solana`, keypair files and the keychain are unreadable, and the only network destination is the local chain. On Linux you approve every shell command, and `oms run --sandbox docker` runs task commands in an offline container for repos you don't trust. Agent commands never see your API keys, and mainnet transactions come back to you to sign. YOLO mode, which you opt into, turns off the sandbox and approvals. [Security](#security-guardrails)
 
@@ -105,16 +105,18 @@ Each model ran in OMS and in its own lab's harness. OMS scored higher on every m
   <img src="https://raw.githubusercontent.com/barestate-ai/oms/main/.github/assets/solana-bench-light.svg" alt="Solana Bench, basic environment: Oh My Sol 377 vs Codex CLI 273 on GPT-6.1 Sol, 303 vs 252 Claude Code on Claude Opus 5.5, 208 vs 100 Claude Code on Claude Sonnet 5.5" width="100%">
 </picture>
 
-**Solana Bench**, mean score:
+**Solana Bench**, mean score and tokens:
 
-| Model | Environment | Oh My Sol | Own harness | OMS lead |
-|---|---|---|---|---|
-| GPT-6.1 Sol | basic | **377** | 273 (Codex CLI) | +38% |
-| GPT-6.1 Sol | swap | **366** | 283 (Codex CLI) | +30% |
-| Claude Opus 5.5 | basic | **303** | 252 (Claude Code) | +20% |
-| Claude Opus 5.5 | swap | **258** | 230 (Claude Code) | +12% |
-| Claude Sonnet 5.5 | basic | **208** | 100 (Claude Code) | +107% |
-| Claude Sonnet 5.5 | swap | **176** | 93 (Claude Code) | +90% |
+| Model | Environment | Oh My Sol | Own harness | OMS lead | Tokens |
+|---|---|---|---|---|---|
+| GPT-6.1 Sol | basic | **377** | 273 (Codex CLI) | +38% | 6.86M vs 9.21M (26% fewer; 46% fewer/pt) |
+| GPT-6.1 Sol | swap | **366** | 283 (Codex CLI) | +30% | 6.82M vs 9.34M (27% fewer; 44% fewer/pt) |
+| Claude Opus 5.5 | basic | **303** | 252 (Claude Code) | +20% | |
+| Claude Opus 5.5 | swap | **258** | 230 (Claude Code) | +12% | |
+| Claude Sonnet 5.5 | basic | **208** | 100 (Claude Code) | +107% | |
+| Claude Sonnet 5.5 | swap | **176** | 93 (Claude Code) | +90% | |
+| Claude Fable | basic | **383** | 304 (Claude Code) | +26% | 3.68M vs 9.0M (59% fewer) |
+| Claude Fable | swap | **364** | 353 (Claude Code) | +3% | 2.95M vs 7.8M (62% fewer) |
 
 **Fresh Solana tasks**, runs passed:
 
@@ -132,6 +134,28 @@ Charts are in the [benchmark docs](https://barestate.xyz/docs/benchmarks/overvie
 Run `oms` in a project folder and chat. The agent reads and edits that folder in place, and `/diff` shows what changed. OMS keeps its own state under `~/.oms/folders/`, so the folder stays clean, and running `oms` there again resumes the conversation.
 
 Switch to the editor with `/workbench` when you want the files and a shell in front of you, and back with `/harness`.
+
+## Use OMS in your editor (ACP)
+
+`oms acp` runs OMS as an Agent Client Protocol agent, so an ACP editor can use the same session, tools and guardrails.
+
+In Zed, add a custom agent to `settings.json` (`agent: open settings` → External Agents → Add Custom Agent):
+
+```json
+{
+  "agent_servers": {
+    "OMS": {
+      "type": "custom",
+      "command": "oms",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Then start an OMS thread from the Agent Panel. Zed's [external agent docs](https://zed.dev/docs/ai/external-agents) cover custom agents; `dev: open acp logs` shows the protocol log when something goes wrong. JetBrains and other ACP clients use the same command: `oms acp`.
+
+Set up a model first: run `oms` once, then `/connect` and `/model`. The editor's "Sign in to Oh My Sol" signs in your Oh My Sol account, as `oms login` does. Slash commands are available in the editor. Every command OMS would ask about in the terminal asks in the editor too; anything touching mainnet always asks and is never "always allowed". MCP servers configured by the editor are added next to OMS's own tools.
 
 ## Bring your own model
 

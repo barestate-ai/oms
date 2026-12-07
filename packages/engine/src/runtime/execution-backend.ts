@@ -13,6 +13,7 @@ import {
   hostSandbox,
   recoverTaskExecutionResources,
   requirePinnedImage,
+  type HostRunOptions,
   type MountPlan,
   type RunInSandboxOptions,
   type SandboxSession,
@@ -23,6 +24,7 @@ import { BUILD_LIMITS } from './build-profile.ts';
 import { DEPENDENCY_ALLOWLIST } from './deps-fetch.ts';
 import { trustedSurfpoolMounts, TRUSTED_SURFPOOL } from './verifier-backend.ts';
 import type { HarnessEnvironment } from './session-types.ts';
+import { gitIdentityEnvironment, type WorkspaceGitIdentity } from './git-identity.ts';
 
 export type BackendName = 'host' | 'docker';
 
@@ -61,6 +63,8 @@ export interface CommandTiming {
   argv: string[];
   signal: AbortSignal;
   timeoutMs: number;
+  /** Host backend only: trusted editor terminal launch. Docker ignores it. */
+  launch?: HostRunOptions['launch'];
 }
 
 /** What one verifier command needs; the backend builds the run options and mounts from it. */
@@ -121,7 +125,12 @@ export interface ExecutionBackend {
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpoolPath(environment: Pick<HarnessEnvironment, 'binary' | 'dependencies'>): string | undefined;
   /** The environment of tool commands. */
-  commandEnv(spec: { rpcUrl: string; buildProfile?: boolean; surfpool?: string }): Record<string, string>;
+  commandEnv(spec: {
+    rpcUrl: string;
+    buildProfile?: boolean;
+    surfpool?: string;
+    gitIdentity?: WorkspaceGitIdentity;
+  }): Record<string, string>;
   /** Roots, besides the work directory, whose processes belong to this task's runtime. */
   runtimeRoots(codeRoot: string): string[];
   /** The git control file to pin, when the verifier pins one. */
@@ -211,7 +220,8 @@ export function hostBackend(images: BackendImages = NO_IMAGES): ExecutionBackend
     commandRoot: (projectHostPath) => realpathSync(projectHostPath),
     rpcUrl: (port) => `http://127.0.0.1:${port}`,
     surfpoolPath: (environment) => environment.binary,
-    commandEnv: ({ rpcUrl, buildProfile, surfpool }) => ({
+    commandEnv: ({ rpcUrl, buildProfile, surfpool, gitIdentity }) => ({
+      ...gitIdentityEnvironment(gitIdentity ?? {}),
       ...(buildProfile ? { CARGO_HOME: '/work/.oms-cargo', CARGO_NET_OFFLINE: 'true' } : {}),
       SOLANA_RPC_URL: rpcUrl,
       SURFNET_RPC_URL: rpcUrl,
@@ -316,7 +326,8 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
     commandRoot: () => '/work',
     rpcUrl: (port) => `http://host.docker.internal:${port}`,
     surfpoolPath: (environment) => (environment.dependencies ? TRUSTED_SURFPOOL : undefined),
-    commandEnv: ({ rpcUrl, buildProfile, surfpool }) => ({
+    commandEnv: ({ rpcUrl, buildProfile, surfpool, gitIdentity }) => ({
+      ...gitIdentityEnvironment(gitIdentity ?? {}),
       HOME: '/tmp',
       TMPDIR: '/tmp',
       ...(buildProfile ? { CARGO_HOME: '/work/.oms-cargo', CARGO_NET_OFFLINE: 'true' } : {}),
@@ -337,8 +348,8 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
     notice: () => undefined,
     toolText: () => ({ guideline: 'Host paths and credentials are unavailable.' }),
 
-    runOptions: (spec, run) => ({ ...toolRun(spec), ...run }),
-    installOptions: (spec, run) => ({
+    runOptions: (spec, { launch: _launch, ...run }) => ({ ...toolRun(spec), ...run }),
+    installOptions: (spec, { launch: _launch, ...run }) => ({
       ...toolRun(spec),
       ...run,
       phase: 'install',

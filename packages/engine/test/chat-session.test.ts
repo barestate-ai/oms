@@ -5,7 +5,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, normalizeContext } from '@earendil-works/pi-ai';
+import { TINKER_INKLING_FREE_ROUTE } from '@oms/core/usage';
 import { hostSandbox } from '@oms/sandbox';
 import { createChatFixture } from '../test-support/chat-fixture.ts';
 import { ChatBusyError, createChatSession, latestChatSession } from '../src/runtime/chat-session.ts';
@@ -69,6 +70,26 @@ test(
     const tools = (await f.start()).session.getActiveToolNames();
     for (const name of ['read', 'edit', 'write', 'bash', 'toolchain_check']) assert.ok(tools.includes(name), name);
     assert.ok(!tools.includes('propose_done') && !tools.includes('task_status'));
+  },
+);
+
+test(
+  'managed chat refuses the free Inkling control model before metering or dispatch',
+  { timeout: 60_000 },
+  async (t) => {
+    const f = await open(t);
+    const model = {
+      ...f.options.model!,
+      ...TINKER_INKLING_FREE_ROUTE,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const modelProxy = { baseUrl: 'https://gateway.invalid/oms', token: 'test-token' };
+    const refused = /free Tinker Inkling route is unsupported/;
+    await assert.rejects(f.start({ model, modelProxy }), refused);
+
+    const chat = await f.start({ modelProxy });
+    assert.throws(() => chat.session.agent.streamFunction(model, normalizeContext({ messages: [] })), refused);
+    assert.equal(chat.budget.reservations().length, 0);
   },
 );
 

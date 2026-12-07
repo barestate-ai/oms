@@ -43,13 +43,37 @@ interface RunOptionsBase {
   onOutput?: (chunk: Buffer) => void;
 }
 
+export interface HostLaunch {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onOutput?: (chunk: string) => void;
+  outputByteLimit?: number;
+}
+export interface HostLaunchResult {
+  exitCode: number | null;
+  signal?: string | null;
+  output: string;
+  truncated: boolean;
+  timedOut?: boolean;
+}
+
 /** A command on the user's machine: Seatbelt-confined on macOS, unconfined elsewhere. Takes no image, lease or egress settings. */
 export interface HostRunOptions extends RunOptionsBase {
   backend: 'host';
   /** Files and trees a command may never write (pinned verifier files, git control). */
   protectedPaths?: string[];
-  /** The one loopback port the command may reach. */
-  surfnet?: { port: number };
+  /** The owned Surfnet RPC and, when needed, subscription ports. */
+  surfnet?: { port: number; websocketPort?: number };
+  /** Exact worktree-generated program keys needed by a local deployment. */
+  localProgramKeypairs?: string[];
+  /**
+   * Narrow the worktree to read-only except these paths (absolute, inside the task root): a build may write its output
+   * and nothing else of the project. Seatbelt only; a worktree under the temp directory is narrowed the same way.
+   */
+  writeScope?: string[];
   /** The user turned Seatbelt off (YOLO): the command runs as the user, with their HOME, network and writes. */
   unsandboxed?: boolean;
   /**
@@ -57,6 +81,8 @@ export interface HostRunOptions extends RunOptionsBase {
    * already keeps its own writers apart (helpers holding write claims) sets it.
    */
   sharedSource?: boolean;
+  /** Trusted editor terminal hook. Receives the fully prepared argv after all host validation and sandbox wrapping. */
+  launch?: (run: HostLaunch) => Promise<HostLaunchResult>;
 }
 
 /** A command in a container with its own egress network. */

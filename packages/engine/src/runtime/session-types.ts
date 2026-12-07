@@ -15,6 +15,7 @@ import type { NativeChatControls } from './claude-code.ts';
 import type { EdgeCheckSummary } from './edge-check.ts';
 import type { Helpers } from './helpers/index.ts';
 import type { HostApproval, HostApprovalPolicy, HostTrust } from './host-approval.ts';
+import type { CommitAttributionSource } from './git-identity.ts';
 import type { KnowledgeConfig } from './knowledge-service.ts';
 import type { OmsAccountControls } from './oms-account.ts';
 import type { ProviderControls } from './provider-controls.ts';
@@ -39,6 +40,36 @@ export interface HarnessTaskDefinition {
   snapshotPath?: string;
   testTimeoutMs?: number;
 }
+export interface ClientIo {
+  /** Absolute path inside the session root; returns the editor's buffer text. */
+  readTextFile?(path: string, signal?: AbortSignal): Promise<string>;
+  writeTextFile?(path: string, content: string, signal?: AbortSignal): Promise<void>;
+  /** Runs one fully prepared host argv (already Seatbelt-wrapped when the sandbox is on) in the editor's terminal. */
+  launch?(run: ClientLaunch): Promise<ClientLaunchResult>;
+  /** Approves a shell command before the host approval policy, including helper lanes and YOLO sessions. */
+  guardCommand?(
+    request: { command: string; toolCallId?: string; requester?: string },
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+}
+export interface ClientLaunch {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  toolCallId?: string;
+  onOutput?: (chunk: string) => void;
+  outputByteLimit?: number;
+}
+export interface ClientLaunchResult {
+  exitCode: number | null;
+  signal?: string | null;
+  output: string;
+  truncated: boolean;
+  timedOut?: boolean;
+}
+
 /** What a pinned task session and a folder chat are opened with alike. */
 export interface CommonSessionOptions {
   environment: HarnessEnvironment;
@@ -68,10 +99,18 @@ export interface CommonSessionOptions {
   knowledgeHint?: boolean;
   /** The Co-Authored-By trailer rule for commits the agent creates. Defaults on; false removes it. */
   coAuthorTrailer?: boolean;
+  /** Trusted CLI-shared-session attribution, read again for each turn and command. Never repository-controlled. */
+  commitAttribution?: CommitAttributionSource;
   /** The search_docs rule and the top task-matched doc snippets in the first user turn (headless). Defaults on whenever a knowledge credential exists. */
   knowledgeInject?: boolean;
+  /** Trusted RPC endpoint for chain reads and command environments. Absent means the session's local Surfpool. */
+  chainRpcUrl?: string;
+  /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
+  modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
+  /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
+  clientIo?: ClientIo;
 }
 export interface HarnessSessionOptions extends CommonSessionOptions {
   workspace: Workspace;
@@ -80,6 +119,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   endRunOnProposal?: boolean;
   /** Hold the first propose_done on a program change for a bounded edge-case pass (A3). Off by default. */
   edgeCheck?: boolean;
+  /** Headless no-progress continuations before stopping; Infinity disables that benchmark-hostile guard. */
+  maxNoProgressTurns?: number;
 }
 export interface HarnessVerification {
   itemId: string;
@@ -128,6 +169,8 @@ export interface ChatSessionOptions extends CommonSessionOptions {
   stateRoot: string;
   /** Start with YOLO on. */
   yolo?: boolean;
+  /** Let multiple threads in this process share the folder lease; other processes remain excluded. */
+  shareProcessLease?: boolean;
   /** Trusted host injection from the launching CLI; never repository-discovered. They load after the built-in extensions. */
   extensions?: readonly ExtensionFactory[];
   /** The tools those extensions register. The session's tool list drops any tool it does not name (`*` patterns allowed). */

@@ -155,7 +155,25 @@ function stripBundledScripts(directory) {
     if (existsSync(nested)) stripBundledScripts(nested);
   }
 }
+// The ACP SDK ships JSON schemas, a migration guide, type declarations and experimental protocol versions beside the
+// stable v1 entry point, which is the only one OMS imports. Nothing loads the rest at runtime.
+rmSync(join(stage, 'node_modules/@agentclientprotocol/sdk/schema'), { recursive: true, force: true });
+rmSync(join(stage, 'node_modules/@agentclientprotocol/sdk/MIGRATION_STABLE_UNSTABLE.md'), { force: true });
+pruneDeclarations(join(stage, 'node_modules/@agentclientprotocol/sdk/dist'));
+for (const unused of ['v2', 'nes', 'protocol-router.js'])
+  rmSync(join(stage, 'node_modules/@agentclientprotocol/sdk/dist', unused), { recursive: true, force: true });
 rmSync(join(stage, 'node_modules/@earendil-works/pi-coding-agent/docs/images'), { recursive: true, force: true });
+rmSync(join(stage, 'node_modules/@earendil-works/pi-coding-agent/examples/extensions/doom-overlay'), {
+  recursive: true,
+  force: true,
+});
+function pruneDeclarations(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) pruneDeclarations(path);
+    else if (entry.isFile() && entry.name.endsWith('.d.ts')) rmSync(path);
+  }
+}
 function pruneSourceMaps(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);

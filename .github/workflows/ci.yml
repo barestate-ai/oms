@@ -88,6 +88,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Check generated plugin assets and run plugin tests
+        run: |
+          node scripts/build-plugins.mjs --check
+          node --test plugins/claude-code/test/*.test.mjs
+          node --test plugins/codex/test/*.test.mjs
+
+      - name: Validate the Claude Code marketplace and plugin
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: |
+          npm exec --yes --package=@anthropic-ai/claude-code@2.1.332 -- claude plugin validate --strict .
+          npm exec --yes --package=@anthropic-ai/claude-code@2.1.332 -- claude plugin validate --strict plugins/claude-code
+
       - name: Install the pinned Surfpool
         run: node packages/cli/src/bin.ts doctor --install || true
 
@@ -120,6 +132,19 @@ jobs:
           npm install "$GITHUB_WORKSPACE"/.tmp/release/barestate-oms-*.tgz --ignore-scripts --no-audit --no-fund
           npx --no-install oms --version
           npx --no-install oms --help
+
+  production-audit:
+    name: Production dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: npm audit --omit=dev
 
   search-worker:
     name: Search Worker typecheck and test

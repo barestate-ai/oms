@@ -57,7 +57,7 @@ test('a framed pane inside a row layout draws its content once per frame', () =>
 
 function layout(pane: FileEditorPane, width: number, height: number): string[] {
   pane.view.updateLayout(pane.focus.render(width).length, height, () => {});
-  return pane.focus.render(width);
+  return [...pane.focus.render(width)];
 }
 
 test('the editor draws only the rows around its viewport and the cursor', () => {
@@ -79,18 +79,18 @@ test('the editor draws only the rows around its viewport and the cursor', () => 
   assert.equal(lines.filter((line) => line.includes(CURSOR_MARKER)).length, 1);
   assert.ok(lines.every((line) => visibleWidth(line) <= 30));
   pane.view.scrollTo(1500);
-  lines = pane.focus.render(30);
+  lines = [...pane.focus.render(30)];
   for (let row = 1500; row < 1510; row++)
     assert.equal(plain(lines[row]!), `${String(row + 1).padStart(4)} │line ${row}`);
 });
 
 test('an editor whose viewport outgrows the drawn rows asks for one more frame', () => {
-  const pane = createFileEditorPane(Array.from({ length: 3000 }, (_, n) => `line ${n}`).join('\n'), () => {});
   let requests = 0;
-  pane.view.updateLayout(pane.focus.render(30).length, 5, () => requests++);
+  const pane = createFileEditorPane(Array.from({ length: 3000 }, (_, n) => `line ${n}`).join('\n'), () => requests++);
+  pane.view.updateLayout(pane.focus.render(30).length, 5, () => {});
   pane.focus.render(30);
   requests = 0;
-  pane.view.updateLayout(3000, 200, () => requests++);
+  pane.view.updateLayout(3000, 200, () => {});
   assert.equal(requests, 1);
   const lines = pane.focus.render(30);
   for (let row = 0; row < 200; row++) assert.equal(plain(lines[row]!), `line ${row}`);
