@@ -223,6 +223,14 @@ export class OmsAcpAgent {
   async openSession(cwd: string, requestedSessionId?: string, mcpServers: unknown[] = []): Promise<SessionState> {
     if (!this.ctx) throw new Error('ACP client connection is not ready');
     const options = await this.sessionOptions(cwd, requestedSessionId);
+    if (requestedSessionId) {
+      const existing = this.sessions.get(requestedSessionId);
+      if (existing) {
+        if (existing.cwd !== options.folder.path)
+          throw RequestError.invalidParams({ sessionId: requestedSessionId }, 'Session belongs to a different project');
+        return existing;
+      }
+    }
     const connectors = createConnectors({ stateRoot: this.deps.stateRoot, folder: options.folder.path });
     let sessionId = requestedSessionId ?? '';
     const terminals = new Map<string, string>();
