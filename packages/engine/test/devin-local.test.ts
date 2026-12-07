@@ -452,6 +452,51 @@ test('Devin trajectories that name a different model are never settled at the re
   );
 });
 
+test('a charged step that names its model only in step.model_name verifies without a root default', async () => {
+  const trajectory = (stepModel: string, agent?: { model_name: string }) =>
+    JSON.stringify({
+      ...(agent ? { agent } : {}),
+      steps: [
+        {
+          source: 'agent',
+          model_name: stepModel,
+          metrics: { prompt_tokens: 110, completion_tokens: 20, cached_tokens: 10 },
+        },
+      ],
+    });
+  const run = async (exported: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'oms-devin-atif-'));
+    try {
+      const script = join(dir, 'devin');
+      writeFileSync(
+        script,
+        `#!${process.execPath}
+const fs=require('node:fs');const args=process.argv.slice(2),get=k=>args[args.indexOf(k)+1];
+if(args[0]==='auth'){process.exit(0)}
+fs.writeFileSync(get('--export'),${JSON.stringify(exported)});
+console.log('<<<OMS_REPLY_BEGIN>>>\\nok\\n<<<OMS_REPLY_END>>>');`,
+        { mode: 0o700 },
+      );
+      process.env.DEVIN_CLI = script;
+      clearDevinBinCache();
+      const { ledger, run: stream } = meteredDevinRun(`turn-atif-${Math.random()}`);
+      const events = await stream();
+      return { type: events.at(-1)?.type, accounting: ledger.snapshot().accounting };
+    } finally {
+      delete process.env.DEVIN_CLI;
+      clearDevinBinCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // Matching step model, no root default: valid receipt.
+  assert.deepEqual(await run(trajectory('swe-2-high')), { type: 'done', accounting: 'known' });
+  // Substituted step model even though the root default names the requested model: refused.
+  assert.deepEqual(await run(trajectory('claude-opus-5-high', { model_name: 'swe-2-high' })), {
+    type: 'error',
+    accounting: 'unknown',
+  });
+});
+
 test('generation model verification covers aliases, siblings, mixed receipts and missing identity', () => {
   const requested = 'swe-2-high';
   assert.equal(unverifiedGenerationModel(['swe-2-high'], requested, model), undefined);

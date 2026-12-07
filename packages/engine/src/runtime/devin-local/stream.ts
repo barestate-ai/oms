@@ -266,7 +266,6 @@ function parseUsage(raw: string): {
   let output = 0;
   let cacheRead = 0;
   let cacheWrite = 0;
-  let responseModel: string | undefined;
   const models = new Set<string>();
   try {
     const doc = JSON.parse(raw) as { agent?: unknown; steps?: unknown };
@@ -277,11 +276,13 @@ function parseUsage(raw: string): {
       if (metadata.is_user_input === true || step.source === 'user') continue;
       const native = record(metadata.metrics);
       const standard = record(step.metrics);
-      if (typeof metadata.generation_model === 'string') responseModel = metadata.generation_model;
-      if (Object.keys(native).length || Object.keys(standard).length)
-        models.add(typeof metadata.generation_model === 'string' ? metadata.generation_model : agentModel);
+      // Per step: native `generation_model`, then the ATIF `step.model_name`, then the trajectory default.
+      const stepModel = [metadata.generation_model, step.model_name, agentModel].find(
+        (candidate): candidate is string => typeof candidate === 'string' && candidate.trim() !== '',
+      );
+      if (Object.keys(native).length || Object.keys(standard).length) models.add(stepModel ?? '');
       if (Object.keys(native).length) {
-        const model = (responseModel ?? agentModel).toLowerCase();
+        const model = (stepModel ?? '').toLowerCase();
         const additive = model.includes('claude') || model.includes('fable') || model.includes('anthropic');
         const stepInput = numberField(native.input_tokens);
         const stepOutput = numberField(native.output_tokens);
