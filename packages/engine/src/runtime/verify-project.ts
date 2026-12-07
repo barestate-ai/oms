@@ -1,8 +1,8 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join, matchesGlob } from 'node:path';
+import { basename, delimiter, dirname, join, matchesGlob, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { encodeBase58 } from '@oms/core';
 import { hostSandbox, runOnHost } from '@oms/sandbox';
@@ -120,6 +120,53 @@ function programKeypairs(root: string): string[] {
   );
 }
 
+const MAX_GIT_POINTER_BYTES = 1024 * 1024;
+
+/** Text of a regular file Git would read (a link is followed, as Git does); anything else, or a file too big to trust, throws. */
+function readGitPointer(path: string): string {
+  const info = statSync(path);
+  if (!info.isFile() || info.size > MAX_GIT_POINTER_BYTES) throw new Error(`${path} is not a Git pointer file`);
+  return readFileSync(path, 'utf8');
+}
+
+/**
+ * Git control paths that run code outside the sandbox later (hooks, config's fsmonitor and aliases): the project's own `.git`
+ * even when it does not exist yet, any `.git` above it, and what each one resolves to (a link's target, the gitdir and
+ * commondir a linked worktree's `.git` file names). A `.git` this cannot account for refuses verification rather than
+ * leaving part of the control tree writable.
+ */
+function gitControlPaths(root: string): string[] {
+  const paths = new Set<string>([join(root, '.git')]);
+  for (let dir = root; ; dir = dirname(dir)) {
+    const control = join(dir, '.git');
+    if (lstatSync(control, { throwIfNoEntry: false })) {
+      paths.add(control);
+      const resolved = realpathSync(control);
+      paths.add(resolved);
+      if (!statSync(resolved).isDirectory()) {
+        // Only a gitdir file sitting at `.git` itself is read; a link to some other file could be anything, a key included.
+        if (!lstatSync(control).isFile())
+          throw new Error(`${control} is a link to a file or a special file, not a Git directory or gitdir file`);
+        const gitdir = /^gitdir: (.+)$/m.exec(readGitPointer(resolved))?.[1];
+        if (!gitdir) throw new Error(`${control} is neither a Git directory nor a gitdir file`);
+        const target = realpathSync(resolve(dirname(control), gitdir.trim()));
+        paths.add(target);
+        if (existsSync(join(target, 'commondir')))
+          paths.add(realpathSync(resolve(target, readGitPointer(join(target, 'commondir')).trim())));
+      }
+    }
+    if (dirname(dir) === dir) break;
+  }
+  return [...paths];
+}
+
+async function writeThrowawayKeypair(path: string): Promise<Buffer> {
+  const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  const publicKey = Buffer.from(x!, 'base64url');
+  await writeFile(path, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
+  return publicKey;
+}
+
 const clean = (text: string) =>
   stripVTControlCharacters(text)
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
@@ -139,6 +186,11 @@ const buildOutsideSandbox =
   'Build could not run inside the OMS sandbox (no network; writes only to target/ and Cargo.lock; toolchain installs and switches are blocked).';
 const buildRemedy =
   'Run the build yourself in a terminal (anchor build, or cargo build-sbf) to fetch dependencies and settle the Solana toolchain, then run verify again. OMS never runs project builds outside the sandbox.';
+
+const existingKeysBlocked = (keys: string[]) =>
+  `target/deploy already holds program keypairs (${keys.map((key) => basename(key)).join(', ')}); verification never lets project code read keys the project already had.`;
+const existingKeysRemedy =
+  'Move those keypair files out of target/deploy (do not delete them; they are the only copy of those private keys), run verify so the build generates throwaway keys, then move them back. Or run the tests yourself in a terminal.';
 
 const noDiagnosis = 'No Solana runtime error was recognized in the command output.';
 
@@ -211,6 +263,9 @@ export async function verifyProject(
     return ms;
   };
   let temp: string | undefined;
+  /** The project's root once target/deploy is known to hold no keypair of its own, and the keys its build then generated. */
+  let keysRoot: string | undefined;
+  let generatedKeys = new Map<string, number>();
   let backend: VerifierBackend | undefined;
   try {
     try {
@@ -230,6 +285,12 @@ export async function verifyProject(
       if (!anchor && !programs.length) return result('not a Solana project');
       const arch = checkToolchain(project).findings.find((finding) => finding.rule === 'arch');
       const command = overrideCommand(project.root);
+      // No project command may read a key the project already had, and one that could rename it (a custom verify command
+      // included) could read it under another name. Verification never replaces the keys (a program would land at another
+      // address) and never opens them: it asks the user to step aside.
+      const existingKeys = programKeypairs(project.root);
+      if (existingKeys.length) return result('fail', [existingKeysBlocked(existingKeys)], existingKeysRemedy);
+      keysRoot = project.root;
       const host = hostBackend();
       const { binary } = defaultHarnessEnvironment(options.surfpoolBinary, 'host');
       remaining();
@@ -240,9 +301,8 @@ export async function verifyProject(
       const wallet = join(temp, 'wallet.json');
       await Promise.all([mkdir(workDir, { mode: 0o700 }), mkdir(leaseDir, { mode: 0o700 })]);
       const pathEnv = await prepareHome(home);
-      const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-      const publicKey = Buffer.from(x!, 'base64url');
-      await writeFile(wallet, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
+      const publicKey = await writeThrowawayKeypair(wallet);
+      const protectedPaths = gitControlPaths(project.root);
       const env = {
         HOME: home,
         PATH: pathEnv,
@@ -262,7 +322,9 @@ export async function verifyProject(
               ...run,
               argv: spec.argv,
               surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
-              localProgramKeypairs: command ? undefined : programKeypairs(spec.codeRoot),
+              protectedPaths,
+              // Only the keys this run's build generated: a project that already had some is refused above.
+              localProgramKeypairs: command ? undefined : [...generatedKeys.keys()],
               env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
             };
           },
@@ -276,35 +338,41 @@ export async function verifyProject(
       const surf = await backend.surfnets.start(undefined);
       const rpc = loopbackRpc(host.rpcUrl(surf.port));
       await surf.call('surfnet_setAccount', [encodeBase58(publicKey), { lamports: 1_000_000_000_000 }]);
-      const build = await deps.runBuild({
-        argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
-        backend: 'host',
-        taskName,
-        phase: 'run',
-        mounts: {
-          projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
-          extraMounts: [],
-          readOnlyMounts: [],
-          volumes: [],
-          shadowMounts: [],
-        },
-        cwd: project.root,
-        // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
-        // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
-        // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
-        env: {
-          ...env,
-          HOME: homedir(),
-          CARGO_NET_OFFLINE: 'true',
-          SOLANA_RPC_URL: rpc,
-          SURFNET_RPC_URL: rpc,
-          ANCHOR_PROVIDER_URL: rpc,
-        },
-        // `target*`: cargo-build-sbf stages temporary directories beside target/.
-        writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
-        signal,
-        timeoutMs: remaining(),
-      });
+      const build = await deps
+        .runBuild({
+          argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
+          backend: 'host',
+          taskName,
+          phase: 'run',
+          mounts: {
+            projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
+            extraMounts: [],
+            readOnlyMounts: [],
+            volumes: [],
+            shadowMounts: [],
+          },
+          cwd: project.root,
+          // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
+          // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
+          // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
+          env: {
+            ...env,
+            HOME: homedir(),
+            CARGO_NET_OFFLINE: 'true',
+            SOLANA_RPC_URL: rpc,
+            SURFNET_RPC_URL: rpc,
+            ANCHOR_PROVIDER_URL: rpc,
+          },
+          // `target*`: cargo-build-sbf stages temporary directories beside target/.
+          writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
+          protectedPaths,
+          signal,
+          timeoutMs: remaining(),
+          // Whatever keys exist once the build ends are the ones it generated; the tests may open exactly these.
+        })
+        .finally(() => {
+          generatedKeys = new Map(programKeypairs(project.root).map((key) => [key, lstatSync(key).ino]));
+        });
       if (build.timedOut) timeout.abort(timeoutReason);
       remaining();
       if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
@@ -353,6 +421,14 @@ export async function verifyProject(
       try {
         await backend?.dispose();
       } finally {
+        // Every keypair now in target/deploy was generated by this run's build (none existed), so the next verification
+        // starts clean instead of refusing over the throwaway keys this one left.
+        // Only a key still the very file the build generated is removed; one a developer made meanwhile is never touched.
+        await Promise.all(
+          [...generatedKeys].map(async ([key, ino]) => {
+            if (lstatSync(key, { throwIfNoEntry: false })?.ino === ino) await rm(key, { force: true });
+          }),
+        );
         if (temp) await rm(temp, { recursive: true, force: true });
       }
     }
