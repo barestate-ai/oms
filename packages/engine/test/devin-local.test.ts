@@ -12,7 +12,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createAssistantMessageEventStream, normalizeContext, Type, type Api, type Model } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, normalizeContext, type Api, type Model } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createBudgetLedger } from '@oms/core';
 import { createDispatchAllocator } from '@oms/core/dispatch';
 import { clearDevinBinCache, findDevinBin, runDevin } from '../src/runtime/devin-local/cli.ts';

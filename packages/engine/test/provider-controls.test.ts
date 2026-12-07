@@ -127,12 +127,7 @@ test('Groq picker defaults to GPT OSS 20B and rejects retired catalog models', a
   const groq = f.controls.listModels().filter((model) => model.provider === 'groq');
   assert.deepEqual(
     groq.map((model) => model.id),
-    [
-      'openai/gpt-oss-20b',
-      'openai/gpt-oss-120b',
-      'openai/gpt-oss-safeguard-20b',
-      'qwen/qwen3.8-27b',
-    ],
+    ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'openai/gpt-oss-safeguard-20b', 'qwen/qwen3.8-27b'],
   );
   f.stored.set('groq', { type: 'api_key', key: 'synthetic-key' });
   await f.runtime.refresh({ allowNetwork: false });
