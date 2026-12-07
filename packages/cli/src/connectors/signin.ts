@@ -11,13 +11,14 @@ export interface DeviceInfo {
 
 const CODE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
 const URL_TEXT = /https:\/\/[^\s'"<>)]+/g;
+const COMPLETE_URL_TEXT = /https:\/\/[^\s'"<>)]+(?=[\s'"<>)])/g;
 
 /** The code and the address from what the tool printed. The address must be https on the expected host; nothing else is kept. */
-export function parseDeviceInfo(output: string, host: string): DeviceInfo {
+export function parseDeviceInfo(output: string, host: string, streaming = false): DeviceInfo {
   const info: DeviceInfo = {};
   const code = CODE.exec(output)?.[1];
   if (code) info.code = code;
-  for (const candidate of output.match(URL_TEXT) ?? []) {
+  for (const candidate of output.match(streaming ? COMPLETE_URL_TEXT : URL_TEXT) ?? []) {
     try {
       const url = new URL(candidate);
       if (url.username || url.password) continue;
@@ -56,8 +57,9 @@ const WAIT_FOR_CODE_MS = 20_000;
 const WAIT_FOR_PERSON_MS = 5 * 60_000;
 
 /**
- * Run `<program> auth login --web` on the host and hand its code and address to `show`. The tool opens the browser itself
- * once it is told to continue; its credentials go to its own store, never to OMS. Escape (the signal) stops it.
+ * Run `<program> auth login --web` on the host and hand its code and address to `show`. Its stdio is pipes, not a
+ * terminal, so gh only prints the address and never opens a browser: the caller opens it (glab --web opens its own).
+ * The credentials go to the tool's own store, never to OMS. Escape (the signal) stops it.
  */
 export function signInWithCli(options: {
   program: string;
@@ -78,8 +80,7 @@ export function signInWithCli(options: {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...(options.env ?? process.env), NO_COLOR: '1', GH_PROMPT_DISABLED: '' },
     });
-    let seen = '';
-    let last = '';
+    const info: DeviceInfo = {};
     let continued = false;
     let finished = false;
     const finish = (outcome: SignInOutcome) => {
@@ -96,24 +97,30 @@ export function signInWithCli(options: {
     const overall = setTimeout(() => finish('timeout'), options.waitForPersonMs ?? WAIT_FOR_PERSON_MS);
     options.signal.addEventListener('abort', onAbort, { once: true });
     child.stdin?.on('error', () => {});
-    const onData = (chunk: unknown) => {
-      seen = (seen + String(chunk)).slice(-4000);
-      const info = parseDeviceInfo(seen, options.host);
-      if (!info.code && !info.url) return;
-      clearTimeout(noCode);
-      if (JSON.stringify(info) !== last) {
-        last = JSON.stringify(info);
-        options.show(info);
-      }
-      // gh waits for Enter before it opens the browser.
-      if (info.code && !continued) {
-        continued = true;
-        child.stdin?.write('\n');
-      }
+    const readStream = (stream: EventEmitter | null) => {
+      let seen = '';
+      stream?.on('data', (chunk: unknown) => {
+        if (finished) return;
+        seen = (seen + String(chunk)).slice(-4000);
+        const next = parseDeviceInfo(seen, options.host, true);
+        const code = info.code ?? next.code;
+        const url = info.url ?? next.url;
+        if (code !== info.code || url !== info.url) {
+          if (code) info.code = code;
+          if (url) info.url = url;
+          clearTimeout(noCode);
+          options.show({ ...info });
+        }
+        // gh on a terminal waits for Enter here; without one it does not, and the extra line is harmless.
+        if (info.code && !continued) {
+          continued = true;
+          child.stdin?.write('\n');
+        }
+      });
     };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
+    readStream(child.stdout);
+    readStream(child.stderr);
     child.on('error', () => finish('missing'));
-    child.on('close', (code) => finish(code === 0 ? 'done' : last ? 'failed' : 'manual'));
+    child.on('close', (code) => finish(code === 0 ? 'done' : info.code || info.url ? 'failed' : 'manual'));
   });
 }

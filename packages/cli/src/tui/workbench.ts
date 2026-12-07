@@ -11,10 +11,17 @@ import {
   type TuiMouseEventResult,
 } from '@earendil-works/pi-tui';
 import type { TaskFileAccess } from '@oms/engine';
-import { createFileEditorPane, type ChangeMark, type EditorClipboard, type FileEditorPane } from './file-editor.ts';
+import {
+  createFileEditorPane,
+  type ChangeMark,
+  type CopyOnSelect,
+  type EditorClipboard,
+  type FileEditorPane,
+} from './file-editor.ts';
 import { colorBg, colorText, type OmsTheme } from './theme.ts';
 import { displayText } from './transcript.ts';
 import type { FileDocument } from './document.ts';
+import { cleanPaste, pasteOnOneRow } from './line-input.ts';
 import { languageOf, LANGUAGE_NAMES, type Language } from './syntax.ts';
 import { TabStrip, type TabItem } from './tabs.ts';
 import { verticalRule } from './rules.ts';
@@ -50,6 +57,8 @@ export interface WorkbenchOptions {
   /** The project's absolute host root, removed from any message so a path from the user's machine never shows. */
   root?: string;
   clipboard?: EditorClipboard;
+  /** Text selected with the mouse in a code pane (a drag, or a double or triple click). Not used by the prompts. */
+  copyOnSelect?: CopyOnSelect;
   /** Gutter marks for a file's changed lines, by 0-based row. */
   marks?: (path: string) => ReadonlyMap<number, ChangeMark> | undefined;
   /** A file became the active one in its tab (not for reports). */
@@ -64,6 +73,8 @@ export interface WorkbenchOptions {
   welcome?: () => readonly WelcomeAction[];
 }
 type Mode = 'editor' | 'new' | 'find' | 'replace-find' | 'replace-with' | 'close';
+/** How long the close question ignores keys after it comes up, so typing that ran on does not answer it. */
+const CLOSE_GUARD_MS = 500;
 
 function label(value: string, limit = 1000): string {
   return displayText(value, limit).replace(/[\r\n]/g, ' ');
@@ -88,6 +99,7 @@ export class WorkbenchPane {
   private disposed = false;
   private mode: Mode = 'editor';
   private closing: OpenBuffer | undefined;
+  private closeAskedAt = 0;
   private pendingReport: OpenBuffer | undefined;
   private readonly lifetime = new AbortController();
   private openGeneration = 0;
@@ -306,6 +318,7 @@ export class WorkbenchPane {
       readOnly,
       lineNumbers: true,
       requestFocus: () => this.pointerEditor(side),
+      copyOnSelect: this.options.copyOnSelect,
       code: {
         theme: this.options.theme,
         language: () => buffer()?.language,
@@ -744,6 +757,8 @@ export class WorkbenchPane {
       const buffer = this.closing;
       const key = data.toLowerCase();
       if (!buffer || buffer.saving) return;
+      // Ctrl+W also deletes a word in the composer: letters typed on right after it must not throw the edits away.
+      if (Date.now() - this.closeAskedAt < CLOSE_GUARD_MS && !matchesKey(data, 'ctrl+s')) return;
       if (key === 'd') this.removeBuffer(buffer);
       else if (key === 's' || matchesKey(data, 'enter') || matchesKey(data, 'ctrl+s')) {
         this.mode = 'editor';
@@ -755,10 +770,16 @@ export class WorkbenchPane {
       }
       return;
     }
+    // The find, replace and new-file prompts are one row tall: a line break would hide what follows it and search for
+    // text on two lines. Shift+Enter does nothing there (Alt+Enter keeps replace all), and a paste lands on one line.
+    if (this.modal) {
+      if (matchesKey(data, 'shift+enter') || (matchesKey(data, 'alt+enter') && this.mode !== 'replace-with')) return;
+      // A file path loses spaces and tabs at its ends; a search or replacement keeps them.
+      data = this.mode === 'new' ? cleanPaste(data) : pasteOnOneRow(data);
+    }
     if (this.mode === 'new') {
       if (matchesKey(data, 'enter')) this.newFile(this.prompt.document.text);
-      else if (matchesKey(data, 'shift+enter') || /[\r\n]/.test(data))
-        this.tell('A file path must fit on one line.', 'warning');
+      else if (/[\r\n]/.test(data)) this.tell('A file path must fit on one line.', 'warning');
       else this.prompt.focus.handleInput?.(data);
       return;
     }
@@ -780,6 +801,8 @@ export class WorkbenchPane {
       return;
     }
     if (matchesKey(data, 'ctrl+w')) {
+      // Asked from the keyboard, mid-typing perhaps: a close question holds off the next keys for a moment.
+      this.closeAskedAt = Date.now();
       this.closeBuffer();
       return;
     }

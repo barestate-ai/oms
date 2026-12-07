@@ -7,6 +7,24 @@ const supportedApis: Record<string, true> = {
   'openai-codex-responses': true,
 };
 const costFields = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+
+export const TINKER_INKLING_FREE_ROUTE = {
+  provider: 'tinker-inkling',
+  id: 'thinkingmachines/Inkling-2-Mini:peft:65536:free',
+  api: 'openai-completions',
+  baseUrl: 'https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1',
+} as const;
+
+export function isTinkerInklingFreeRoute(model: Pick<Model<Api>, 'provider' | 'id' | 'api' | 'baseUrl'>): boolean {
+  const route = TINKER_INKLING_FREE_ROUTE;
+  return (
+    model.provider === route.provider &&
+    model.id === route.id &&
+    model.api === route.api &&
+    model.baseUrl === route.baseUrl
+  );
+}
+
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -19,6 +37,12 @@ function priced(rates: ModelCostRates): boolean {
   );
 }
 function pricingKnown(model: Model<Api>): boolean {
+  if (
+    isTinkerInklingFreeRoute(model) &&
+    !model.cost?.tiers?.length &&
+    costFields.every((field) => model.cost?.[field] === 0)
+  )
+    return true;
   return priced(model.cost) && (model.cost.tiers ?? []).every((tier) => count(tier.inputTokensAbove) && priced(tier));
 }
 
@@ -80,12 +104,16 @@ export function normalizePiUsage(
   // Same partition/tier rule as Pi calculateCost, avoiding dollar round-trips before integer rounding.
   const longWrite = usage.cacheWrite1h ?? 0;
   const spec = curatedSpec(model);
+  const free = isTinkerInklingFreeRoute(model);
+  const trusted = usage as Usage & { exactSpendMicroUsd?: unknown; exactTokens?: unknown };
+  const exactSpend = count(trusted.exactSpendMicroUsd) ? trusted.exactSpendMicroUsd : undefined;
   if (
-    Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
-    (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
-    (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
-    (usage.cacheRead > 0 && rates.cacheRead === 0) ||
-    (usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free')
+    exactSpend === undefined &&
+    (Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
+      (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
+      (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
+      (!free && usage.cacheRead > 0 && rates.cacheRead === 0) ||
+      (!free && usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free'))
   )
     return null;
   const calculated =
@@ -96,8 +124,16 @@ export function normalizePiUsage(
     rates.input * 2 * longWrite;
   const reported = usage.cost?.total;
   if (typeof reported !== 'number' || !Number.isFinite(reported) || reported < 0) return null;
-  const spendMicroUsd = Math.ceil(Math.max(calculated, reported * 1_000_000));
-  return count(spendMicroUsd) ? { tokens, spendMicroUsd } : null;
+  // Trusted managed transports attach exact multi-phase control-plane totals after validation.
+  if (
+    (trusted.exactSpendMicroUsd !== undefined && !count(trusted.exactSpendMicroUsd)) ||
+    (trusted.exactTokens !== undefined && !count(trusted.exactTokens))
+  )
+    return null;
+  const spendMicroUsd =
+    trusted.exactSpendMicroUsd ?? (free ? 0 : Math.ceil(Math.max(calculated, reported * 1_000_000)));
+  const totalTokens = trusted.exactTokens ?? tokens;
+  return count(spendMicroUsd) && count(totalTokens) ? { tokens: totalTokens, spendMicroUsd } : null;
 }
 
 /** The output cap a request to this model carries: the session cap lowered to the model's own maximum, never raised. */
@@ -137,7 +173,9 @@ export function modelReservationBound(
   const inputRate = Math.max(...rates.flatMap((rate) => [rate.input, rate.cacheRead, rate.cacheWrite, rate.input * 2]));
   const outputRate = Math.max(...rates.map((rate) => rate.output));
   const tokens = inputTokens + outputTokens;
-  const spendMicroUsd = Math.ceil(inputTokens * inputRate + outputTokens * outputRate);
+  const spendMicroUsd = isTinkerInklingFreeRoute(model)
+    ? 0
+    : Math.ceil(inputTokens * inputRate + outputTokens * outputRate);
   return count(tokens) && count(spendMicroUsd) ? { tokens, spendMicroUsd } : null;
 }
 

@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import {
   configuredBackend,
   createTask,
@@ -16,8 +17,9 @@ import {
   type Workspace,
 } from '@oms/engine';
 import { DEFAULT_BUDGET_CAPS } from '@oms/core';
-import { runInteractiveHarness } from './interactive.ts';
+import { coAuthorTrailerSetting, runInteractiveHarness } from './interactive.ts';
 import { runHeadlessHarness } from './headless.ts';
+import { runHeadlessTask } from './headless.ts';
 
 interface CommandFlags {
   values: Map<string, string>;
@@ -102,10 +104,11 @@ export const headlessCaps = (parsed: CommandFlags & LaunchOptions) => ({
   wallClockMs: parsed.values.has('--minutes') ? parsed.caps.wallClockMs : 40 * 60_000,
 });
 
-/** Claude Code constructs its own request, so a serialized-input token cap cannot be enforced. */
+/** Claude Code constructs its own request. A trusted caller can omit the default byte cap without overriding an explicit cap. */
 export function headlessInputTokens(
   parsed: Pick<CommandFlags, 'values'>,
   provider: string | undefined,
+  useProviderContextWindow = false,
 ): number | undefined {
   if (provider === 'claude-code') {
     if (parsed.values.has('--input-tokens'))
@@ -114,6 +117,7 @@ export function headlessInputTokens(
       );
     return undefined;
   }
+  if (!parsed.values.has('--input-tokens') && useProviderContextWindow) return undefined;
   return Math.min(integer(parsed.values.get('--input-tokens'), 65_536, '--input-tokens'), 1_000_000);
 }
 
@@ -138,7 +142,12 @@ function selectedTask(workspace: Workspace, taskId: string | undefined) {
 export async function runHarnessCommand(
   command: string,
   args: string[],
-  runtime: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock'> = {},
+  {
+    useProviderContextWindow,
+    ...runtime
+  }: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock' | 'maxNoProgressTurns'> & {
+    useProviderContextWindow?: boolean;
+  } = {},
 ): Promise<number> {
   if (command === 'workspace') {
     const parsed = flags(args, ['--ignore', '--state-root']);
@@ -218,6 +227,9 @@ export async function runHarnessCommand(
         '--model',
         '--headless',
         '--json-out',
+        '--json-events',
+        '--resume',
+        '--task-id',
         '--knowledge',
         '--knowledge-hint',
         '--knowledge-inject',
@@ -230,6 +242,7 @@ export async function runHarnessCommand(
       ],
       [
         '--headless',
+        '--json-events',
         '--knowledge',
         '--knowledge-hint',
         '--knowledge-inject',
@@ -241,21 +254,61 @@ export async function runHarnessCommand(
     const headless = parsed.values.has('--headless');
     const approval = parsed.values.get('--host-approval') ?? 'deny';
     if (approval !== 'deny' && approval !== 'allow') throw new Error('--host-approval must be deny or allow');
-    if (headless && ['--task', '--provider', '--model', '--json-out'].some((key) => !parsed.values.has(key))) {
+    const taskOption = parsed.values.get('--task');
+    const taskPath = taskOption === undefined ? undefined : resolve(taskOption);
+    const headlessTaskFile = headless && taskPath !== undefined && existsSync(taskPath) && statSync(taskPath).isFile();
+    if (headless && !taskOption) throw new Error('Headless requires --task');
+    if (headless && headlessTaskFile && !parsed.values.has('--json-events')) {
+      throw new Error('A headless task file requires --json-events');
+    }
+    if (
+      headless &&
+      !headlessTaskFile &&
+      ['--provider', '--model', '--json-out'].some((key) => !parsed.values.has(key))
+    ) {
       throw new Error('Headless requires --task, --provider, --model and --json-out');
     }
     if (!headless && (!process.stdin.isTTY || !process.stdout.isTTY))
       throw new Error('Run OMS in an interactive terminal');
     if (!headless && parsed.values.has('--json-out')) throw new Error('--json-out requires --headless');
+    if ((!headless || !headlessTaskFile) && parsed.values.has('--json-events'))
+      throw new Error('--json-events requires --headless --task <file>');
+    if ((!headless || !headlessTaskFile) && parsed.values.has('--resume'))
+      throw new Error('--resume requires --headless --task <file>');
     const provider = parsed.values.get('--provider');
     const model = parsed.values.get('--model');
     if (!!provider !== !!model) throw new Error('Provide --provider and --model together');
-    const inputTokens = headless || provider === 'claude-code' ? headlessInputTokens(parsed, provider) : undefined;
+    const inputTokens =
+      headless || provider === 'claude-code'
+        ? headlessInputTokens(parsed, provider, useProviderContextWindow)
+        : undefined;
+    if (headless && headlessTaskFile) {
+      const inputTokens = headlessInputTokens(parsed, provider);
+      return runHeadlessTask({
+        folder: resolve(parsed.values.get('--workspace') ?? process.cwd()),
+        stateRoot: resolve(parsed.values.get('--state-root') ?? join(homedir(), '.oms')),
+        environment: defaultHarnessEnvironment(
+          parsed.values.get('--surfpool-binary'),
+          configuredBackend(parsed.values.get('--sandbox')),
+        ),
+        caps: headlessCaps(parsed),
+        maxOutputTokens: parsed.maxOutputTokens,
+        ...(inputTokens === undefined ? {} : { maxInputTokens: inputTokens }),
+        taskFile: taskPath,
+        ...(parsed.values.has('--task-id') ? { taskId: parsed.values.get('--task-id')! } : {}),
+        ...(parsed.values.has('--resume') ? { resume: parsed.values.get('--resume')! } : {}),
+        ...(provider && model ? { modelSelection: { provider, id: model } } : {}),
+        ...(runtime.modelRuntime ? { modelRuntime: runtime.modelRuntime } : {}),
+        ...(runtime.clock ? { clock: runtime.clock } : {}),
+        web: parsed.values.has('--web') && !parsed.values.has('--no-web'),
+      });
+    }
     const workspace = openWorkspace(
       resolve(parsed.values.get('--workspace') ?? process.cwd()),
       stateOptions(parsed.values),
     );
     const task = selectedTask(workspace, parsed.values.get('--task'));
+    const stateRoot = dirname(dirname(workspace.stateDir));
     const sessionId = parsed.values.get('--session');
     // Benchmark cells pin their reference setup with --knowledge (token from the trusted environment, the hint and primer only as flagged).
     // Every other run resolves it in the session: OMS_KNOWLEDGE_URL plus OMS_KNOWLEDGE_TOKEN, else the signed-in account.
@@ -293,6 +346,7 @@ export async function runHarnessCommand(
             ...(parsed.values.has('--knowledge-inject') ? { knowledgeInject: true } : {}),
           }),
       ...(parsed.values.has('--edge-check') ? { edgeCheck: true } : {}),
+      coAuthorTrailer: coAuthorTrailerSetting(stateRoot) === 'on',
     };
     // Headless (the bench runner, CI) is offline unless --web asks; the bench runner never passes it.
     if (headless)

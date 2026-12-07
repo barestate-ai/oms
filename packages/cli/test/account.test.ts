@@ -129,9 +129,10 @@ test('account refresh restores the email from a persisted credential after resta
   assert.match(pane.body.render(120).join('\n'), /Signed in as person@example\.test/);
 });
 
-test('device login displays code/link and escape cancels its pending operation', async () => {
+test('device login displays code/link, Ctrl+X copies the code, and escape cancels its pending operation', async () => {
   let signal: AbortSignal | undefined;
   let closed = false;
+  const copied: string[] = [];
   const pane = new AccountPane(
     {
       snapshot: () => ({ state: 'signed-out', origin: 'https://oms.barestate.xyz' }),
@@ -157,14 +158,50 @@ test('device login displays code/link and escape cancels its pending operation',
         closed = true;
         pane.dispose();
       },
+      copy: async (text) => void copied.push(text),
     },
   );
   await setImmediate();
   const screen = pane.body.render(100).join('\n');
   assert.match(screen, /ABCD-EFGH/);
   assert.match(screen, /https:\/\/oms.barestate.xyz\/device/);
+  pane.handleInput('\x18');
+  await setImmediate();
+  assert.deepEqual(copied, ['ABCD-EFGH']);
+  assert.match(pane.body.render(100).join('\n'), /Code copied/);
   pane.handleInput('\x1b');
   await setImmediate();
+  assert.equal(signal?.aborted, true);
+  assert.equal(closed, true);
+});
+
+test('Ctrl+C cancels a pending device login and closes the pane, as Esc does', async () => {
+  let signal: AbortSignal | undefined;
+  let closed = false;
+  const pane = new AccountPane(
+    {
+      snapshot: () => ({ state: 'signed-out', origin: 'https://oms.barestate.xyz' }),
+      async refresh() {},
+      async logout() {
+        return { serverRevoked: false };
+      },
+      async login(_interaction, active) {
+        signal = active;
+        await new Promise<void>((resolve) => active.addEventListener('abort', () => resolve(), { once: true }));
+      },
+    },
+    {
+      mode: 'login',
+      theme: () => getTheme('gruvbox')!,
+      render() {},
+      close() {
+        closed = true;
+        pane.dispose();
+      },
+    },
+  );
+  await setImmediate();
+  pane.handleInput('\x03');
   assert.equal(signal?.aborted, true);
   assert.equal(closed, true);
 });

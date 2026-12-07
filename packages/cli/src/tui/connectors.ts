@@ -17,6 +17,7 @@ import { builtinRows, type BuiltinRow } from '../connectors/detect.ts';
 import { accessLabel, statusChips, type ConnectorRow, type Connectors } from '../connectors/runtime.ts';
 import type { DeviceInfo } from '../connectors/signin.ts';
 import type { SidebarSection } from './explorer.ts';
+import { browserReachable } from './open-url.ts';
 import type { StatusChip } from './status-row.ts';
 import { colorText, type OmsTheme, type ThemeRole } from './theme.ts';
 import { displayText } from './transcript.ts';
@@ -26,6 +27,22 @@ interface ConnectorsOptions {
   bodyRows?(): number;
   render(): void;
   close(): void;
+  /** Opens a sign-in address in the browser: false when it was not tried; `failed` runs when it could not start. */
+  openUrl?(url: string, failed: () => void): boolean;
+  /** Whether a browser on this machine is in front of the person; false over SSH. Defaults to `browserReachable`. */
+  reachable?(): boolean;
+  /** Writes copied text (a command, a code or a link). The system clipboard by default. */
+  copy?(text: string): Promise<void>;
+}
+
+/** The port of a sign-in's loopback redirect (http://127.0.0.1:<port>/…): a browser on another computer needs it forwarded. */
+function loopbackPort(url: string): string | undefined {
+  try {
+    const redirect = new URL(new URL(url).searchParams.get('redirect_uri') ?? '');
+    if (redirect.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(redirect.hostname))
+      return redirect.port || undefined;
+  } catch {}
+  return undefined;
 }
 
 /** What the row's mark says: ● ready, ◐ needs a sign-in or a step, ○ off or not here, ✕ not working. */
@@ -110,7 +127,8 @@ export class ConnectorsPane {
   private message = '';
   private builtins: BuiltinRow[] = [];
   private checking = false;
-  private flow: { id: ConnectorId; controller: AbortController; info?: DeviceInfo; label: string } | undefined;
+  private flow:
+    { id: ConnectorId; controller: AbortController; info?: DeviceInfo; label: string; opened?: boolean } | undefined;
   private hits: Array<{ y: number; id: ConnectorId }> = [];
   private disposed = false;
   private readonly unsubscribe: () => void;
@@ -132,7 +150,8 @@ export class ConnectorsPane {
           colorText(
             this.options.theme(),
             'muted',
-            this.flow ? 'Waiting for you to finish in the browser · Esc cancel' : this.message || ' ',
+            // During a sign-in, a copy or browser notice shows in place of the waiting line.
+            this.message || (this.flow ? 'Waiting for you to finish in the browser · Esc cancel' : ' '),
           ),
           width,
           '',
@@ -229,12 +248,26 @@ export class ConnectorsPane {
   private async signIn(row: ConnectorRow): Promise<void> {
     const controller = new AbortController();
     this.flow = { id: row.spec.id, controller, label: row.spec.label };
+    this.message = '';
     this.refresh();
     try {
       const result = await this.connectors.signIn(row.spec.id, {
         signal: controller.signal,
         show: (info) => {
-          if (this.flow) this.flow.info = info;
+          const flow = this.flow;
+          if (!flow) return;
+          // A hosted connector's page opens here. gh, run without a terminal, only prints its address and never opens
+          // a browser, so its page opens here too, once its code (printed first) is on screen. glab --web opens its own.
+          const opens = row.spec.kind === 'mcp-remote' || (row.spec.program === 'gh' && !!info.code);
+          if (opens && info.url && flow.opened === undefined)
+            flow.opened =
+              this.options.openUrl?.(info.url, () => {
+                if (this.flow !== flow) return;
+                flow.opened = false;
+                // With a code, Ctrl+X copies the code rather than the link.
+                this.say(`Couldn't open a browser · open the link yourself${info.code ? '' : ' (Ctrl+X copies it)'}`);
+              }) ?? false;
+          flow.info = info;
           this.refresh();
         },
       });
@@ -251,23 +284,31 @@ export class ConnectorsPane {
     }
   }
 
-  private async copy(text: string, done: string): Promise<void> {
+  private async copy(text: string, done: string, failed = `Copy is not available here. Run: ${text}`): Promise<void> {
     try {
-      await copyToClipboard(text);
+      await (this.options.copy ?? copyToClipboard)(text);
       this.say(done);
     } catch {
-      this.say(`Copy is not available here. Run: ${text}`);
+      this.say(failed);
     }
   }
 
   handleInput(data: string): void {
     if (this.disposed || isKeyRelease(data)) return;
+    // Ctrl+C backs out as Esc does, like pi's own lists, instead of arming quit behind the panel.
+    const cancel = matchesKey(data, 'escape') || matchesKey(data, 'ctrl+c');
     if (this.flow) {
-      if (matchesKey(data, 'escape')) this.flow.controller.abort();
+      if (cancel) this.flow.controller.abort();
       else if (matchesKey(data, 'ctrl+x')) {
         const info = this.flow.info;
         const text = info?.code ?? info?.url;
-        if (text) void this.copy(text, info?.code ? 'Code copied.' : 'Link copied.');
+        // A one-time code or a link is not something to run: if the copy fails, it is selected by hand.
+        if (text)
+          void this.copy(
+            text,
+            info?.code ? 'Code copied.' : 'Link copied.',
+            `Couldn't copy · select the ${info?.code ? 'code' : 'link'} to copy it`,
+          );
       }
       return;
     }
@@ -282,7 +323,7 @@ export class ConnectorsPane {
       this.refresh();
     };
     const row = rows[index]!;
-    if (matchesKey(data, 'escape')) this.options.close();
+    if (cancel) this.options.close();
     else if (matchesKey(data, 'up')) move(index - 1);
     else if (matchesKey(data, 'down')) move(index + 1);
     else if (matchesKey(data, 'home')) move(0);
@@ -346,8 +387,12 @@ export class ConnectorsPane {
       this.refresh();
       return { handled: true };
     }
+    // A press on a connector row starts its click; anywhere else it starts a text selection, so the descriptions,
+    // commands and messages can be copied.
     if (event.type !== 'click' || event.button !== 'left')
-      return event.type === 'press' ? { handled: true } : undefined;
+      return event.type === 'press' && event.button === 'left' && this.hits.some((hit) => hit.y === event.y)
+        ? { handled: true }
+        : undefined;
     const hit = this.hits.find((candidate) => candidate.y === event.y);
     if (!hit) return { handled: true };
     this.selected = hit.id;
@@ -441,17 +486,33 @@ export class ConnectorsPane {
     const lines = [...wrap('foreground', `Sign in to ${flow.label}`), ''];
     const info = flow.info;
     if (info?.url) {
+      // With a one-time code, Ctrl+X copies the code, so the heading says so.
+      const heading = info.code
+        ? flow.opened
+          ? 'Opened in your browser: enter the code below there · Ctrl+X copies the code'
+          : 'Open the sign-in page, then enter the code below · Ctrl+X copies the code'
+        : flow.opened
+          ? 'Opened in your browser · Ctrl+X copies the link'
+          : 'Open the sign-in page · Ctrl+X copies the link';
+      lines.push(hyperlink(truncateToWidth(colorText(theme, 'accent', heading), width, ''), info.url));
+      // Every row of the address carries the link, so a click opens it and a selection copies it whole.
       lines.push(
-        hyperlink(
-          truncateToWidth(colorText(theme, 'accent', 'Open the sign-in page · Ctrl+X copies the link'), width, ''),
-          info.url,
-        ),
+        ...wrapTextWithAnsi(colorText(theme, 'muted', hyperlink(displayText(info.url, 2000), info.url)), width),
       );
-      lines.push(...wrap('muted', info.url));
+      // The page sends the browser back to a port on this machine; from another computer that needs a tunnel.
+      const port = loopbackPort(info.url);
+      if (port && !(this.options.reachable?.() ?? browserReachable()))
+        lines.push(
+          ...wrap(
+            'muted',
+            `On another computer? Forward the port first: ssh -L ${port}:127.0.0.1:${port} <this machine>`,
+          ),
+        );
     }
     if (info?.code) lines.push('', ...wrap('foreground', `Code: ${info.code}`));
     if (!info) lines.push(...wrap('muted', 'Starting the sign-in…'));
-    else
+    // The warning is about one-time codes; a hosted sign-in has none.
+    else if (info.code)
       lines.push(
         '',
         ...wrap(

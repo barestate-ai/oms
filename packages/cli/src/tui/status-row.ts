@@ -245,7 +245,8 @@ export function statusHints(state: HintState): readonly Hint[] {
   if (state.drafting && state.focus === 'input' && state.view === 'harness')
     return [
       ['enter', 'send'],
-      ['shift+enter', 'new line'],
+      // tmux passes Shift+Enter on as a plain Enter unless its extended keys are on; Alt+Enter always works.
+      [process.env.TMUX ? 'alt+enter' : 'shift+enter', 'new line'],
       ['ctrl+q', 'quit'],
     ];
   return [

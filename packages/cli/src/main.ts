@@ -5,13 +5,14 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
+import { addAbortSignal } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { configuredBackend, defaultHarnessEnvironment, omsCommand } from '@oms/engine';
 import { runHarnessCommand } from './harness.ts';
 import { toolchainCommand } from './toolchain.ts';
 import { runReviewCommand } from './review.ts';
-import { checkLocalPrerequisites, omsHome, startLocal } from '../../../scripts/start-local.ts';
+import { checkLocalPrerequisites, joinLocal, omsHome, startLocal } from '../../../scripts/start-local.ts';
 import { runUpdate, updateDeps, updateNotice } from './update.ts';
 import { runExec } from './exec.ts';
 import { COMMANDS, commandHelp, suggestCommand, wantsHelp } from './help.ts';
@@ -40,6 +41,7 @@ const HELP = `oms · Solana coding agent
   ${omsCommand()} program <name>  Look up a Solana program or instruction
   ${omsCommand()} mcp             Serve Solana tools over MCP stdio
   ${omsCommand()} sessions        Folders with saved conversations
+  ${omsCommand()} join <link>     Open a session a teammate shared with /share
   ${omsCommand()} login           Sign in to your Oh My Sol account
   ${omsCommand()} update          Update to the latest release (--check to only look)
   ${omsCommand()} --version       Print the version
@@ -81,6 +83,7 @@ Commands:
   review      Run a local offline Phase A security review
   error       Name a custom program error from the built-in tables and local IDLs
   sessions    List folders with saved conversations (--prune removes state of deleted ones)
+  join        Take a copy of a session a teammate shared with /share, and open it here
   config      Show where settings and state are kept
   login       Sign in to your account (also: logout, whoami)
   completion  Print a bash, zsh or fish completion script
@@ -167,21 +170,33 @@ try {
     process.exitCode = await runUpdate(rest, updateDeps(fileURLToPath(installRoot), version()));
   } else if (cmd === undefined || cmd === 'start' || (cmd.startsWith('--') && cmd !== '--help')) {
     const notice = updateNotice(version());
-    await startLocal(cmd === undefined || cmd === 'start' ? rest : [cmd, ...rest]);
-    const newer = notice();
+    let newer: string | undefined;
+    try {
+      await startLocal(cmd === undefined || cmd === 'start' ? rest : [cmd, ...rest]);
+    } finally {
+      newer = notice();
+    }
     if (newer) console.log(newer);
   } else if (cmd === 'exec') {
     const stop = new AbortController();
-    process.once('SIGINT', () => stop.abort());
-    process.exitCode = await runExec(rest, {
-      folder: process.cwd(),
-      stateRoot: omsHome(),
-      prepare: (environment) => checkLocalPrerequisites(environment, (text) => void process.stderr.write(text)),
-      readStdin: () => text(process.stdin),
-      out: log,
-      note: fail,
-      signal: stop.signal,
-    });
+    const interrupt = () => stop.abort();
+    process.on('SIGINT', interrupt);
+    try {
+      process.exitCode = await runExec(rest, {
+        folder: process.cwd(),
+        stateRoot: omsHome(),
+        prepare: (environment, signal) =>
+          checkLocalPrerequisites(environment, (text) => void process.stderr.write(text), signal),
+        readStdin: (signal) => text(signal ? addAbortSignal(signal, process.stdin) : process.stdin),
+        out: log,
+        note: fail,
+        signal: stop.signal,
+      });
+    } finally {
+      process.off('SIGINT', interrupt);
+    }
+  } else if (cmd === 'join') {
+    process.exitCode = await joinLocal(rest);
   } else if (cmd === 'toolchain') {
     process.exitCode = await toolchainCommand(rest);
   } else if (cmd === 'verify') {
@@ -239,6 +254,8 @@ try {
     process.exitCode = await runHarnessCommand(cmd, rest);
   } else if (cmd === 'help' && rest[0] === 'advanced') {
     console.log(ADVANCED_HELP);
+  } else if (cmd === 'help' && rest[0] === 'review') {
+    process.exitCode = await runReviewCommand(['--help']);
   } else if (cmd === 'help' && rest[0] && Object.hasOwn(COMMANDS, rest[0])) {
     console.log(commandHelp(rest[0]));
   } else if (cmd === '--help' || cmd === '-h' || cmd === 'help') {

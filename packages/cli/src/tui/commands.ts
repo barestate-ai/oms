@@ -14,8 +14,9 @@ import { prepareReview, prepareRun, prepareTest, prepareVerify } from './work-co
 import { agentsCommand, teamCommand } from './agent-commands.ts';
 import { acceptsConnectors, connectorCommandNames, connectorsCommand, contextCommand } from './connector-commands.ts';
 import type { Connectors } from '../connectors/runtime.ts';
-import { clearConversation, goalCommand } from './conversation-commands.ts';
+import { clearConversation, goalCommand, handoverCommand } from './conversation-commands.ts';
 import { acceptsArt, acceptsLayout, acceptsPanel, acceptsWeb, uiCommands } from './ui-commands.ts';
+import { remoteCommand, shareCommand, syncCommand, type RemoteHost } from './remote-commands.ts';
 import { refuseWith, type Prepared } from './prepared.ts';
 import type { Goal } from './goal.ts';
 import type { StartupArtMode } from './startup-art.ts';
@@ -81,6 +82,8 @@ export interface CommandContext {
   /** Run another command as if chosen from the menu. */
   submit(text: string): void;
   cancel(): void;
+  /** This session on the user's other devices; absent until the interface has built it. */
+  readonly remote?: Pick<RemoteHost, 'command' | 'share' | 'syncNow'> | undefined;
   quit(): void;
   /** Ask a yes/no question on one key: y runs `onYes`; n, Esc or any other key drops it. */
   confirm(question: string, onYes: () => void): void;
@@ -181,10 +184,12 @@ export function keysHelp(kind: 'task' | 'chat' = 'task'): string {
       ['/terminal stop', 'end the shell'],
     ]),
     '',
-    'Sign-in',
+    'Typing',
     keyTable([
-      ['ctrl+x', 'copy the link or code'],
-      ['ctrl+u', 'clear the field'],
+      ['alt+← →', 'move a word · alt+backspace deletes one (ctrl+w outside the editor)'],
+      ['ctrl+u', 'delete to the line start (clears a field) · ctrl+e: end'],
+      ['drag', "select and copy · shift+drag (option+drag in iTerm2) for the terminal's own"],
+      ['ctrl+x', 'copy a sign-in link or code · click a web address to open it'],
     ]),
   ].join('\n');
 }
@@ -195,6 +200,8 @@ const CHAT_HELP = [
   'connectors',
   'model',
   'yolo',
+  'remote',
+  'share',
   'web',
   'goal',
   'team',
@@ -359,6 +366,33 @@ export const OMS_COMMANDS: readonly CommandSpec[] = [
     description: 'Model and web search setup',
     whileBusy: 'accepted',
     run: uiCommands.setup,
+  },
+  {
+    name: 'remote',
+    group: 'Setup',
+    description: 'Open this session on your phone or another computer',
+    argument: '[stop|local|tunnel|forget]',
+    accepts: (argument) => ['', 'stop', 'local', 'tunnel', 'forget'].includes(argument),
+    whileBusy: 'always',
+    run: remoteCommand,
+  },
+  {
+    name: 'share',
+    group: 'Setup',
+    description: 'Invite a teammate into this session',
+    argument: '[stop]',
+    accepts: (argument) => argument === '' || argument === 'stop',
+    availability: 'chat',
+    whileBusy: 'always',
+    run: shareCommand,
+  },
+  {
+    name: 'sync',
+    group: 'Work',
+    description: 'Trade what is new with a teammate who shares this session',
+    availability: 'chat',
+    whileBusy: 'always',
+    run: syncCommand,
   },
   {
     name: 'yolo',
@@ -664,6 +698,15 @@ export const OMS_COMMANDS: readonly CommandSpec[] = [
     accepts: any,
     whileBusy: 'never',
     run: clearConversation,
+  },
+  {
+    name: 'handover',
+    group: 'Work',
+    description: 'New conversation that starts from a handover note',
+    argument: '[what to stress]',
+    accepts: any,
+    whileBusy: 'never',
+    run: (ctx, argument) => handoverCommand(ctx, argument),
   },
   {
     name: 'cancel',

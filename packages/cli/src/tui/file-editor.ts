@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import {
   CURSOR_MARKER,
   ScrollView,
@@ -32,6 +33,7 @@ import { colorBg, colorText, type OmsTheme } from './theme.ts';
 
 /** How a changed line is marked in the gutter: added, modified, or text removed just above. */
 export type ChangeMark = 'add' | 'mod' | 'del';
+export type CopyOnSelect = (text: string) => boolean | Promise<boolean>;
 export interface EditorClipboard {
   write(text: string): void | Promise<void>;
   read(): Promise<string | undefined>;
@@ -53,6 +55,8 @@ export interface FileEditorOptions {
   code?: CodeEditing;
   /** Soft-wrap long lines at the width (the chat composer); code editors scroll sideways instead. */
   wrap?: boolean;
+  /** Text selected with the mouse (a drag, or a double or triple click) goes here, as the rest of the screen copies it. */
+  copyOnSelect?: CopyOnSelect;
 }
 
 export interface FileEditorPane {
@@ -241,6 +245,8 @@ class FileEditor implements Component, Focusable {
   private gutter = 0;
   private pendingSurrogate = '';
   private dragging = false;
+  /** The press being dragged has moved, so its release ends a selection. */
+  private dragMoved = false;
   private error = '';
   private lastCursor = -1;
   revealPending = true;
@@ -252,6 +258,7 @@ class FileEditor implements Component, Focusable {
   private readonly lineNumbers: boolean;
   private readonly requestFocus: (() => boolean | void) | undefined;
   private readonly code: CodeEditing | undefined;
+  private readonly copyOnSelect: CopyOnSelect | undefined;
   private spans: { text: string; language: Language; spans: Span[] } | undefined;
   private indentFor: { text: string; indent: Indent } | undefined;
   /** The next reveal centers the caret (after a jump) instead of scrolling the minimum. */
@@ -263,6 +270,7 @@ class FileEditor implements Component, Focusable {
     this.lineNumbers = options.lineNumbers ?? false;
     this.code = options.code;
     this.wrap = options.wrap ?? false;
+    this.copyOnSelect = options.copyOnSelect;
     this.document = document;
     this.requestRender = requestRender;
   }
@@ -568,7 +576,10 @@ class FileEditor implements Component, Focusable {
     try {
       if (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')) {
         this.pendingSurrogate = '';
-        const text = data.slice(6, -6);
+        // The composer drops copied terminal colors, which it would show as ␛ codes; everything else, line ends
+        // included, is kept as pasted. Code editors keep a paste byte for byte.
+        const pasted = data.slice(6, -6);
+        const text = this.wrap ? stripVTControlCharacters(pasted) : pasted;
         if (Buffer.byteLength(text, 'utf8') > MAX_DOCUMENT_BYTES)
           throw new RangeError('Paste exceeds the 64 KiB UTF-8 limit');
         this.document.insert(text);
@@ -616,6 +627,7 @@ class FileEditor implements Component, Focusable {
       return;
     }
     this.goalColumn = undefined;
+    if (this.lineKey(data)) return;
     if (this.code && this.codeKey(data)) return;
     if (matchesKey(data, 'ctrl+home') || matchesKey(data, 'ctrl+shift+home')) {
       doc.select(matchesKey(data, 'ctrl+shift+home') ? doc.anchor : 0, 0);
@@ -624,8 +636,9 @@ class FileEditor implements Component, Focusable {
     } else if (matchesKey(data, 'ctrl+a')) doc.select(0, doc.text.length);
     else if (matchesKey(data, 'ctrl+z')) doc.undo();
     else if (matchesKey(data, 'ctrl+y') || matchesKey(data, 'ctrl+shift+z')) doc.redo();
-    else if (matchesKey(data, 'backspace')) doc.backspace(!!this.code);
-    else if (matchesKey(data, 'delete')) doc.deleteForward(!!this.code);
+    // Typing and deleting are grouped by word, so Ctrl+Z takes back a word rather than one character.
+    else if (matchesKey(data, 'backspace')) doc.backspace(true);
+    else if (matchesKey(data, 'delete')) doc.deleteForward(true);
     else if (matchesKey(data, 'enter') || matchesKey(data, 'shift+enter')) doc.insert(doc.newline);
     else if (matchesKey(data, 'tab')) doc.insert('\t');
     else {
@@ -645,7 +658,7 @@ class FileEditor implements Component, Focusable {
       const outdent = this.code && /^[}\])]$/.test(text) && doc.anchor === doc.cursor && this.code.language();
       const edit = outdent ? closerOutdent(doc.text, doc.cursor, this.indent()) : undefined;
       if (edit) doc.replaceRange(edit.from, edit.to, text);
-      else doc.insert(text, !!this.code);
+      else doc.insert(text, true);
     }
   }
 
@@ -667,10 +680,13 @@ class FileEditor implements Component, Focusable {
     this.code?.notice?.(message);
   }
 
-  /** The code-editing keys: word movement, clipboard, indentation, comments and Enter. True when `data` was one of them. */
-  private codeKey(data: string): boolean {
+  /**
+   * The word and line keys every editor shares, the chat composer included, as in a shell and on macOS: Alt or Ctrl
+   * with an arrow (and Alt+B/F) moves by word, Alt+Backspace or Ctrl+W deletes one, Ctrl+U deletes back to the line's
+   * start (most macOS terminals send it for Cmd+Backspace) and Ctrl+E goes to its end. True when `data` was one of them.
+   */
+  private lineKey(data: string): boolean {
     const doc = this.document;
-    const text = doc.text;
     const left = matchesKey(data, 'ctrl+left') || matchesKey(data, 'alt+left');
     const right = matchesKey(data, 'ctrl+right') || matchesKey(data, 'alt+right');
     const selectLeft = matchesKey(data, 'ctrl+shift+left') || matchesKey(data, 'alt+shift+left');
@@ -679,6 +695,50 @@ class FileEditor implements Component, Focusable {
       doc.moveWord(left || selectLeft ? 'left' : 'right', selectLeft || selectRight);
       return true;
     }
+    if (matchesKey(data, 'ctrl+e')) {
+      const end = lineEnd(doc.text, doc.cursor);
+      doc.select(end, end);
+      return true;
+    }
+    if (this.readOnly) return false;
+    if (matchesKey(data, 'alt+backspace') || matchesKey(data, 'ctrl+backspace') || matchesKey(data, 'ctrl+w')) {
+      doc.deleteWord('left');
+      return true;
+    }
+    if (matchesKey(data, 'ctrl+delete') || matchesKey(data, 'alt+delete') || matchesKey(data, 'alt+d')) {
+      doc.deleteWord('right');
+      return true;
+    }
+    // Code editors cut with their own clipboard keys; elsewhere Ctrl+X cuts a selection as the screen copies it.
+    if (!this.code && matchesKey(data, 'ctrl+x') && doc.selectedText && this.copyOnSelect) {
+      const { selectedText } = doc;
+      const rollback = doc.cutSelection();
+      this.invalidate();
+      const restore = () => {
+        if (!rollback?.()) return;
+        this.invalidate();
+        this.revealPending = true;
+        this.requestRender();
+      };
+      void Promise.resolve(this.copyOnSelect(selectedText)).then((copied) => {
+        if (!copied) restore();
+      }, restore);
+      return true;
+    }
+    if (matchesKey(data, 'ctrl+u')) {
+      const start = lineStart(doc.text, doc.cursor);
+      // A selection, or the line break when the caret already starts the line, goes as Backspace would take it.
+      if (doc.anchor !== doc.cursor || start === doc.cursor) doc.backspace();
+      else doc.replaceRange(start, doc.cursor, '');
+      return true;
+    }
+    return false;
+  }
+
+  /** The code-editing keys: clipboard, indentation, comments and Enter. True when `data` was one of them. */
+  private codeKey(data: string): boolean {
+    const doc = this.document;
+    const text = doc.text;
     if (matchesKey(data, 'ctrl+c')) {
       this.copy(false);
       return true;
@@ -690,14 +750,6 @@ class FileEditor implements Component, Focusable {
     }
     if (matchesKey(data, 'ctrl+v')) {
       this.paste();
-      return true;
-    }
-    if (matchesKey(data, 'alt+backspace') || matchesKey(data, 'ctrl+backspace')) {
-      doc.deleteWord('left');
-      return true;
-    }
-    if (matchesKey(data, 'ctrl+delete') || matchesKey(data, 'alt+delete') || matchesKey(data, 'alt+d')) {
-      doc.deleteWord('right');
       return true;
     }
     if (matchesKey(data, 'ctrl+/') || matchesKey(data, 'ctrl+_')) {
@@ -801,6 +853,11 @@ class FileEditor implements Component, Focusable {
     );
   }
 
+  private copySelected(): void {
+    const text = this.document.selectedText;
+    if (text) void this.copyOnSelect?.(text);
+  }
+
   /** Put the caret on a 1-based line and column and show it centered. */
   goTo(line: number, column = 1): void {
     const lines = this.sourceLines();
@@ -836,12 +893,14 @@ class FileEditor implements Component, Focusable {
     if (event.type === 'wheel') return undefined;
     if (event.button !== 'left' && event.type !== 'drag' && event.type !== 'release') return undefined;
     if (event.type === 'release') {
-      this.dragging = false;
+      const selected = this.dragging && this.dragMoved;
+      this.dragging = this.dragMoved = false;
+      if (selected) this.copySelected();
       return { handled: true };
     }
     if (event.type !== 'press' && event.type !== 'click' && !(event.type === 'drag' && this.dragging)) return undefined;
     if (this.requestFocus?.() === false) {
-      this.dragging = false;
+      this.dragging = this.dragMoved = false;
       return { handled: true };
     }
     const lines = this.sourceLines();
@@ -849,16 +908,19 @@ class FileEditor implements Component, Focusable {
     const line = lines[Math.max(0, Math.min(lines.length - 1, event.y))]!;
     const cursor = this.offsetAt(line, Math.max(0, event.x - this.gutter) + this.left);
     const extend = event.shift || event.type === 'drag';
-    if (this.code && event.type === 'press' && (event.clickCount ?? 1) >= 2) {
+    // The renderer counts clicks on the click that follows a release; a press may carry the count too.
+    if ((event.type === 'press' || event.type === 'click') && (event.clickCount ?? 1) >= 2) {
       // Double click selects the word, triple click the line.
       if (event.clickCount === 2) {
         const end = this.document.wordBoundary(cursor, 'right');
         this.document.select(this.document.wordBoundary(end, 'left'), end);
       } else this.document.select(line.start, line.breakEnd);
       this.goalColumn = undefined;
+      if (event.type === 'click') this.copySelected();
       this.requestRender();
-      return { handled: true, capture: true, focus: true };
+      return { handled: true, capture: event.type === 'press', focus: true };
     }
+    if (event.type === 'drag') this.dragMoved = true;
     this.document.select(extend ? this.document.anchor : cursor, cursor);
     if (event.type === 'press') this.dragging = true;
     this.goalColumn = undefined;

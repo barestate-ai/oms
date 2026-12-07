@@ -12,6 +12,7 @@ import {
   type Api,
 } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
+import { streamSimple as completionsStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { streamSimple as codexStreamSimple } from '@earendil-works/pi-ai/api/openai-codex-responses';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as openaiStreamSimple } from '@earendil-works/pi-ai/api/openai-responses';
@@ -21,7 +22,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createBudgetLedger, type BudgetLedgerEvent } from '@oms/core';
 import { createMeteredStream, openBudgetJournal, modelReadiness } from '../src/runtime/usage.ts';
 import { modelUsageObserver } from '../src/runtime/session-model.ts';
-import { modelReservationBound, normalizePiUsage } from '@oms/core/usage';
+import { modelReservationBound, normalizePiUsage, TINKER_INKLING_FREE_ROUTE } from '@oms/core/usage';
 import { createDispatchAllocator } from '@oms/core/dispatch';
 
 const caps = { tokens: 100_000, spendMicroUsd: 1_000_000, wallClockMs: 60_000 };
@@ -830,6 +831,50 @@ test('real Codex adapter cannot retry a metered rate-limit response', async () =
   assert.equal(f.ledger.snapshot().used.tokens, 1100);
   // A 429 is transient: settled at the reserved bound so the turn can be retried.
   assert.equal(f.ledger.snapshot().accounting, 'known');
+});
+
+test('Tinker free-tier calls reserve and settle tokens but no dollars; an override is not free', async () => {
+  const official = {
+    ...model,
+    ...TINKER_INKLING_FREE_ROUTE,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const override = { ...official, baseUrl: 'https://override.invalid/v1' };
+  assert.equal(modelReservationBound(override, 50), null);
+  for (const selected of [official, { ...override, cost: model.cost }]) {
+    const f = fixture(async (request, _context, options) => {
+      await options?.onPayload?.({ model: request.id }, request);
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'done', reason: 'stop', message: message() });
+      stream.end();
+      return stream;
+    });
+    const { result } = await consume(f.stream, selected);
+    assert.equal(result.stopReason, 'stop');
+    assert.equal(f.ledger.reservations()[0]?.tokens, 1_050);
+    assert.equal(f.ledger.reservations()[0]?.spendMicroUsd, selected === official ? 0 : 4_300);
+    assert.equal(f.ledger.snapshot().used.tokens, 20);
+    assert.equal(f.ledger.snapshot().used.spendMicroUsd, selected === official ? 0 : 60);
+  }
+});
+
+test('Tinker quota exhaustion preserves a safe usage-limit reason without treating backpressure as quota exhaustion', async () => {
+  const official = { ...model, ...TINKER_INKLING_FREE_ROUTE };
+  for (const [body, expected, accounting] of [
+    ['quota exceeded', 'Tinker usage limit was reached. Try again after the limit resets.', 'unknown'],
+    ['Too many requests', 'tinker-inkling is rate limiting requests. Wait a moment and try again.', 'known'],
+  ] as const) {
+    const f = fixture((selected, context, options) =>
+      completionsStreamSimple({ ...selected, api: 'openai-completions' }, context, options),
+    );
+    const stream = await f.stream(official, normalizeContext({ messages: [] }), {
+      apiKey: 'synthetic',
+      fetch: async () => Response.json({ error: { message: body } }, { status: 429 }),
+    });
+    assert.equal((await stream.result()).errorMessage, expected);
+    assert.equal(f.ledger.snapshot().accounting, accounting);
+    assert.equal(f.ledger.reservations()[0]?.spendMicroUsd, 0);
+  }
 });
 
 function anthropicResponse(id: string): Response {

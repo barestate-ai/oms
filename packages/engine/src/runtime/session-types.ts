@@ -66,8 +66,14 @@ export interface CommonSessionOptions {
   knowledge?: KnowledgeConfig;
   /** The look-it-up nudge in the system prompt. Defaults on whenever a knowledge credential exists; false turns it off. */
   knowledgeHint?: boolean;
+  /** The Co-Authored-By trailer rule for commits the agent creates. Defaults on; false removes it. */
+  coAuthorTrailer?: boolean;
   /** The search_docs rule and the top task-matched doc snippets in the first user turn (headless). Defaults on whenever a knowledge credential exists. */
   knowledgeInject?: boolean;
+  /** Trusted RPC endpoint for chain reads and command environments. Absent means the session's local Surfpool. */
+  chainRpcUrl?: string;
+  /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
+  modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
 }
@@ -78,6 +84,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   endRunOnProposal?: boolean;
   /** Hold the first propose_done on a program change for a bounded edge-case pass (A3). Off by default. */
   edgeCheck?: boolean;
+  /** Headless no-progress continuations before stopping; Infinity disables that benchmark-hostile guard. */
+  maxNoProgressTurns?: number;
 }
 export interface HarnessVerification {
   itemId: string;
@@ -120,6 +128,8 @@ export interface ChatSession extends SessionCore {
 }
 export interface ChatSessionOptions extends CommonSessionOptions {
   folder: ChatFolder;
+  /** Cancels runtime startup, before ownership passes to the caller. */
+  startupSignal?: AbortSignal;
   /** Where OMS keeps this folder's state: `<stateRoot>/folders/<key>`. */
   stateRoot: string;
   /** Start with YOLO on. */

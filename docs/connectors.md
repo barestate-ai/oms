@@ -8,7 +8,7 @@ Connectors let the agent use the tools your team already uses: GitHub, GitLab, L
 
 - `●` working, `◐` needs a sign-in, `○` off or not installed, `✕` not working.
 - Space turns one on or off. `A` steps the access level. Enter signs in. `R` checks again. Esc goes back. The mouse works too: click a row to select it, click its mark to switch it.
-- OMS never stores a token. GitHub and GitLab sign in through their own `gh` and `glab` tools, and those keep the login. Hosted connectors (Linear, Slack, GitLab hosted) sign in with your browser; OMS keeps only that sign-in, in a private file under `~/.oms/agent`.
+- OMS never stores a token. GitHub and GitLab sign in through their own `gh` and `glab` tools, and those keep the login. Hosted connectors (Linear, Slack, GitLab hosted) sign in with your browser; OMS keeps only that sign-in, in a private file under `~/.oms/agent`. OMS opens each sign-in page in your browser by itself, except over SSH, where the address is shown to copy.
 - The saved choices are in `~/.oms/connectors.json`: on or off, and the access level. If the file is damaged, connectors are turned off and the list says so.
 
 ## Access levels

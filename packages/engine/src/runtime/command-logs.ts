@@ -56,20 +56,27 @@ export class CommandLogs {
           tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + rest.length - TAIL_BYTES)), rest]);
       },
       finish: () => {
+        let closing = false;
         if (!finished) {
           finished = true;
+          closing = true;
           closeSync(fd);
         }
         const omitted = entry.total - headBytes - tail.length;
-        const marker =
-          omitted > 0
-            ? Buffer.from(
-                `\n[${omitted} bytes omitted; read_log id=${id}; host log ${entry.captured}/${entry.total} bytes]\n`,
-              )
-            : Buffer.alloc(0);
+        const truncated = omitted > 0 || entry.captured < entry.total;
+        if (!truncated && closing) {
+          rmSync(join(this.root!, id), { force: true });
+          this.entries.delete(id);
+          this.retained -= entry.captured;
+        }
+        const marker = truncated
+          ? Buffer.from(
+              `\n[${omitted} bytes omitted; read_log id=${id}; host log ${entry.captured}/${entry.total} bytes]\n`,
+            )
+          : Buffer.alloc(0);
         return {
           text: Buffer.concat([head.subarray(0, headBytes), marker, tail]).toString('utf8'),
-          truncated: omitted > 0 || entry.captured < entry.total,
+          truncated,
         };
       },
     };
