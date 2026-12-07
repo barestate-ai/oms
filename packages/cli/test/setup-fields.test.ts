@@ -7,7 +7,7 @@ import { getTheme } from '../src/tui/theme.ts';
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** Rows as they read: no colour, links or pi's cursor markers. */
-const plain = (rows: string[]) => stripVTControlCharacters(rows.join('\n')).replace(/\x1b_[^\x07]*\x07/g, '');
+const plain = (rows: readonly string[]) => stripVTControlCharacters(rows.join('\n')).replace(/\x1b_[^\x07]*\x07/g, '');
 const KEY = {
   enter: '\r',
   left: '\x1b[D',

@@ -219,7 +219,7 @@ export class HarnessSettingsPane {
     this.listTop = this.message ? 2 : 1;
     const lines = [
       ...(this.message ? [colorText(palette, 'warning', this.message)] : []),
-      ...this.tidy(this.ensureList().render(Math.max(48, width)), palette),
+      ...this.tidy([...this.ensureList().render(Math.max(48, width))], palette),
     ];
     return lines
       .slice(0, Math.max(1, this.options.bodyRows?.() ?? this.options.rows() - 5))

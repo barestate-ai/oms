@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fauxAssistantMessage, fauxText, fauxToolCall, Type } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { createHarness } from '../test-support/harness.ts';
 import { READ_ONLY_TOOLS, withToolExecutionModes } from '../src/runtime/tool-execution.ts';
