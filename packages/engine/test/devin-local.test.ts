@@ -12,10 +12,18 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { normalizeContext, Type, type Model, type Api } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, normalizeContext, Type, type Api, type Model } from '@earendil-works/pi-ai';
+import { createBudgetLedger } from '@oms/core';
+import { createDispatchAllocator } from '@oms/core/dispatch';
 import { clearDevinBinCache, findDevinBin, runDevin } from '../src/runtime/devin-local/cli.ts';
-import { modelsFromCatalog } from '../src/runtime/devin-local/models.ts';
+import {
+  currentDevinModels,
+  modelsFromCatalog,
+  refreshDevinModels,
+  resetDevinModelsCache,
+} from '../src/runtime/devin-local/models.ts';
 import { streamDevin } from '../src/runtime/devin-local/stream.ts';
+import { createMeteredStream, measuredInputBound, modelReadiness, requestBound } from '../src/runtime/usage.ts';
 
 const model: Model<Api> = {
   id: 'swe-2-high',
@@ -152,4 +160,95 @@ test('catalog pricing makes SWE variants budget-visible', () => {
   assert.equal(listed.cost.input, 3);
   assert.equal(listed.cost.output, 15);
   assert.equal(listed.input.includes('image'), false);
+});
+
+test('Devin Local rejects local input caps and settles cancelled in-flight turns as uncertain', async () => {
+  const ledger = createBudgetLedger({
+    caps: { tokens: 1_000_000, spendMicroUsd: 50_000_000, wallClockMs: 60_000 },
+    clock: Date.now,
+    persist() {},
+  });
+  assert.equal(requestBound(model, 8_192, 'bounded', 65_536), null);
+  assert.notEqual(requestBound(model, 8_192, 'bounded'), null);
+  assert.equal(measuredInputBound(model, { messages: [{ role: 'user', content: 'hi' }] }), undefined);
+  assert.equal(modelReadiness(model, ledger, 8_192, 'bounded', 65_536).ready, false);
+  assert.equal(modelReadiness(model, ledger, 8_192, 'bounded').ready, true);
+
+  const controller = new AbortController();
+  const metered = createMeteredStream({
+    streamFunction: () => {
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        controller.abort();
+        stream.push({
+          type: 'error',
+          reason: 'aborted',
+          error: {
+            role: 'assistant',
+            content: [],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'aborted',
+            errorMessage: 'cancelled',
+            timestamp: Date.now(),
+          },
+        });
+        stream.end();
+      });
+      return stream;
+    },
+    ledger,
+    maxOutputTokens: 8_192,
+    logicalTurnId: () => 'turn-1',
+    allocate: createDispatchAllocator(),
+    executionMode: 'bounded',
+  });
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 1 }] });
+  const events = [];
+  for await (const event of await metered(model, context, { signal: controller.signal })) events.push(event);
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+});
+
+test('discovered Devin models persist across restarts via the catalog cache', async () => {
+  const cacheHome = mkdtempSync(join(tmpdir(), 'oms-devin-cache-'));
+  const cliDir = mkdtempSync(join(tmpdir(), 'oms-devin-models-cli-'));
+  const script = join(cliDir, 'devin');
+  writeFileSync(
+    script,
+    `#!${process.execPath}
+console.log(JSON.stringify({families:[{family_label:'Custom Devin',family_uid:'custom-devin',slug:'custom-devin',variants:[{model_uid:'custom-devin-high',label:'high',max_context_tokens:262000,max_output_tokens:128000,cost_summary:'$2.00 / MTok In, $10.00 / MTok Out'}]}]}));`,
+    { mode: 0o700 },
+  );
+  chmodSync(script, 0o700);
+  const originalXdg = process.env.XDG_CACHE_HOME;
+  const originalDevinCli = process.env.DEVIN_CLI;
+  process.env.XDG_CACHE_HOME = cacheHome;
+  process.env.DEVIN_CLI = script;
+  clearDevinBinCache();
+  resetDevinModelsCache();
+  try {
+    const refreshed = await refreshDevinModels(undefined, cliDir);
+    assert.equal(refreshed[0]?.id, 'custom-devin-high');
+    resetDevinModelsCache();
+    const restored = currentDevinModels();
+    assert.equal(restored[0]?.id, 'custom-devin-high');
+  } finally {
+    if (originalXdg === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = originalXdg;
+    if (originalDevinCli === undefined) delete process.env.DEVIN_CLI;
+    else process.env.DEVIN_CLI = originalDevinCli;
+    clearDevinBinCache();
+    resetDevinModelsCache();
+    rmSync(cacheHome, { recursive: true, force: true });
+    rmSync(cliDir, { recursive: true, force: true });
+  }
 });
