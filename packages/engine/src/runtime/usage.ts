@@ -466,7 +466,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     // Under `transport: 'sse'` an API provider can only be reached through the single metered
     // request below; a failure with zero issued requests provably sent nothing, so it settles
     // `not_dispatched` and frees the reservation. Claude Code's native channel is not metered
-    // here, so it always counts as possibly sent; Devin Local signals right before spawning.
+    // here, so it always counts as possibly sent; Devin Local signals once the child process has spawned (a failed start never does).
     let devinLaunched = false;
     const reachedProvider = (): boolean =>
       isClaudeCodeModel(model) || (isDevinLocalModel(model) ? devinLaunched : httpRequests > 0);

@@ -19,7 +19,7 @@ import {
   createClaudeCodeProvider,
   type NativeChatControls,
 } from './claude-code.ts';
-import { DEVIN_PROVIDER, registerDevinLocalProvider } from './devin-local/index.ts';
+import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
@@ -295,7 +295,13 @@ export async function createSessionModel(
     const use = async (signal: AbortSignal) => {
       // The turn signal, not the session lifetime, bounds verification and the SDK call it unlocks.
       if (session.model?.provider === CLAUDE_CODE_PROVIDER) await verifyNativeAccess(signal);
-      else signal.throwIfAborted();
+      else if (session.model?.provider === DEVIN_PROVIDER) {
+        // Pi's auth gate reads the in-process Devin status, which starts unconfigured. Verify the existing
+        // CLI login now (auth only, no catalog discovery) so a fresh signed-in process can send its first prompt.
+        const auth = await ensureDevinCliAuth(signal);
+        signal.throwIfAborted();
+        if (!auth.configured) throw new Error(auth.detail);
+      } else signal.throwIfAborted();
       return originalPrompt(...args);
     };
     if (env.executionMode === 'interactive') {

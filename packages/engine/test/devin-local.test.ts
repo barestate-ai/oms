@@ -16,13 +16,14 @@ import { createAssistantMessageEventStream, normalizeContext, Type, type Api, ty
 import { createBudgetLedger } from '@oms/core';
 import { createDispatchAllocator } from '@oms/core/dispatch';
 import { clearDevinBinCache, findDevinBin, runDevin } from '../src/runtime/devin-local/cli.ts';
+import { ensureDevinCliAuth, getDevinCliStatus } from '../src/runtime/devin-local/credentials.ts';
 import {
   currentDevinModels,
   modelsFromCatalog,
   refreshDevinModels,
   resetDevinModelsCache,
 } from '../src/runtime/devin-local/models.ts';
-import { streamDevin } from '../src/runtime/devin-local/stream.ts';
+import { DEVIN_DENIED_TOOLS, streamDevin, unverifiedGenerationModel } from '../src/runtime/devin-local/stream.ts';
 import { createMeteredStream, measuredInputBound, modelReadiness, requestBound } from '../src/runtime/usage.ts';
 
 const model: Model<Api> = {
@@ -42,29 +43,36 @@ const model: Model<Api> = {
 function fakeCli(
   directory: string,
   reply = 'noise\n<<<OMS_REPLY_BEGIN>>>\nI will inspect it.\n<<<OMS_TOOL_CALL>>>\n{"id":"call-1","name":"read","arguments":{"path":"src/main.ts"}}\n<<<OMS_END_TOOL_CALL>>>\n<<<OMS_REPLY_END>>>',
+  generationModel = 'swe-2-high',
 ): void {
   const script = join(directory, 'devin');
   writeFileSync(
     script,
     `#!${process.execPath}
 const fs=require('node:fs');const args=process.argv.slice(2),get=k=>args[args.indexOf(k)+1];
+fs.appendFileSync(require('node:path').dirname(process.argv[1])+'/calls',args[0]+'\\n');
 if(args[0]==='auth'){console.log('Logged in');process.exit(0)}
 if(args[0]==='models'){console.log(JSON.stringify({version:'1',families:[]}));process.exit(0)}
 const root=require('node:path').dirname(process.argv[1]);fs.writeFileSync(root+'/captured-args',JSON.stringify(args));
+fs.copyFileSync(process.cwd()+'/.devin/config.json',root+'/captured-config');
 const prompt=fs.readFileSync(get('--prompt-file'),'utf8');fs.writeFileSync(root+'/captured-prompt',prompt);
-fs.writeFileSync(get('--export'),JSON.stringify({agent:{model_name:'swe-2-high'},steps:[{source:'agent',metadata:{generation_model:'swe-2-high',metrics:{input_tokens:110,output_tokens:20,cache_creation_tokens:0,cache_read_tokens:10}}}]}));
+fs.writeFileSync(get('--export'),JSON.stringify({agent:{model_name:'swe-2-high'},steps:[{source:'agent',metadata:{generation_model:${JSON.stringify(generationModel)},metrics:{input_tokens:110,output_tokens:20,cache_creation_tokens:0,cache_read_tokens:10}}}]}));
 console.log(${JSON.stringify(reply)});`,
     { mode: 0o700 },
   );
   chmodSync(script, 0o700);
 }
 
-async function withFakeCli(run: (directory: string) => Promise<void>, reply?: string): Promise<void> {
+async function withFakeCli(
+  run: (directory: string) => Promise<void>,
+  reply?: string,
+  generationModel?: string,
+): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'oms-devin-cli-test-'));
   const originalPath = process.env.PATH;
   process.env.DEVIN_CLI = join(directory, 'devin');
   clearDevinBinCache();
-  fakeCli(directory, reply);
+  fakeCli(directory, reply, generationModel);
   try {
     await run(directory);
   } finally {
@@ -365,4 +373,105 @@ console.log(JSON.stringify({families:[{family_label:'Unpriced',family_uid:'unpri
     rmSync(cacheHome, { recursive: true, force: true });
     rmSync(cliDir, { recursive: true, force: true });
   }
+});
+
+function meteredDevinRun(turn: string) {
+  const ledger = createBudgetLedger({
+    caps: { tokens: 1_000_000, spendMicroUsd: 50_000_000, wallClockMs: 60_000 },
+    clock: Date.now,
+    persist() {},
+  });
+  const metered = createMeteredStream({
+    streamFunction: (m, c, o) => streamDevin(m, c, o as never),
+    ledger,
+    maxOutputTokens: 8_192,
+    logicalTurnId: () => turn,
+    allocate: createDispatchAllocator(),
+    executionMode: 'bounded',
+  });
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 1 }] });
+  const run = async () => {
+    const events = [];
+    for await (const event of await metered(model, context, { reasoning: 'high' })) events.push(event);
+    return events;
+  };
+  return { ledger, run };
+}
+
+test('a first prompt in a fresh process verifies the existing Devin login on demand, without catalog discovery', async () => {
+  await withFakeCli(async (directory) => {
+    assert.equal(getDevinCliStatus().configured, false);
+    const before = getDevinCliStatus().checked;
+    const status = await ensureDevinCliAuth();
+    assert.equal(status.configured, true);
+    assert.equal(getDevinCliStatus().configured, true);
+    // Auth only: no `models list` discovery, and the explicit-inspection marker is untouched.
+    assert.deepEqual(readFileSync(join(directory, 'calls'), 'utf8').trim().split('\n'), ['auth']);
+    assert.equal(getDevinCliStatus().checked, before);
+    // A verified login is reused without spawning the CLI again.
+    await ensureDevinCliAuth();
+    assert.equal(readFileSync(join(directory, 'calls'), 'utf8').trim().split('\n').length, 1);
+  });
+});
+
+test(
+  'an OS-rejected Devin start does not retain the bounded reservation',
+  { skip: process.getuid?.() === 0 },
+  async () => {
+    await withFakeCli(async (directory) => {
+      chmodSync(join(directory, 'devin'), 0o600); // a file the OS refuses to execute: `error` (EACCES), never `spawn`
+      const { ledger, run } = meteredDevinRun('turn-eacces');
+      const events = await run();
+      assert.equal(events.at(-1)?.type, 'error');
+      assert.equal(ledger.snapshot().accounting, 'known');
+    });
+  },
+);
+
+test('Devin trajectories that name a different model are never settled at the requested rate', async () => {
+  await withFakeCli(
+    async () => {
+      const { ledger, run } = meteredDevinRun('turn-substituted');
+      const events = await run();
+      assert.equal(events.at(-1)?.type, 'error');
+      assert.equal(ledger.snapshot().accounting, 'unknown');
+    },
+    undefined,
+    'claude-opus-5-high',
+  );
+  // A sibling reasoning variant of the same family prices identically and stays known.
+  await withFakeCli(
+    async () => {
+      const { ledger, run } = meteredDevinRun('turn-sibling');
+      const events = await run();
+      assert.equal(events.at(-1)?.type, 'done');
+      assert.equal(ledger.snapshot().accounting, 'known');
+    },
+    undefined,
+    'swe-2-medium',
+  );
+});
+
+test('generation model verification covers aliases, siblings, mixed receipts and missing identity', () => {
+  const requested = 'swe-2-high';
+  assert.equal(unverifiedGenerationModel(['swe-2-high'], requested, model), undefined);
+  assert.equal(unverifiedGenerationModel(['SWE-2 High', 'swe-2-max'], requested, model), undefined);
+  assert.equal(unverifiedGenerationModel(['swe-2-high', 'gpt-5-6-sol-high'], requested, model), 'gpt-5-6-sol-high');
+  assert.equal(unverifiedGenerationModel(['swe-2-high', ''], requested, model), 'unknown');
+  assert.equal(unverifiedGenerationModel(['swe-20-high'], requested, model), 'swe-20-high');
+});
+
+test('Devin turns deny every native tool, including auto-approved read-only search', async () => {
+  await withFakeCli(async (directory) => {
+    const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 1 }] });
+    for await (const _event of streamDevin(model, context)) {
+      // drain
+    }
+    const config = JSON.parse(readFileSync(join(directory, 'captured-config'), 'utf8'));
+    assert.deepEqual(config.permissions.deny, DEVIN_DENIED_TOOLS);
+    for (const tool of ['exec', 'read', 'write', 'edit', 'grep', 'glob', 'fetch', 'browser', 'mcp'])
+      assert.ok(config.permissions.deny.includes(tool), tool);
+    assert.deepEqual(config.permissions.allow, []);
+    assert.deepEqual(config.permissions.ask, []);
+  });
 });

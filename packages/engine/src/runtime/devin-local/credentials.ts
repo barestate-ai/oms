@@ -22,14 +22,23 @@ export function getDevinCliStatus(): DevinCliStatus {
   return { ...status };
 }
 
-/** Explicit operator inspection. Startup never spawns the CLI just to discover auth. */
-export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliStatus> {
+/**
+ * Operator inspection of the CLI login. Startup never spawns the CLI just to discover auth. With
+ * `refreshCatalog: false` only `devin auth status` runs: it never discovers or rewrites the catalog and
+ * leaves `checked` (the explicit-inspection marker the model picker keys on) unchanged.
+ */
+export async function inspectDevinCli(
+  signal?: AbortSignal,
+  options: { refreshCatalog?: boolean } = {},
+): Promise<DevinCliStatus> {
+  const refreshCatalog = options.refreshCatalog ?? true;
+  const checked = refreshCatalog ? true : status.checked;
   const bin = findDevinBin();
   if (!bin) {
     status = {
       installed: false,
       configured: false,
-      checked: true,
+      checked,
       detail: 'Devin CLI not found. Install the official Devin CLI, run `devin auth login`, then retry.',
     };
     return getDevinCliStatus();
@@ -38,11 +47,11 @@ export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliSta
   try {
     const result = await runDevin(['auth', 'status'], { cwd: dir, timeoutMs: 10_000, signal });
     const configured = result.code === 0;
-    if (configured) await refreshDevinModels(signal, dir).catch(() => undefined);
+    if (configured && refreshCatalog) await refreshDevinModels(signal, dir).catch(() => undefined);
     status = {
       installed: true,
       configured,
-      checked: true,
+      checked,
       detail: configured
         ? 'Signed in through the local Devin CLI'
         : 'Devin CLI is not signed in. Run `devin auth login` in another terminal, then retry.',
@@ -51,11 +60,22 @@ export async function inspectDevinCli(signal?: AbortSignal): Promise<DevinCliSta
     status = {
       installed: true,
       configured: false,
-      checked: true,
+      checked,
       detail: error instanceof Error ? error.message : String(error),
     };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
   return getDevinCliStatus();
+}
+
+/**
+ * Verifies the existing CLI login on demand for a session that selected a Devin model, so a fresh
+ * process with a signed-in CLI can send its first prompt without a prior `/connect`. Only auth is
+ * checked; catalog discovery stays an explicit operator action. A signed-out result is re-probed on
+ * the next call so a login completed in another terminal is picked up.
+ */
+export async function ensureDevinCliAuth(signal?: AbortSignal): Promise<DevinCliStatus> {
+  if (status.configured) return getDevinCliStatus();
+  return inspectDevinCli(signal, { refreshCatalog: false });
 }
