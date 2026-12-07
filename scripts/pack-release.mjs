@@ -156,6 +156,10 @@ function stripBundledScripts(directory) {
   }
 }
 rmSync(join(stage, 'node_modules/@earendil-works/pi-coding-agent/docs/images'), { recursive: true, force: true });
+rmSync(join(stage, 'node_modules/@earendil-works/pi-coding-agent/examples/extensions/doom-overlay'), {
+  recursive: true,
+  force: true,
+});
 function pruneSourceMaps(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);

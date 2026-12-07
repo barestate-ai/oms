@@ -41,9 +41,9 @@ const input = (pane: FileEditorPane, data: string): void => pane.focus.handleInp
 function frame(pane: FileEditorPane, width = 40, height = 8): string[] {
   const lines = pane.focus.render(width);
   pane.view.updateLayout(lines.length, height, () => {});
-  return pane.focus.render(width);
+  return [...pane.focus.render(width)];
 }
-const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line));
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line));
 function mouse(type: TuiMouseEvent['type'], x: number, y: number, clickCount = 1): TuiMouseEvent {
   return {
     type,

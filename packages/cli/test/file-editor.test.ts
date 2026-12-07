@@ -9,7 +9,7 @@ function input(pane: FileEditorPane, data: string): void {
 function layout(pane: FileEditorPane, width: number, height: number): string[] {
   const lines = pane.focus.render(width);
   pane.view.updateLayout(lines.length, height, () => {});
-  return pane.focus.render(width);
+  return [...pane.focus.render(width)];
 }
 function mouse(type: TuiMouseEvent['type'], x: number, y: number): TuiMouseEvent {
   return {

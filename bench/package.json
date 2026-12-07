@@ -14,8 +14,8 @@
     "start": "node src/run.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@oms/cli": "*",
     "@oms/engine": "*"
   },
