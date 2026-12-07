@@ -1,5 +1,14 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, matchesGlob, resolve } from 'node:path';
@@ -120,6 +129,20 @@ function programKeypairs(root: string): string[] {
   );
 }
 
+/** A regular file of at most `max` bytes, read without following a link or blocking on a pipe; anything else is undefined. */
+function readSmallFile(path: string, max: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    return info.isFile() && info.size <= max ? readFileSync(fd) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Git control paths that run code outside the sandbox later (hooks, config's fsmonitor and aliases): the project's own `.git`
  * even when it does not exist yet, any `.git` above it, and the gitdir and commondir a linked worktree's `.git` file names.
@@ -130,19 +153,13 @@ function gitControlPaths(root: string): string[] {
     const control = join(dir, '.git');
     if (existsSync(control)) {
       paths.add(control);
-      try {
-        const gitdir = /^gitdir: (.+)$/m.exec(readFileSync(control, 'utf8'))?.[1];
-        if (gitdir) {
-          const resolved = resolve(dir, gitdir.trim());
-          paths.add(resolved);
-          try {
-            paths.add(resolve(resolved, readFileSync(join(resolved, 'commondir'), 'utf8').trim()));
-          } catch {
-            // Not a linked worktree: the gitdir is the whole control tree.
-          }
-        }
-      } catch {
-        // A `.git` directory cannot be read as text; it is already protected whole.
+      // A `.git` directory reads as nothing and is protected whole; a linked worktree's file names its gitdir.
+      const gitdir = /^gitdir: (.+)$/m.exec(readSmallFile(control, 4096)?.toString('utf8') ?? '')?.[1];
+      if (gitdir) {
+        const resolved = resolve(dir, gitdir.trim());
+        paths.add(resolved);
+        const commondir = readSmallFile(join(resolved, 'commondir'), 4096)?.toString('utf8').trim();
+        if (commondir) paths.add(resolve(resolved, commondir));
       }
     }
     if (dirname(dir) === dir) break;
@@ -155,6 +172,68 @@ async function writeThrowawayKeypair(path: string): Promise<Buffer> {
   const publicKey = Buffer.from(x!, 'base64url');
   await writeFile(path, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
   return publicKey;
+}
+
+const MAX_PROGRAM_BYTES = 10 * 1024 * 1024;
+const PROGRAM_CHUNK_BYTES = 256 * 1024;
+
+interface BuiltProgram {
+  name: string;
+  binary: Buffer;
+  /** The address the project's own key names; only its public half is ever read, and only here, outside the sandbox. */
+  address: string;
+}
+
+/** The program's public address from its keypair file (64 secret-then-public bytes); the secret half is discarded unread. */
+function keypairAddress(path: string): string | undefined {
+  try {
+    const bytes: unknown = JSON.parse(readSmallFile(path, 4096)?.toString('utf8') ?? '');
+    if (!Array.isArray(bytes) || bytes.length !== 64 || !bytes.every((b) => Number.isInteger(b) && b >= 0 && b < 256))
+      return undefined;
+    return encodeBase58(Buffer.from(bytes.slice(32)));
+  } catch {
+    return undefined;
+  }
+}
+
+function builtProgram(root: string, name: string): BuiltProgram | undefined {
+  const base = join(root, 'target', 'deploy', name);
+  const binary = readSmallFile(`${base}.so`, MAX_PROGRAM_BYTES);
+  const address = keypairAddress(`${base}-keypair.json`);
+  return binary?.length && address ? { name, binary, address } : undefined;
+}
+
+/**
+ * Programs to put on the local chain. Their keys stay unreadable to every project command, so OMS (outside the sandbox) writes
+ * each built binary at the address its key names with a Surfpool cheatcode instead of letting a deploy read the key.
+ */
+function builtPrograms(root: string, names: string[] | undefined): { programs: BuiltProgram[]; missing: string[] } {
+  const deploy = join(root, 'target', 'deploy');
+  const listed =
+    names ??
+    (existsSync(deploy) && realpathSync(deploy) === deploy
+      ? readdirSync(deploy, { withFileTypes: true }).flatMap((entry) =>
+          entry.isFile() && /^[\w-]+\.so$/.test(entry.name) ? [entry.name.slice(0, -3)] : [],
+        )
+      : []);
+  const found = listed.map((name) => ({ name, program: builtProgram(root, name) }));
+  return {
+    programs: found.flatMap(({ program }) => (program ? [program] : [])),
+    // Anchor builds may leave binaries with no key (a library crate); only a named program must have both.
+    missing: names ? found.filter(({ program }) => !program).map(({ name }) => name) : [],
+  };
+}
+
+async function writeProgram(
+  call: (method: string, params: unknown[]) => Promise<unknown>,
+  { address, binary }: BuiltProgram,
+) {
+  for (let offset = 0; offset < binary.length; offset += PROGRAM_CHUNK_BYTES)
+    await call('surfnet_writeProgram', [
+      address,
+      binary.subarray(offset, offset + PROGRAM_CHUNK_BYTES).toString('hex'),
+      offset,
+    ]);
 }
 
 const clean = (text: string) =>
@@ -176,9 +255,6 @@ const buildOutsideSandbox =
   'Build could not run inside the OMS sandbox (no network; writes only to target/ and Cargo.lock; toolchain installs and switches are blocked).';
 const buildRemedy =
   'Run the build yourself in a terminal (anchor build, or cargo build-sbf) to fetch dependencies and settle the Solana toolchain, then run verify again. OMS never runs project builds outside the sandbox.';
-
-const keyBlocked =
-  'target/deploy already holds program keypairs, and verification never lets project code read existing keypairs. Delete them (the build regenerates them) or run the tests yourself.';
 
 const noDiagnosis = 'No Solana runtime error was recognized in the command output.';
 
@@ -281,10 +357,12 @@ export async function verifyProject(
       await Promise.all([mkdir(workDir, { mode: 0o700 }), mkdir(leaseDir, { mode: 0o700 })]);
       const pathEnv = await prepareHome(home);
       const publicKey = await writeThrowawayKeypair(wallet);
-      // The project's own deployment keys are never readable here: only keys this run's build created are opened to the
-      // tests, and a deploy that needs a program key the project already had gets a throwaway one instead.
-      const existingKeys = new Set(programKeypairs(project.root));
-      const protectedPaths = gitControlPaths(project.root);
+      // The project's deployment keys are unreadable to every command here, and the existing ones cannot be renamed,
+      // replaced or moved out from under their directory either (a moved copy would lose the name that keeps it unreadable).
+      const existingKeys = programKeypairs(project.root);
+      const deployDir = join(project.root, 'target', 'deploy');
+      const protectedPaths = [...gitControlPaths(project.root), ...existingKeys];
+      const immovablePaths = existingKeys.length ? [project.root, join(project.root, 'target'), deployDir] : [];
       const env = {
         HOME: home,
         PATH: pathEnv,
@@ -305,9 +383,7 @@ export async function verifyProject(
               argv: spec.argv,
               surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
               protectedPaths,
-              localProgramKeypairs: command
-                ? undefined
-                : programKeypairs(spec.codeRoot).filter((key) => !existingKeys.has(key)),
+              immovablePaths,
               env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
             };
           },
@@ -348,6 +424,7 @@ export async function verifyProject(
         // `target*`: cargo-build-sbf stages temporary directories beside target/.
         writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
         protectedPaths,
+        immovablePaths,
         signal,
         timeoutMs: remaining(),
       });
@@ -356,30 +433,17 @@ export async function verifyProject(
       if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
       const test = (argv: string[]) =>
         backend!.sandbox.run(argv, { codeRoot: project.root, surfnetPort: surf.port, timeoutMs: remaining() });
-      if (!anchor && !command) {
-        for (const program of programs) {
-          const artifact = join('target', 'deploy', program);
-          const generated =
-            existsSync(join(project.root, `${artifact}-keypair.json`)) &&
-            !existingKeys.has(join(project.root, `${artifact}-keypair.json`));
-          // Not named `*-keypair.json`: the sandbox refuses to read every file with that name.
-          const programKey = generated ? `${artifact}-keypair.json` : join(temp, `${program}.program-key.json`);
-          if (!generated) await writeThrowawayKeypair(programKey);
-          const deploy = await test([
-            'solana',
-            '--url',
-            rpc,
-            '--keypair',
-            wallet,
-            'program',
-            'deploy',
-            `${artifact}.so`,
-            '--program-id',
-            programKey,
-          ]);
-          if (deploy.timedOut) timeout.abort(timeoutReason);
+      if (!command) {
+        const { programs: built, missing } = builtPrograms(project.root, anchor ? undefined : programs);
+        if (missing.length)
+          return result(
+            'fail',
+            [`The build produced no target/deploy binary and keypair for ${missing.join(', ')}.`],
+            'Run the build yourself (cargo build-sbf) and check that target/deploy holds <program>.so and <program>-keypair.json.',
+          );
+        for (const program of built) {
+          await writeProgram((method, params) => surf.call(method, params), program);
           remaining();
-          if (deploy.exitCode !== 0) return await commandFailure(project.root, 'Deploy', deploy, undefined);
         }
       }
       const tests = await test(
@@ -390,6 +454,7 @@ export async function verifyProject(
                 'anchor',
                 'test',
                 '--skip-build',
+                '--skip-deploy',
                 '--skip-local-validator',
                 '--provider.cluster',
                 rpc,
@@ -400,11 +465,7 @@ export async function verifyProject(
       );
       if (tests.timedOut) timeout.abort(timeoutReason);
       remaining();
-      if (tests.exitCode === 0) return result('pass');
-      const failure = await commandFailure(project.root, 'Tests', tests, undefined);
-      if (existingKeys.size && /keypair/i.test([tests.stdout, tests.stderr].join('\n')))
-        failure.errors.unshift(keyBlocked);
-      return failure;
+      return tests.exitCode === 0 ? result('pass') : await commandFailure(project.root, 'Tests', tests, undefined);
     } finally {
       try {
         await backend?.dispose();

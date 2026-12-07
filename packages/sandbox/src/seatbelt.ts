@@ -34,6 +34,8 @@ export interface SeatbeltPolicy {
   surfnetPort?: number;
   surfnetWebsocketPort?: number;
   localProgramKeypairs?: string[];
+  /** Never renamed or removed, though still writable inside: the directories above a protected file. */
+  immovable?: string[];
   /** Trusted Surfpool binary: readable, and commands may start it on loopback and reach it on the standard local Solana ports. */
   surfpool?: string;
 }
@@ -125,6 +127,9 @@ export function seatbeltProfile(policy: SeatbeltPolicy): string {
       : []),
     ...(policy.readOnly.length
       ? [`(deny file-write* ${policy.readOnly.map((p) => `(literal ${quote(p)}) (subpath ${quote(p)})`).join(' ')})`]
+      : []),
+    ...(policy.immovable?.length
+      ? [`(deny file-write-unlink ${policy.immovable.map((p) => `(literal ${quote(p)})`).join(' ')})`]
       : []),
     ';; Network: only the Surfnet RPC port on loopback.',
     '(deny network*)',
@@ -226,6 +231,7 @@ export function seatbeltArgv(
     surfnetPort: o.surfnet?.port,
     surfnetWebsocketPort: o.surfnet?.websocketPort,
     localProgramKeypairs: o.localProgramKeypairs,
+    immovable: unique(o.immovablePaths ?? []),
     surfpool: env.SURFPOOL_BINARY,
   };
   const profile = path.join(privateHome, '.oms-seatbelt.sb');
