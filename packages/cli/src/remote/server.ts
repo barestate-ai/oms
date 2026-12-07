@@ -58,7 +58,13 @@ export interface RemoteHooks {
   snapshot(): { entries: WireEntry[]; status: WireStatus };
   /** Ask at the terminal whether this new device or guest may connect. */
   admit(
-    request: { role: Role; name: string; address: string; kind: 'browser' | 'oms' },
+    request: {
+      role: Role;
+      name: string;
+      address: string;
+      kind: 'browser' | 'oms';
+      gitIdentity?: WorkspaceGitIdentity;
+    },
     signal: AbortSignal,
   ): Promise<boolean>;
   /** The person's next message to the agent. Returns why not, when it is refused. */
@@ -355,13 +361,7 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
     const id = digest(secret).toString('hex');
     const gitIdentity = cleanGitIdentity(input.gitIdentity);
     const welcome = () => send(res, 200, { role: state.devices[id]!.role, name: state.devices[id]!.name });
-    if (state.devices[id]) {
-      if (gitIdentity) {
-        state.devices[id]!.gitIdentity = gitIdentity;
-        options.save(state);
-      }
-      return welcome();
-    }
+    if (state.devices[id]) return welcome();
     let admission = admissions.get(id);
     if (!admission) {
       const now = Date.now();
@@ -381,7 +381,7 @@ export async function startRemoteServer(options: RemoteOptions): Promise<RemoteS
           : cleanName(input.name) || 'guest';
       const address = (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
       admission = hooks
-        .admit({ role, name, address, kind }, closing.signal)
+        .admit({ role, name, address, kind, ...(gitIdentity ? { gitIdentity } : {}) }, closing.signal)
         .catch(() => false)
         .then((allowed) => {
           admissions.delete(id);

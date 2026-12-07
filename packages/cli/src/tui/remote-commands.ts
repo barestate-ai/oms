@@ -326,27 +326,34 @@ export function createRemoteHost(deps: RemoteHostDeps): RemoteHost {
       save: saveState,
       hooks: {
         snapshot: () => ({ entries: entries(), status: status() }),
-        admit: ({ role, name, address, kind }, signal) =>
-          deps.ask(
+        admit: ({ role, name, address, kind, gitIdentity }, signal) => {
+          const identityLine =
+            gitIdentity?.name && gitIdentity?.email
+              ? `\nClaimed git identity for commits: ${gitIdentity.name} <${gitIdentity.email}>`
+              : gitIdentity?.name || gitIdentity?.email
+                ? `\nClaimed git identity (incomplete, commits will fall back to host): ${gitIdentity.name ?? gitIdentity.email}`
+                : '';
+          return deps.ask(
             kind === 'oms'
               ? {
                   title: `Give ${name} a copy of this session?`,
-                  detail: `${name} at ${address}, from their own OMS\nThey receive this conversation, with secrets masked, and continue it in their folder. You can sync with them while both are open.`,
+                  detail: `${name} at ${address}, from their own OMS${identityLine}\nThey receive this conversation, with secrets masked, and continue it in their folder. You can sync with them while both are open.`,
                   subject: `${name} joining with a copy (${address})`,
                 }
               : role === 'owner'
                 ? {
                     title: 'Let this device control the session?',
-                    detail: `${name} at ${address}\nIt can read the conversation, send messages, stop work and answer approvals.`,
+                    detail: `${name} at ${address}${identityLine}\nIt can read the conversation, send messages, stop work and answer approvals.`,
                     subject: `remote access for ${name} (${address})`,
                   }
                 : {
                     title: `Let ${name} join this session?`,
-                    detail: `${name} at ${address}\nThey can read the conversation and send messages to the agent. Approvals stay with you.`,
+                    detail: `${name} at ${address}${identityLine}\nThey can read the conversation and send messages to the agent. Approvals stay with you.`,
                     subject: `${name} joining (${address})`,
                   },
             signal,
-          ),
+          );
+        },
         send(from: Person, text: string) {
           if (from.role !== 'guest') return deps.send(text, from);
           // With approvals off, a guest's message could run anything here unseen.
