@@ -23,6 +23,13 @@
 - The agent is asked to add an Oh My Sol co-author trailer to Git commits it makes. Set `{"coAuthorTrailer": "off"}` in `~/.oms/config.json` to turn off the instruction.
 - The README and quickstart show how to start an Anchor task with a pinned check, without deploying a program.
 
+## 0.1.5
+
+- `oms verify` builds and tests Solana projects on a fresh local Surfpool chain.
+- `oms mcp` serves the verifier, offline diagnosis and program references, and hosted Solana knowledge over stdio.
+- `oms diagnose -` explains a Solana failure from standard input; `oms program` shows the bundled program reference.
+- The Oh My Sol Claude Code plugin checks changed Solana projects before stopping and explains failed Solana Bash commands.
+
 ## 0.1.4
 
 - `oms update` installs the latest release the way you installed OMS (curl installer, npm or Homebrew), `oms update --check` only reports, and `oms update --version <x.y.z>` picks one. `oms version` prints the version.

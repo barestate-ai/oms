@@ -1,7 +1,16 @@
 import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -66,11 +75,53 @@ test('seatbelt profile denies key, home and network access and reopens only the 
   assert.equal(lines.filter((line) => line.startsWith('(allow network')).length, 1);
 });
 
+test('seatbelt write scope narrows the worktree to the build output, re-denying it after the temp allowance', () => {
+  const lines = seatbeltProfile({
+    ...policy,
+    writable: ['/private/tmp', '/private/tmp/oms-home-1'],
+    root: '/private/tmp/project',
+    writeScope: ['/private/tmp/project/target*', '/private/tmp/project/Cargo.lock'],
+  }).split('\n');
+  const at = (rule: string) => {
+    const index = lines.indexOf(rule);
+    assert.notEqual(index, -1, `missing: ${rule}`);
+    return index;
+  };
+  const allowTemp = at(
+    '(allow file-write* (subpath "/private/tmp/project") (subpath "/private/tmp") (subpath "/private/tmp/oms-home-1"))',
+  );
+  const denyRoot = at('(deny file-write* (subpath "/private/tmp/project"))');
+  const allowCargoLock = at('(allow file-write* (subpath "/private/tmp/project/Cargo.lock"))');
+  const allowTarget = at('(allow file-write* (regex #"^/private/tmp/project/target[^/]*(/|$)"))');
+  assert.ok(allowTemp < denyRoot && denyRoot < allowCargoLock && denyRoot < allowTarget);
+  assert.ok(!seatbeltProfile({ ...policy }).includes('(deny file-write* (subpath "/Users/dev/repos/task"))'));
+});
+
 test('seatbelt profile without a Surfnet port allows no network and quotes paths safely', () => {
   const profile = seatbeltProfile({ ...policy, surfnetPort: undefined, root: '/Users/dev/a "b"\\c', readOnly: [] });
   assert.doesNotMatch(profile, /allow network/);
   assert.match(profile, /\(subpath "\/Users\/dev\/a \\"b\\"\\\\c"\)/);
   assert.throws(() => seatbeltProfile({ ...policy, root: '/Users/dev/x\n(allow default)' }), /control character/);
+});
+
+test('project verification can open only the owned websocket and exact local program key', () => {
+  const keypair = '/Users/dev/repos/task/target/deploy/counter-keypair.json';
+  const profile = seatbeltProfile({
+    ...policy,
+    surfnetWebsocketPort: 18900,
+    localProgramKeypairs: [keypair],
+  });
+  assert.deepEqual(
+    profile.split('\n').filter((line) => line.startsWith('(allow network')),
+    [
+      '(allow network-outbound (remote ip "localhost:18899"))',
+      '(allow network-outbound (remote ip "localhost:18900"))',
+    ],
+  );
+  const keyRule = profile.split('\n').find((line) => line.includes('-keypair'));
+  assert.ok(keyRule?.includes(`(require-not (require-any (literal "${keypair}")))`));
+  assert.ok(profile.includes('(subpath "/Users/dev/.config/solana")'));
+  assert.ok(profile.includes('(subpath "/Users/dev/.ssh")'));
 });
 
 test('seatbelt npmrc regex denies case variants without blocking builtin npmrc', () => {
@@ -531,3 +582,109 @@ test(
     }
   },
 );
+
+const scoped = async (script: string, scope: string[], extra: Partial<HostRunOptions> = {}) => {
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'oms-scope-')));
+  const root = path.join(base, 'project');
+  mkdirSync(root);
+  try {
+    const result = await runInSandbox({
+      ...fixture(root, ['/bin/sh', '-c', script]),
+      writeScope: scope.map((entry) => path.join(root, entry)),
+      ...extra,
+    });
+    const files = new Map<string, string>();
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else files.set(path.relative(root, file), readFileSync(file, 'utf8'));
+      }
+    };
+    walk(root);
+    const top = new Set(readdirSync(root));
+    const exists = (name: string) => files.get(name) ?? (top.has(name) ? '' : undefined);
+    return { result, exists, base, root };
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+};
+
+test(
+  'seatbelt write scope: a build writes its output and lockfile but nothing else of the project',
+  darwin,
+  async () => {
+    const { result, exists } = await scoped(
+      [
+        'mkdir -p target/deploy && echo so > target/deploy/p.so',
+        'echo lock > Cargo.lock',
+        'mkdir targetAbC123 && echo tmp > targetAbC123/f',
+        'echo no > src.rs',
+        'echo no > README.md',
+        'mkdir sneaky',
+      ].join('\n'),
+      ['target*', 'Cargo.lock'],
+    );
+    void result;
+    assert.equal(exists('target/deploy/p.so'), 'so\n');
+    assert.equal(exists('Cargo.lock'), 'lock\n');
+    assert.equal(exists('targetAbC123/f'), 'tmp\n');
+    assert.equal(exists('src.rs'), undefined);
+    assert.equal(exists('README.md'), undefined);
+    assert.equal(exists('sneaky'), undefined);
+  },
+);
+
+test('seatbelt write scope: a build script writing outside the project or into $HOME is blocked', darwin, async () => {
+  const outside = `/usr/oms-scope-outside-${process.pid}`;
+  const inHome = path.join(homedir(), `.oms-scope-home-${process.pid}`);
+  try {
+    const { result, exists } = await scoped(
+      `echo x > '${outside}'; echo $? > target-code1; echo x > '${inHome}'; echo $? > target-code2; echo x > /etc/oms-scope-${process.pid}; echo $? > target-code3`,
+      ['target*'],
+    );
+    void result;
+    assert.notEqual(exists('target-code1')?.trim(), '0');
+    assert.notEqual(exists('target-code2')?.trim(), '0');
+    assert.notEqual(exists('target-code3')?.trim(), '0');
+    assert.throws(() => readFileSync(inHome));
+  } finally {
+    rmSync(outside, { force: true });
+    rmSync(inHome, { force: true });
+    rmSync(`/etc/oms-scope-${process.pid}`, { force: true });
+  }
+});
+
+test('seatbelt write scope: a build script reaching the network is blocked', darwin, async () => {
+  const server = await new Promise<net.Server>((resolve) => {
+    const listener = net.createServer((socket) => socket.end('pong'));
+    listener.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  const port = (server.address() as net.AddressInfo).port;
+  const connect = (host: string, to: number) =>
+    `'${process.execPath}' -e "const s=require('net').connect(${to},'${host}');s.on('data',()=>process.exit(0));s.on('error',()=>process.exit(3));setTimeout(()=>process.exit(4),3000)"`;
+  try {
+    const { exists } = await scoped(
+      `${connect('127.0.0.1', port)}; echo $? > target-local; ${connect('1.1.1.1', 443)}; echo $? > target-remote`,
+      ['target*'],
+    );
+    assert.notEqual(exists('target-local')?.trim(), '0');
+    assert.notEqual(exists('target-remote')?.trim(), '0');
+  } finally {
+    server.close();
+  }
+});
+
+test('seatbelt write scope: entries outside the task root are refused', darwin, async () => {
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'oms-scope-')));
+  const root = path.join(base, 'project');
+  mkdirSync(root);
+  try {
+    assert.throws(
+      () => seatbeltArgv({ ...fixture(root, ['true']), writeScope: [base] }, root, base, {}, ['true']),
+      /inside the task root/,
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
