@@ -160,6 +160,8 @@ export interface ChatSessionOptions extends CommonSessionOptions {
   stateRoot: string;
   /** Start with YOLO on. */
   yolo?: boolean;
+  /** Let multiple threads in this process share the folder lease; other processes remain excluded. */
+  shareProcessLease?: boolean;
   /** Trusted host injection from the launching CLI; never repository-discovered. They load after the built-in extensions. */
   extensions?: readonly ExtensionFactory[];
   /** The tools those extensions register. The session's tool list drops any tool it does not name (`*` patterns allowed). */

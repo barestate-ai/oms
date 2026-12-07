@@ -55,6 +55,47 @@ async function acquireChatLease(root: SessionRoot): Promise<MutationLease> {
   }
 }
 
+const processChatLeases = new Map<string, { lease: MutationLease; users: number }>();
+
+/** One process owns a folder once; several editor threads in that process may share that ownership. */
+async function acquireProcessChatLease(root: SessionRoot): Promise<MutationLease> {
+  const existing = processChatLeases.get(root.leaseFile);
+  if (existing) {
+    existing.users++;
+    let released = false;
+    return {
+      file: existing.lease.file,
+      token: existing.lease.token,
+      release() {
+        if (released) return;
+        released = true;
+        existing.users--;
+        if (existing.users === 0) {
+          processChatLeases.delete(root.leaseFile);
+          existing.lease.release();
+        }
+      },
+    };
+  }
+  const lease = await acquireChatLease(root);
+  const shared = { lease, users: 1 };
+  processChatLeases.set(root.leaseFile, shared);
+  let released = false;
+  return {
+    file: lease.file,
+    token: lease.token,
+    release() {
+      if (released) return;
+      released = true;
+      shared.users--;
+      if (shared.users === 0) {
+        processChatLeases.delete(root.leaseFile);
+        lease.release();
+      }
+    },
+  };
+}
+
 export async function createChatSession(options: ChatSessionOptions): Promise<ChatSession> {
   const { folder, stateRoot, startupSignal } = options;
   startupSignal?.throwIfAborted();
@@ -111,7 +152,11 @@ export async function createChatSession(options: ChatSessionOptions): Promise<Ch
       },
     };
   };
-  return startSession(await acquireChatLease(root), start, startupSignal);
+  return startSession(
+    await (options.shareProcessLease ? acquireProcessChatLease(root) : acquireChatLease(root)),
+    start,
+    startupSignal,
+  );
 }
 
 /** The newest saved conversation of a folder, with the budget journal that goes with it. */

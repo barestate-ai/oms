@@ -415,13 +415,22 @@ test('acp mainnet shell command is never always-allowable and denial blocks it',
   }
 });
 
-test('acp opening another thread in the same project releases the idle folder lease', live, async (t) => {
+test('acp opening another thread in the same project share the folder lease', live, async (t) => {
   if (await infrastructure(t)) return;
-  const h = await startHarness(t, [{ type: 'text', text: 'idle' }], { permission: 'allow' });
+  const h = await startHarness(
+    t,
+    [
+      { type: 'text', text: 'idle' },
+      { type: 'text', text: 'idle again' },
+    ],
+    { permission: 'allow' },
+  );
   const first = await newSession(h);
   const second = await newSession(h);
   assert.notEqual(second.sessionId, first.sessionId);
+  const firstResult = await prompt(h, first.sessionId, 'reply');
   const result = await prompt(h, second.sessionId, 'reply');
+  assert.equal(firstResult.stopReason, 'end_turn');
   assert.equal(result.stopReason, 'end_turn');
   assertCleanStdout(h.stdout());
 });

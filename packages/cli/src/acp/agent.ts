@@ -169,6 +169,7 @@ export class OmsAcpAgent {
       folder: resolveChatFolder(cwd, { stateRoot: this.deps.stateRoot }),
       stateRoot: this.deps.stateRoot,
       environment,
+      shareProcessLease: true,
       caps: launch.caps,
       maxOutputTokens: launch.maxOutputTokens,
       executionMode: launch.executionMode,
@@ -219,22 +220,9 @@ export class OmsAcpAgent {
     });
   }
 
-  private async closeIdleSessionsIn(folder: string): Promise<void> {
-    for (const [id, state] of [...this.sessions.entries()]) {
-      if (state.cwd !== folder) continue;
-      if (state.busy)
-        throw RequestError.internalError(undefined, 'Another editor thread in this project is still running.');
-      state.unsubscribe?.();
-      await releaseClientTerminals(this.ctx, id, state.terminals);
-      await state.chat.close().catch(() => {});
-      this.sessions.delete(id);
-    }
-  }
-
   async openSession(cwd: string, requestedSessionId?: string, mcpServers: unknown[] = []): Promise<SessionState> {
     if (!this.ctx) throw new Error('ACP client connection is not ready');
     const options = await this.sessionOptions(cwd, requestedSessionId);
-    await this.closeIdleSessionsIn(options.folder.path);
     const connectors = createConnectors({ stateRoot: this.deps.stateRoot, folder: options.folder.path });
     let sessionId = requestedSessionId ?? '';
     const terminals = new Map<string, string>();
