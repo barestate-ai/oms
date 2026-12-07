@@ -181,10 +181,17 @@ function programKeypairs(root: string): string[] {
 /** Every entry occupying a program key path, including a recovered link cleanup left behind after an interrupted run. */
 function programKeypairEntries(root: string, names: string[]): string[] {
   const deploy = join(root, 'target', 'deploy');
-  return names.flatMap((name) => {
-    const path = join(deploy, `${name}-keypair.json`);
-    return lstatSync(path, { throwIfNoEntry: false }) ? [path] : [];
-  });
+  let staging: string[] = [];
+  try {
+    staging = readdirSync(deploy).flatMap((name) => (name.startsWith('.oms-verify-keys-') ? [join(deploy, name)] : []));
+  } catch {}
+  return [
+    ...staging,
+    ...names.flatMap((name) => {
+      const path = join(deploy, `${name}-keypair.json`);
+      return lstatSync(path, { throwIfNoEntry: false }) ? [path] : [];
+    }),
+  ];
 }
 
 const MAX_GIT_POINTER_BYTES = 1024 * 1024;
@@ -465,12 +472,8 @@ function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained
         continue;
       }
       const current = readPrivateKey(key, privateDir);
-      if (!current) {
-        // The inode is still ours but cannot be read back, so cleanup cannot prove it is the throwaway key.
-        retained = true;
-        continue;
-      }
-      if (!unchangedSeed(key, current)) {
+      // Unreadable bytes cannot be proven to be the throwaway key. Recovery moves the inode, so it does not need to read them.
+      if (!current || !unchangedSeed(key, current)) {
         const saved = preserveSavedKey(key, owned);
         if (!saved) {
           retained = true;
@@ -623,12 +626,14 @@ export async function verifyProject(
     const pathEnv = await prepareHome(home);
     const publicKey = await writeThrowawayKeypair(wallet);
     const protectedPaths = gitControlPaths(project.root);
-    // Throwaway program keys come from the private directory, never from the checkout: the build and tests may open
-    // exactly these files, nothing in the sandbox may write them, and cleanup touches only the links made here.
-    const privateDir = join(realpathSync(temp), 'keys');
+    // Throwaway program keys come from a private staging directory on the deploy filesystem. Recovery can then move
+    // their exact inode into the checkout (never copy it), even when the verifier's work directory is on another volume.
+    const names = programNames(project, anchor);
+    const privateDir = names.length
+      ? join(deployDirectory(project.root), `.oms-verify-keys-${randomUUID()}`)
+      : join(realpathSync(temp), 'keys');
     keyDir = privateDir;
     await mkdir(privateDir, { mode: 0o700 });
-    const names = programNames(project, anchor);
     const recoveredKeys = programKeypairEntries(project.root, names);
     await seedThrowawayKeys(project.root, names, privateDir, seeded);
     // Private, seeded and recovered keys stay read-only inside every sandbox, whatever their parent (temp) allows.
@@ -763,7 +768,8 @@ export async function verifyProject(
       await backend?.dispose();
     } finally {
       const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false, preserved: [] };
-      if (temp && !released.retained) await rm(temp, { recursive: true, force: true });
+      if (keyDir && !released.retained) await rm(keyDir, { recursive: true, force: true });
+      if (temp) await rm(temp, { recursive: true, force: true });
       const notices: string[] = [];
       if (released.preserved.length)
         notices.push(

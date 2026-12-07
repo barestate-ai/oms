@@ -450,7 +450,10 @@ test(
     assert.equal(result.status, 'pass', result.errors.join('\n'));
     const report = (name: string) => readFileSync(join(f.project, `report-${name}`), 'utf8').trim();
     assert.equal(report('linked'), '0', 'the throwaway key linked in for the program is usable');
-    assert.ok(!report('target').startsWith(f.project), 'the key lives outside the checkout');
+    assert.ok(
+      report('target').startsWith(`${realpathSync(f.project)}${sep}`),
+      'the key is staged privately on the deploy filesystem',
+    );
     assert.notEqual(report('key-write'), '0', 'the tests cannot write the private key directory');
     assert.notEqual(report('other'), '0', 'every other keypair is unreadable');
     assert.equal(report('wallet'), f.wallet);
@@ -597,7 +600,7 @@ test('a key a developer writes in place through the linked throwaway is preserve
   f.deps.runBuild = async (options) => {
     const target = readlinkSync(key);
     writeFileSync(key, 'DEV-KEY-IN-PLACE');
-    privateTemp = dirname(dirname(target));
+    privateTemp = dirname(target);
     return build(options);
   };
   t.after(() => {
@@ -696,6 +699,34 @@ test('a recovered program key is read-only to the build on a rerun', seatbelt, a
   assert.equal(readFileSync(recovered, 'utf8'), 'RECOVERED-KEY');
 });
 
+test('an unlinked recovered staging directory is read-only to the build on a rerun', seatbelt, async (t) => {
+  const f = anchorFixture(t);
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass', 'the first run seeds and cleans up normally');
+  const staging = join(f.project, 'target/deploy/.oms-verify-keys-interrupted');
+  mkdirSync(staging, { mode: 0o700 });
+  const recovered = join(realpathSync(staging), 'prog-keypair.json');
+  writeFileSync(recovered, 'RECOVERED-UNLINKED-KEY', { mode: 0o600 });
+
+  const bin = mkdtempSync(join(tmpdir(), 'oms-verify-bin-'));
+  const savedPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = savedPath;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(bin, 'anchor'),
+    ['#!/bin/sh', `echo tampered > '${recovered}' 2>/dev/null; echo $? > target/staging-write`, 'exit 0'].join('\n'),
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${bin}:${savedPath}`;
+  f.deps.runBuild = async (options) => runOnHost(options);
+
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'pass', result.errors.join('\n'));
+  assert.notEqual(readFileSync(join(f.project, 'target/staging-write'), 'utf8').trim(), '0');
+  assert.equal(readFileSync(recovered, 'utf8'), 'RECOVERED-UNLINKED-KEY');
+});
+
 test('a symlinked target is refused and nothing is created through it', async (t) => {
   const f = anchorFixture(t);
   const outside = mkdtempSync(join(tmpdir(), 'oms-verify-target-'));
@@ -744,6 +775,10 @@ test('the build is given the seeded key as its program key', async (t) => {
   const target = seen.find((path) => path !== link);
   assert.ok(target, 'and its private target');
   assert.equal(resolved, target);
+  assert.ok(
+    target.startsWith(`${join(realpathSync(f.project), 'target', 'deploy')}${sep}`),
+    `the private key is staged on the deploy filesystem: ${target}`,
+  );
 });
 
 test('a build that replaces the seeded program key fails verification instead of deploying another address', async (t) => {
@@ -807,13 +842,13 @@ test('a key saved during the build and a pre-existing key survive byte-for-byte 
     return build(options);
   };
   t.after(() => {
-    if (!saved) return;
-    chmodSync(saved, 0o600);
-    rmSync(dirname(dirname(saved)), { recursive: true, force: true });
+    const recovered = join(deploy, 'prog2-keypair.json');
+    if (existsSync(recovered)) chmodSync(recovered, 0o600);
+    if (saved && existsSync(saved)) chmodSync(saved, 0o600);
   });
   const result = await verifyProject(f, f.deps);
   assert.equal(result.status, 'fail');
-  chmodSync(saved!, 0o600);
+  chmodSync(join(deploy, 'prog2-keypair.json'), 0o600);
   assert.equal(readFileSync(join(deploy, 'prog2-keypair.json'), 'utf8'), 'DEV-SAVED-IN-PLACE');
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-EXISTING');
 });
