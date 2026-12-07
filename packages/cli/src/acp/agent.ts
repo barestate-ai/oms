@@ -220,7 +220,27 @@ export class OmsAcpAgent {
     });
   }
 
+  /** Conversations whose runtime is still starting, so a second load of one waits instead of opening a competing writer. */
+  private readonly opening = new Map<string, Promise<SessionState>>();
+
   async openSession(cwd: string, requestedSessionId?: string, mcpServers: unknown[] = []): Promise<SessionState> {
+    if (!requestedSessionId) return this.startSession(cwd, undefined, mcpServers);
+    for (let pending = this.opening.get(requestedSessionId); pending; pending = this.opening.get(requestedSessionId))
+      await pending.catch(() => {});
+    const start = this.startSession(cwd, requestedSessionId, mcpServers);
+    this.opening.set(requestedSessionId, start);
+    const settled = () => {
+      if (this.opening.get(requestedSessionId) === start) this.opening.delete(requestedSessionId);
+    };
+    start.then(settled, settled);
+    return start;
+  }
+
+  private async startSession(
+    cwd: string,
+    requestedSessionId?: string,
+    mcpServers: unknown[] = [],
+  ): Promise<SessionState> {
     if (!this.ctx) throw new Error('ACP client connection is not ready');
     const options = await this.sessionOptions(cwd, requestedSessionId);
     if (requestedSessionId) {

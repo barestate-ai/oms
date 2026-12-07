@@ -103,8 +103,72 @@ function safeLocalOrDevnetEndpoint(value: string): boolean {
   }
 }
 
+const CHAIN_PROGRAMS = new Set(['solana', 'anchor', 'spl-token', 'metaboss', 'sugar']);
+/** Programs that run the next command. Anything after one of these within a few words may be the real program. */
+const WRAPPERS = new Set([
+  'env',
+  'sudo',
+  'doas',
+  'command',
+  'exec',
+  'eval',
+  'builtin',
+  'time',
+  'nohup',
+  'nice',
+  'timeout',
+  'xargs',
+  'stdbuf',
+  'setsid',
+  'npx',
+  'bunx',
+  'pnpx',
+  'yarn',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+]);
+/** `npm exec`, `pnpm dlx` and `bun x` run a package binary; `npm install anchor` does not. */
+const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'bun']);
+const PACKAGE_RUN_VERBS = new Set(['exec', 'dlx', 'x', 'run']);
+const YARN_NON_RUN_VERBS = new Set(['add', 'install', 'remove', 'upgrade', 'info', 'why', 'init', 'cache']);
+const WRAPPER_WINDOW = 6;
+
+function programName(word: string): string {
+  return (
+    word
+      .replace(/^[('"`]+|[)'"`]+$/g, '')
+      .split('/')
+      .pop()
+      ?.toLowerCase() ?? ''
+  );
+}
+
+/** Whether a wrapper (npx, time, bash -c, sudo -u x, ...) or a computed command word reaches a chain program. */
+function wrapsChainProgram(segment: string): boolean {
+  const words = shellWords(segment);
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!)) index++;
+  const first = words[index];
+  if (first === undefined) return false;
+  // A computed command word ($(which solana), `cmd`, $BIN) cannot be read, so any chain program in the segment counts.
+  if (/^(?:\$|`|\()/.test(first))
+    return /(?:^|[^a-z0-9_-])(?:solana|anchor|spl-token|metaboss|sugar)(?![a-z0-9_-])/i.test(segment);
+  for (let at = index; at < words.length; at++) {
+    const name = programName(words[at]!);
+    const wrapper =
+      (WRAPPERS.has(name) && !(name === 'yarn' && YARN_NON_RUN_VERBS.has(programName(words[at + 1] ?? '')))) ||
+      (PACKAGE_RUNNERS.has(name) && PACKAGE_RUN_VERBS.has(programName(words[at + 1] ?? '')));
+    if (!wrapper) continue;
+    for (const word of words.slice(at + 1, at + 1 + WRAPPER_WINDOW))
+      if (CHAIN_PROGRAMS.has(programName(word))) return true;
+  }
+  return CHAIN_PROGRAMS.has(programName(words[index]!));
+}
+
 export function shellCommandCanSignOrSend(command: string): boolean {
-  return CHAIN_CLI.test(command);
+  return CHAIN_CLI.test(command) || shellSegments(command).some(wrapsChainProgram);
 }
 
 export function shellCommandNeedsChainApproval(command: string): boolean {

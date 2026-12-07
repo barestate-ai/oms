@@ -158,3 +158,27 @@ test('a chain command never uses or stores a session-level approval', async () =
   await approveHostCommand('npm test', '/task', { approve, allowed });
   assert.deepEqual(asked, [command, command, devnet, devnet, 'npm test']);
 });
+
+test('wrapped chain commands ask every time and never store a session approval', async () => {
+  const allowed = new Set<string>();
+  const asked: string[] = [];
+  const approve = async (request: { command: string }) => {
+    asked.push(request.command);
+    return 'session' as const;
+  };
+  const commands = [
+    'npx anchor deploy',
+    'time solana transfer recipient 1 --url devnet',
+    'sudo -u bob spl-token mint m 1',
+  ];
+  for (const command of commands) {
+    await approveHostCommand(command, '/task', { approve, allowed });
+    assert.equal(allowed.has(command), false, command);
+    allowed.add(command);
+    await approveHostCommand(command, '/task', { approve, allowed });
+  }
+  assert.deepEqual(
+    asked,
+    commands.flatMap((command) => [command, command]),
+  );
+});

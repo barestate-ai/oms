@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -94,7 +94,7 @@ async function setup(
   script?: (emit: (event: unknown) => void) => void,
   model?: { provider: string; id: string },
 ) {
-  const base = mkdtempSync(join(tmpdir(), 'oms-acp-test-'));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'oms-acp-test-')));
   const folder = join(base, 'folder');
   const stateRoot = join(base, 'state');
   mkdirSync(folder, { recursive: true });
@@ -105,7 +105,17 @@ async function setup(
   const c2a = new PassThrough();
   const agentStream = ndJsonStream(Writable.toWeb(a2c) as never, Readable.toWeb(c2a) as never);
   const clientStream = ndJsonStream(Writable.toWeb(c2a) as never, Readable.toWeb(a2c) as never);
-  const oms = new OmsAcpAgent({ folder, stateRoot, prepare: async () => {}, start: async () => fake.chat as never });
+  let starts = 0;
+  const oms = new OmsAcpAgent({
+    folder,
+    stateRoot,
+    prepare: async () => {},
+    start: async () => {
+      starts++;
+      await delay(5);
+      return fake.chat as never;
+    },
+  });
   const agentConnection = createAcpApp(oms).connect(agentStream);
   const clientConnection = client()
     .onNotification(methods.client.session.update, ({ params }) => {
@@ -122,7 +132,7 @@ async function setup(
     clientCapabilities: {},
     clientInfo: { name: 'test', version: '0' },
   });
-  return { cx, updates, fake, folder, initialized };
+  return { cx, updates, fake, folder, initialized, starts: () => starts };
 }
 
 test('acp in-process initialize, session/new, prompt, cancel and auth error', async (t) => {
@@ -199,4 +209,26 @@ test('acp maps a model refusal stop reason to ACP refusal', async (t) => {
     prompt: [{ type: 'text', text: 'do something refused' }],
   });
   assert.equal(response.stopReason, 'refusal');
+});
+
+test('acp reuses a live conversation on a duplicate load, even mid-turn or while starting', async (t) => {
+  const h = await setup(t, undefined);
+  const created = await h.cx.request(methods.agent.session.new, { cwd: h.folder, mcpServers: [] });
+  const pending = h.cx.request(methods.agent.session.prompt, {
+    sessionId: created.sessionId,
+    prompt: [{ type: 'text', text: 'wait' }],
+  });
+  await delay(5);
+  await h.cx.request(methods.agent.session.load, { sessionId: created.sessionId, cwd: h.folder, mcpServers: [] });
+  assert.equal(h.starts(), 1, 'a reload must not start a second runtime for the same conversation');
+  await h.cx.notify(methods.agent.session.cancel, { sessionId: created.sessionId });
+  assert.equal((await pending).stopReason, 'cancelled');
+  assert.equal(h.fake.counts().aborts, 1);
+
+  const racing = await setup(t, undefined);
+  await Promise.all([
+    racing.cx.request(methods.agent.session.load, { sessionId: 'session-test', cwd: racing.folder, mcpServers: [] }),
+    racing.cx.request(methods.agent.session.load, { sessionId: 'session-test', cwd: racing.folder, mcpServers: [] }),
+  ]);
+  assert.equal(racing.starts(), 1, 'concurrent loads of one conversation share one startup');
 });

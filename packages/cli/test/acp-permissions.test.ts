@@ -233,3 +233,39 @@ test('custom RPC and environment shell cases ask while devnet and localhost do n
     assert.equal(await gate.commandGuard({ command }), true, command);
   assert.equal(seen.length, 6);
 });
+
+test('wrappers and computed commands cannot hide a signing command from the guard', async () => {
+  const seen: RequestPermissionRequest[] = [];
+  const gate = make(async (req) => (seen.push(req), sel('allow_once')));
+  const hidden = [
+    'npx anchor deploy',
+    'pnpm exec anchor deploy',
+    'yarn anchor deploy',
+    'bunx solana transfer recipient 1',
+    'time solana transfer recipient 1',
+    'timeout 30 solana transfer recipient 1',
+    'sudo -u bob solana transfer recipient 1',
+    'xargs solana transfer recipient 1',
+    '$(which solana) transfer recipient 1',
+    'SOLANA_RPC_URL=https://rpc.example.com npx solana transfer recipient 1',
+    'bash -c "solana transfer recipient 1"',
+  ];
+  for (const command of hidden) assert.equal(await gate.commandGuard({ command }), true, command);
+  assert.equal(seen.length, hidden.length);
+  assert.ok(seen.every((req) => req.options.every((option) => option.kind !== 'allow_always')));
+  for (const command of ['echo solana', 'npm install anchor', 'solana-keygen new', 'yarn add solana'])
+    assert.equal(touchesMainnet(command), false, command);
+  assert.equal(seen.length, hidden.length);
+});
+
+test('a session approval never reaches a later signing command through the ACP gate', async () => {
+  const seen: RequestPermissionRequest[] = [];
+  const gate = make(async (req) => (seen.push(req), sel('allow_always')));
+  const command = 'solana transfer recipient 1 --url https://rpc.example.com';
+  assert.equal(await gate.commandGuard({ command }), false);
+  // An allow_always answer is not honoured for these commands, so it can never be cached either.
+  assert.equal(await gate.hostApproval({ command, reasons: [] }), false);
+  assert.equal(await gate.hostApproval({ command, reasons: [] }), false);
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every((req) => req.options.every((option) => option.kind !== 'allow_always')));
+});
