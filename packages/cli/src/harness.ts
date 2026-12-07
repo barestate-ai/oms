@@ -104,10 +104,11 @@ export const headlessCaps = (parsed: CommandFlags & LaunchOptions) => ({
   wallClockMs: parsed.values.has('--minutes') ? parsed.caps.wallClockMs : 40 * 60_000,
 });
 
-/** Claude Code constructs its own request, so a serialized-input token cap cannot be enforced. */
+/** Claude Code constructs its own request. A trusted caller can omit the default byte cap without overriding an explicit cap. */
 export function headlessInputTokens(
   parsed: Pick<CommandFlags, 'values'>,
   provider: string | undefined,
+  useProviderContextWindow = false,
 ): number | undefined {
   if (provider === 'claude-code') {
     if (parsed.values.has('--input-tokens'))
@@ -116,6 +117,7 @@ export function headlessInputTokens(
       );
     return undefined;
   }
+  if (!parsed.values.has('--input-tokens') && useProviderContextWindow) return undefined;
   return Math.min(integer(parsed.values.get('--input-tokens'), 65_536, '--input-tokens'), 1_000_000);
 }
 
@@ -140,7 +142,12 @@ function selectedTask(workspace: Workspace, taskId: string | undefined) {
 export async function runHarnessCommand(
   command: string,
   args: string[],
-  runtime: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock'> = {},
+  {
+    useProviderContextWindow,
+    ...runtime
+  }: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock' | 'maxNoProgressTurns'> & {
+    useProviderContextWindow?: boolean;
+  } = {},
 ): Promise<number> {
   if (command === 'workspace') {
     const parsed = flags(args, ['--ignore', '--state-root']);
@@ -271,7 +278,10 @@ export async function runHarnessCommand(
     const provider = parsed.values.get('--provider');
     const model = parsed.values.get('--model');
     if (!!provider !== !!model) throw new Error('Provide --provider and --model together');
-    const inputTokens = headless || provider === 'claude-code' ? headlessInputTokens(parsed, provider) : undefined;
+    const inputTokens =
+      headless || provider === 'claude-code'
+        ? headlessInputTokens(parsed, provider, useProviderContextWindow)
+        : undefined;
     if (headless && headlessTaskFile) {
       const inputTokens = headlessInputTokens(parsed, provider);
       return runHeadlessTask({

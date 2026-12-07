@@ -31,7 +31,7 @@ import { createHarnessSettings } from './settings-controls.ts';
 import { RAW_OUTPUT_TOOL } from './solana-diagnosis.ts';
 import { withToolExecutionModes } from './tool-execution.ts';
 import { createMeteredStream, type ModelUsageObserver } from './usage.ts';
-import { isClaudeCodeModel } from '@oms/core/usage';
+import { isClaudeCodeModel, isTinkerInklingFreeRoute } from '@oms/core/usage';
 
 /** Registered tools pi would otherwise drop: deps_fetch is part of the build profile. */
 export function sessionToolNames(
@@ -65,8 +65,17 @@ export interface SessionModel {
   checkAuthFile(): void;
 }
 
+function rejectFreeInklingControlModel(model: Parameters<typeof isTinkerInklingFreeRoute>[0]): void {
+  if (isTinkerInklingFreeRoute(model)) {
+    throw new Error(
+      'Managed inference requires a priced API control model; the free Tinker Inkling route is unsupported',
+    );
+  }
+}
+
 function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0] | undefined): void {
   if (!model) return;
+  rejectFreeInklingControlModel(model);
   if (isClaudeCodeModel(model) || model.api === 'openai-codex-responses') {
     throw new Error(
       'Managed inference requires a priced API control model; subscription-native Claude Code and Codex selections are unsupported',
@@ -266,6 +275,7 @@ export async function createSessionModel(
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
   });
   session.agent.streamFunction = (model, context, streamOptions) => {
+    if (options.modelProxy) rejectFreeInklingControlModel(model);
     const signal = life.executionController
       ? AbortSignal.any([life.executionController.signal, ...(streamOptions?.signal ? [streamOptions.signal] : [])])
       : streamOptions?.signal;

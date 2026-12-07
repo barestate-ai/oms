@@ -84,6 +84,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   endRunOnProposal?: boolean;
   /** Hold the first propose_done on a program change for a bounded edge-case pass (A3). Off by default. */
   edgeCheck?: boolean;
+  /** Headless no-progress continuations before stopping; Infinity disables that benchmark-hostile guard. */
+  maxNoProgressTurns?: number;
 }
 export interface HarnessVerification {
   itemId: string;
