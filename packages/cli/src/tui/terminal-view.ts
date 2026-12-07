@@ -46,7 +46,7 @@ class TerminalScrollView extends ScrollView {
     super.updateLayout(contentHeight, viewportHeight, requestRender);
     const bottom = Math.min(this.scrollTop + this.viewportHeight, contentHeight);
     const undrawn = this.scrollTop < this.terminalView.drawnFrom || bottom > this.terminalView.drawnTo;
-    if (this.viewportHeight !== previousHeight || undrawn) requestRender();
+    if (this.viewportHeight !== previousHeight || undrawn) this.terminalView.requestContentRender();
   }
 }
 
@@ -158,6 +158,11 @@ export class TerminalView implements Component, Focusable {
   stopInput(): void {
     this.inputClosed = true;
     this.pendingHighSurrogate = '';
+  }
+
+  /** Rendering depends on the viewport this layout only learns after drawing, so it needs a content frame. */
+  requestContentRender(): void {
+    this.options.requestRender();
   }
 
   invalidate(): void {

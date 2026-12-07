@@ -31,7 +31,7 @@ test('scrolled up, output that arrives shows ▼ new output until the view is ba
     const screen = await terminal.until((s) => s.includes('▼ new output'));
     assert.ok(!screen.includes('fresh output'), 'the view stays where the reader is');
     for (let i = 0; i < 60; i++) terminal.send(WHEEL_DOWN);
-    const end = await terminal.until((s) => s.includes('fresh output'));
+    const end = await terminal.until((s) => s.includes('fresh output') && !s.includes('new output'));
     assert.ok(!end.includes('new output'), 'at the end the chip goes');
   } finally {
     f.promptGate.resolve();

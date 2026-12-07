@@ -121,6 +121,19 @@ jobs:
           npx --no-install oms --version
           npx --no-install oms --help
 
+  production-audit:
+    name: Production dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: npm audit --omit=dev --audit-level=high
+
   search-worker:
     name: Search Worker typecheck and test
     runs-on: ubuntu-latest

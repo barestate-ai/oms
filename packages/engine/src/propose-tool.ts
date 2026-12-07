@@ -9,7 +9,7 @@
  * (and its pin check) is even reached.
  */
 
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { Proposer } from '@oms/contract';
 

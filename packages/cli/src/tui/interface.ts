@@ -943,7 +943,7 @@ export async function runOmsInterface(
           (Math.floor(viewportHeight) !== artViewport || (artShown === 'image' && this.scrollTop !== artHidden))) ||
         conversation.newOutputStale(this, contentHeight)
       )
-        render();
+        requestRender();
     }
   })(
     {
@@ -2200,7 +2200,7 @@ export async function runOmsInterface(
     render: (width) => setup?.body.render(width) ?? [],
     handleMouse: (event) => setup?.body.handleMouse?.(event),
   };
-  const setupInput = component((width) => setup?.input.render(width) ?? []);
+  const setupInput = component((width) => [...(setup?.input.render(width) ?? [])]);
   /** The floating panel for the model, connect, theme, settings and account screens: 60% of the rows, 72 columns. */
   const overlayRows = () =>
     // The connectors list wants every connector and its next step on screen: up to 34 rows above the composer.

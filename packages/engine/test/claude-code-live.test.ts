@@ -11,7 +11,8 @@ import {
   SessionManager,
   type AgentSession,
 } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore, normalizeContext, Type } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, normalizeContext } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createClaudeCodeProvider, type ClaudeCodeSession } from '../src/runtime/claude-code.ts';
 import { createHarnessSettings } from '../src/runtime/settings-controls.ts';
 import { createHarnessSession, type HarnessSession } from '../src/runtime/session.ts';

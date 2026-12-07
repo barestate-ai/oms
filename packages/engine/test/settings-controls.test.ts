@@ -100,7 +100,6 @@ test('policy remains effective across canonical setters and reload even with uns
         skills: ['./skill'],
         prompts: ['./prompt'],
         themes: ['./theme'],
-        enableInstallTelemetry: true,
         enableAnalytics: true,
         defaultProjectTrust: 'always',
         images: { blockImages: false },
@@ -117,7 +116,6 @@ test('policy remains effective across canonical setters and reload even with uns
       assert.equal(manager.getRetrySettings().maxRetries, 3);
       assert.equal(manager.getProviderRetrySettings().maxRetries, 0);
       assert.equal(manager.getTransport(), 'sse');
-      assert.equal(manager.getEnableInstallTelemetry(), false);
       assert.equal(manager.getEnableAnalytics(), false);
       assert.equal(manager.getBlockImages(), true);
       assert.equal(manager.getDefaultProjectTrust(), 'never');

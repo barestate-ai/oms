@@ -355,6 +355,11 @@ class FileEditor implements Component, Focusable {
     this.revealPending = false;
   }
 
+  /** Rendering depends on the viewport this layout only learns after drawing, so it needs a content frame. */
+  requestContentRender(): void {
+    this.requestRender();
+  }
+
   /** Content height stays the line count, but only rows near the viewport are drawn; the rest are blank. */
   render(width: number): string[] {
     width = Math.max(0, Math.floor(width));
@@ -942,10 +947,15 @@ class EditorScrollView extends ScrollView {
     const resized = viewportHeight !== this.viewportHeight;
     super.updateLayout(contentHeight, viewportHeight, requestRender);
     if (resized) this.editor.revealPending = true;
+    const before = this.scrollTop;
     this.editor.reveal();
-    // A viewport that moved past the drawn rows (a resize, or the first layout) needs one more frame.
+    // A viewport that moved past the drawn rows (a resize, reveal, or the first layout) needs one more content frame.
     const bottom = Math.min(this.scrollTop + this.viewportHeight, contentHeight);
-    if (!this.editor.drawnRanges.some(([from, to]) => this.scrollTop >= from && bottom <= to)) requestRender();
+    if (
+      this.scrollTop !== before ||
+      !this.editor.drawnRanges.some(([from, to]) => this.scrollTop >= from && bottom <= to)
+    )
+      this.editor.requestContentRender();
   }
 }
 
