@@ -259,7 +259,7 @@ export class ConnectorsPane {
           // A hosted connector's page opens here. gh, run without a terminal, only prints its address and never opens
           // a browser, so its page opens here too, once its code (printed first) is on screen. glab --web opens its own.
           const opens = row.spec.kind === 'mcp-remote' || (row.spec.program === 'gh' && !!info.code);
-          if (opens && info.url && info.url !== flow.info?.url)
+          if (opens && info.url && flow.opened === undefined)
             flow.opened =
               this.options.openUrl?.(info.url, () => {
                 if (this.flow !== flow) return;

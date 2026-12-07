@@ -8,7 +8,14 @@ import {
   TOKEN_PLAN_PROVIDERS,
   type MimoProvider,
 } from './inference-preferences.ts';
-import { CLAUDE_CODE_PROVIDER, getClaudeCodeStatus, inspectClaudeCode, type ClaudeCodeStatus } from './claude-code.ts';
+import {
+  CLAUDE_CODE_PROVIDER,
+  claudeCodeEffort,
+  getClaudeCodeStatus,
+  inspectClaudeCode,
+  type ClaudeCodeStatus,
+} from './claude-code.ts';
+import { DEVIN_PROVIDER, inspectDevinCli, getDevinCliStatus, type DevinCliStatus } from './devin-local/index.ts';
 
 // https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use
 const CLAUDE_SUBSCRIPTION_UNAVAILABLE =
@@ -44,7 +51,7 @@ export interface ProviderControls {
 }
 interface ProviderControlsOptions {
   modelRuntime: ModelRuntime;
-  session: Pick<AgentSession, 'setModel'>;
+  session: Pick<AgentSession, 'setModel'> & Partial<Pick<AgentSession, 'setThinkingLevel'>>;
   maxOutputTokens: number;
   signal: AbortSignal;
   loginOptions?: LoginOptions;
@@ -52,6 +59,8 @@ interface ProviderControlsOptions {
   inferencePreferencesPath?: string;
   modelReadiness?(model: Model<Api>): { ready: boolean; detail: string };
   claudeCodeAccess?: { status(): ClaudeCodeStatus; inspect(signal?: AbortSignal): Promise<ClaudeCodeStatus> };
+  devinAccess?: { status(): DevinCliStatus; inspect(signal?: AbortSignal): Promise<DevinCliStatus> };
+  modelThinkingLevel?: (provider: string, modelId: string) => string | undefined;
   withUserOperation<T>(action: () => Promise<T>): Promise<T>;
   checkAuthFile(): void;
 }
@@ -102,8 +111,13 @@ async function promptWithCancellation(
 export function createProviderControls(options: ProviderControlsOptions): ProviderControls {
   const { modelRuntime, session, maxOutputTokens, signal, withUserOperation, checkAuthFile } = options;
   const claudeCode = options.claudeCodeAccess ?? { status: getClaudeCodeStatus, inspect: inspectClaudeCode };
+  const devin = options.devinAccess ?? { status: getDevinCliStatus, inspect: inspectDevinCli };
   const configured = (provider: string) =>
-    provider === CLAUDE_CODE_PROVIDER ? claudeCode.status().configured : modelRuntime.hasConfiguredAuth(provider);
+    provider === CLAUDE_CODE_PROVIDER
+      ? claudeCode.status().configured
+      : provider === DEVIN_PROVIDER
+        ? devin.status().configured
+        : modelRuntime.hasConfiguredAuth(provider);
   const supportedModels = () => {
     const models = modelRuntime
       .getModels()
@@ -123,7 +137,9 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
   const modelChoice = (model: Model<Api>): ProviderModelChoice => {
     const connected = configured(model.provider);
     // An unchecked native login is not a failed one: keep the model usable and let first use verify it.
-    const unchecked = model.provider === CLAUDE_CODE_PROVIDER && !claudeCode.status().checked;
+    const unchecked =
+      (model.provider === CLAUDE_CODE_PROVIDER && !claudeCode.status().checked) ||
+      (model.provider === DEVIN_PROVIDER && !devin.status().checked);
     const readiness =
       connected || unchecked
         ? (options.modelReadiness?.(model) ?? { ready: true, detail: 'Connected' })
@@ -132,7 +148,9 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
             detail:
               model.provider === CLAUDE_CODE_PROVIDER
                 ? claudeCode.status().detail
-                : 'Needs setup · /connect this provider first',
+                : model.provider === DEVIN_PROVIDER
+                  ? devin.status().detail
+                  : 'Needs setup · /connect this provider first',
           };
     return {
       provider: model.provider,
@@ -142,7 +160,12 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
       selectable: readiness.ready,
       // The unchecked-login note is informational only; a real readiness failure (e.g. a spend cap)
       // must still be the detail the operator sees.
-      detail: unchecked && readiness.ready ? claudeCode.status().detail : readiness.detail,
+      detail:
+        unchecked && readiness.ready
+          ? model.provider === DEVIN_PROVIDER
+            ? devin.status().detail
+            : claudeCode.status().detail
+          : readiness.detail,
     };
   };
   const listModels: ProviderControls['listModels'] = () => supportedModels().map(modelChoice);
@@ -150,7 +173,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
     const supported = new Set(supportedModels().map((model) => model.provider));
     return modelRuntime
       .getProviders()
-      .filter((provider) => supported.has(provider.id))
+      .filter((provider) => supported.has(provider.id) || provider.id === DEVIN_PROVIDER)
       .map((provider) => ({
         id: provider.id,
         name: provider.name,
@@ -158,6 +181,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
         apiKey: provider.id !== CLAUDE_CODE_PROVIDER && typeof provider.auth.apiKey?.login === 'function',
         oauth:
           provider.id === CLAUDE_CODE_PROVIDER ||
+          provider.id === DEVIN_PROVIDER ||
           (provider.id !== 'anthropic' && typeof provider.auth.oauth?.login === 'function'),
         ...(provider.auth.apiKey ? { apiKeyLabel: provider.auth.apiKey.name } : {}),
         ...(provider.auth.oauth
@@ -167,6 +191,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
             }
           : {}),
         ...(provider.id === CLAUDE_CODE_PROVIDER ? { oauthLabel: 'Check local Claude Code subscription login' } : {}),
+        ...(provider.id === DEVIN_PROVIDER ? { oauthLabel: 'Check local Devin CLI login' } : {}),
         ...(provider.id === 'anthropic' ? { oauthUnavailable: CLAUDE_SUBSCRIPTION_UNAVAILABLE } : {}),
       }));
   };
@@ -179,11 +204,23 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
         const status = await claudeCode.inspect(signal);
         signal.throwIfAborted();
         if (!status.configured) throw new Error(status.detail);
+      } else if (provider === DEVIN_PROVIDER) {
+        const status = await devin.inspect(signal);
+        signal.throwIfAborted();
+        if (!status.configured) throw new Error(status.detail);
+        await modelRuntime.refresh({ allowNetwork: false });
       } else if (!configured(provider)) throw new Error('This provider is not configured; connect it first');
       const choice = modelChoice(model);
       if (!choice.selectable) throw new Error(choice.detail);
       try {
         await session.setModel(model, { persist: true });
+        if (provider === CLAUDE_CODE_PROVIDER)
+          session.setThinkingLevel?.(
+            (options.modelThinkingLevel?.(provider, model.id) ?? claudeCodeEffort()) as never,
+            {
+              persist: false,
+            },
+          );
         await options.flushSettings?.();
       } catch {
         throw new Error("Model selection failed; check the provider's local configuration");
@@ -213,6 +250,19 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
         const status = await claudeCode.inspect(loginSignal);
         loginSignal.throwIfAborted();
         if (!status.configured) throw new Error(status.detail);
+        return;
+      }
+      if (provider === DEVIN_PROVIDER) {
+        interaction.notify({
+          type: 'info',
+          message:
+            'Authentication stays in the Devin CLI. Install the official CLI and run `devin auth login` in another terminal, then return here. OMS checks the existing login without copying credentials or storing a Cognition API key.',
+          links: [{ label: 'Install Devin CLI', url: 'https://docs.devin.ai/cli' }],
+        });
+        const status = await devin.inspect(loginSignal);
+        loginSignal.throwIfAborted();
+        if (!status.configured) throw new Error(status.detail);
+        await modelRuntime.refresh({ allowNetwork: false });
         return;
       }
       try {

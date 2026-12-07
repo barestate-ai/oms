@@ -1,8 +1,15 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import {
+  type ChatSession,
+  type ChatSessionOptions,
   CLAUDE_CODE_CONTEXT_OVERFLOW,
+  createChatSession,
+  hideKnowledgeBlocks,
+  resolveChatFolder,
+  validateChainRpcUrl,
   KNOWLEDGE_TOOL_NAMES,
   knowledgePrimer,
   knowledgeRequestMessages,
@@ -15,7 +22,9 @@ import {
   type RunRecord,
 } from '@oms/engine';
 import { isClaudeCodeModel } from '@oms/core/usage';
+import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { openHarnessWithOwnership } from './ownership.ts';
+import { maskSecrets } from './tui/secret-mask.ts';
 
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const harnessDigest = () =>
@@ -234,7 +243,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         // A narration-only response is not a completion proof, nor a reason to spend indefinitely.
         // Budget and deadline checks at the top of the loop still run before every continuation turn.
         if (
-          ++noProgressTurns >= MAX_NO_PROGRESS_TURNS &&
+          ++noProgressTurns >= (options.maxNoProgressTurns ?? MAX_NO_PROGRESS_TURNS) &&
           modelReadiness(
             model,
             current.budget,
@@ -343,4 +352,570 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
     writeFileSync(jsonOut, JSON.stringify(parseRunRecord(record), null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   }
   return record.status === 'closed' ? 0 : record.status === 'capped' ? 2 : 1;
+}
+
+type HeadlessEventType =
+  'plan' | 'step' | 'message' | 'tool' | 'log' | 'file_change' | 'chain_check' | 'cost' | 'state' | 'done' | 'error';
+
+interface EventWriterOptions {
+  taskId: string;
+  file: string;
+  writeStdout?: (line: string) => void;
+}
+
+/** Contract-A JSONL writer. Sequence continuity is recovered when a checkpoint restored an earlier events file. */
+class EventWriter {
+  #seq = 0;
+  readonly #taskId: string;
+  readonly #file: string;
+  readonly #writeStdout: (line: string) => void;
+
+  constructor(options: EventWriterOptions) {
+    this.#taskId = options.taskId;
+    this.#file = options.file;
+    this.#writeStdout = options.writeStdout ?? ((line) => process.stdout.write(line));
+    if (existsSync(this.#file)) {
+      const lines = readFileSync(this.#file, 'utf8').trimEnd().split('\n').filter(Boolean);
+      for (const line of lines.reverse()) {
+        try {
+          const event = JSON.parse(line) as { seq?: unknown };
+          if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq)) {
+            this.#seq = event.seq;
+            break;
+          }
+        } catch {}
+      }
+    }
+  }
+
+  event(type: HeadlessEventType, data: Record<string, unknown>): void {
+    const event = { v: 1, task_id: this.#taskId, seq: ++this.#seq, ts: new Date().toISOString(), type, data };
+    const line = `${JSON.stringify(event, (_key, value) => (typeof value === 'string' ? maskSecrets(value) : value))}\n`;
+    this.#writeStdout(line);
+    appendFileSync(this.#file, line, 'utf8');
+  }
+}
+
+export interface HeadlessTask {
+  taskId: string;
+  text: string;
+  author: string;
+  title: string;
+}
+
+export interface HeadlessTaskOptions {
+  folder: string;
+  stateRoot: string;
+  environment: ChatSessionOptions['environment'];
+  caps: ChatSessionOptions['caps'];
+  maxOutputTokens: number;
+  maxInputTokens?: number;
+  taskFile: string;
+  taskId?: string;
+  runtimeDir?: string;
+  input?: NodeJS.ReadableStream;
+  output?: (line: string) => void;
+  start?: typeof createChatSession;
+  modelSelection?: ChatSessionOptions['modelSelection'];
+  modelRuntime?: ChatSessionOptions['modelRuntime'];
+  model?: ChatSessionOptions['model'];
+  clock?: ChatSessionOptions['clock'];
+  resume?: string;
+  web?: boolean;
+  signal?: AbortSignal;
+}
+
+interface Command {
+  v?: unknown;
+  id?: unknown;
+  task_id?: unknown;
+  type?: unknown;
+  data?: unknown;
+}
+
+const asObject = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+const bounded = (text: string, max = 4_000): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+const clean = (text: string): string =>
+  maskSecrets(
+    stripTerminalSequences(hideKnowledgeBlocks(text))
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]/g, ''),
+  );
+
+function textContent(message: unknown): string {
+  const content = asObject(message)?.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap((part) =>
+      asObject(part)?.type === 'text' && typeof asObject(part)?.text === 'string'
+        ? [asObject(part)!.text as string]
+        : [],
+    )
+    .join('\n');
+}
+
+function lineCounts(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const line of text.split('\n')) counts.set(line, (counts.get(line) ?? 0) + 1);
+  return counts;
+}
+
+function changedCounts(before: string, after: string): { added: number; removed: number } {
+  const a = lineCounts(before);
+  const b = lineCounts(after);
+  let added = 0;
+  let removed = 0;
+  for (const [line, count] of b) added += Math.max(0, count - (a.get(line) ?? 0));
+  for (const [line, count] of a) removed += Math.max(0, count - (b.get(line) ?? 0));
+  return { added, removed };
+}
+
+function displayPath(root: string, input: string): string | undefined {
+  const path = isAbsolute(input) ? input : resolve(root, input);
+  const rel = relative(root, path);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+  return rel;
+}
+
+function toolSummary(args: unknown): string {
+  const object = asObject(args) ?? {};
+  if (typeof object.command === 'string') return `$ ${object.command}`;
+  if (typeof object.path === 'string') return object.path;
+  if (typeof object.pattern === 'string') return object.pattern;
+  try {
+    return bounded(JSON.stringify(object) ?? '', 240);
+  } catch {
+    return '';
+  }
+}
+
+function resultText(result: unknown): string {
+  const object = asObject(result);
+  const content = object?.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap((part) =>
+      asObject(part)?.type === 'text' && typeof asObject(part)?.text === 'string'
+        ? [asObject(part)!.text as string]
+        : [],
+    )
+    .join('\n');
+}
+
+function fallbackTaskId(file: string): string {
+  const slug = basename(file)
+    .replace(/\.(md|txt|json)$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `t_${slug || 'local'}`;
+}
+
+function readFileText(path: string): string | undefined {
+  try {
+    return existsSync(path) && statSync(path).isFile() ? readFileSync(path, 'utf8') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads plain-text tasks, or a JSON object with `text`/`task`/`prompt` plus optional `task_id`/`id` and `author`. */
+export function readHeadlessTaskFile(file: string, explicitTaskId?: string): HeadlessTask {
+  const raw = readFileSync(file, 'utf8');
+  if (!raw.trim()) throw new Error('Task file is empty');
+  let text = raw;
+  let taskId = explicitTaskId ?? process.env.OMS_TASK_ID;
+  let author = 'user';
+  try {
+    const json = asObject(JSON.parse(raw));
+    if (json) {
+      const body = json.text ?? json.task ?? json.prompt;
+      if (typeof body !== 'string' || !body.trim()) throw new Error('Task JSON requires nonempty text');
+      text = body;
+      const id = json.task_id ?? json.id;
+      if (!explicitTaskId && typeof id === 'string' && id) taskId = id;
+      if (typeof json.author === 'string' && json.author) author = json.author;
+    }
+  } catch (error) {
+    if (raw.trimStart().startsWith('{')) throw error instanceof Error ? error : new Error('Task JSON is invalid');
+  }
+  taskId ||= fallbackTaskId(file);
+  const firstLine = text.trim().split('\n', 1)[0]!.trim();
+  return { taskId, text, author, title: bounded(firstLine || 'Task', 120) };
+}
+
+function checkpointSessionId(input: string): string {
+  if (/^[a-f0-9-]{36}$/.test(input)) return input;
+  if (!existsSync(input)) throw new Error('Resume checkpoint is missing or is not a session id');
+  const raw = readFileSync(input, 'utf8');
+  const json = asObject(JSON.parse(raw)) ?? {};
+  const oms = asObject(json.oms) ?? {};
+  const value = json.sessionId ?? json.session_id ?? json.omsSessionId ?? oms.sessionId ?? oms.session_id;
+  if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))
+    throw new Error('Resume checkpoint has no OMS session id');
+  return value;
+}
+
+const cents = (microUsd: number) => Math.floor(microUsd / 10_000);
+
+function modelProxy(): { baseUrl: string; token: string } | undefined {
+  const baseUrl = process.env.OMS_MODEL_PROXY_URL?.trim();
+  const token = process.env.OMS_MODEL_PROXY_TOKEN?.trim();
+  if (!baseUrl && !token) return undefined;
+  if (!baseUrl || !token) throw new Error('OMS_MODEL_PROXY_URL and OMS_MODEL_PROXY_TOKEN must be set together');
+  return { baseUrl: validateChainRpcUrl(baseUrl), token };
+}
+
+function chainRpcUrl(): string | undefined {
+  const value = process.env.OMS_CHAIN_RPC_URL?.trim();
+  return value ? validateChainRpcUrl(value) : undefined;
+}
+
+/**
+ * Contract-A headless task mode: one autonomous folder chat, contract events on stdout and
+ * `<runtimeDir>/events.jsonl`, and newline-delimited commands on stdin.
+ */
+export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<number> {
+  const runtimeDir = options.runtimeDir ?? process.env.OMS_HEADLESS_RUNTIME_DIR ?? '/run/oms';
+  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  const taskPath = resolve(options.taskFile);
+  let task: HeadlessTask;
+  try {
+    task = readHeadlessTaskFile(taskPath, options.taskId);
+  } catch (error) {
+    const events = new EventWriter({
+      taskId: options.taskId ?? process.env.OMS_TASK_ID ?? fallbackTaskId(taskPath),
+      file: join(runtimeDir, 'events.jsonl'),
+      ...(options.output ? { writeStdout: options.output } : {}),
+    });
+    const message = error instanceof Error ? error.message : 'task file could not be read';
+    events.event('state', { state: 'starting', terminal: false });
+    events.event('state', { state: 'crashed', terminal: true, reason: clean(bounded(message, 500)) });
+    events.event('error', { code: 'OMS_FAILED', message: clean(bounded(message)), retryable: false });
+    return 1;
+  }
+  const events = new EventWriter({
+    taskId: task.taskId,
+    file: join(runtimeDir, 'events.jsonl'),
+    ...(options.output ? { writeStdout: options.output } : {}),
+  });
+  let terminalWritten = false;
+  let mainPromptActive = false;
+  const done = (summary: string) => {
+    if (terminalWritten) return;
+    terminalWritten = true;
+    events.event('done', { summary });
+  };
+  const failure = (code: string, message: string, retryable: boolean) => {
+    if (terminalWritten) return;
+    terminalWritten = true;
+    events.event('error', { code, message: clean(bounded(message)), retryable });
+  };
+  let chat: ChatSession | undefined;
+  let stopRequested = false;
+  let stopActor = 'user';
+  let paused = false;
+  let continuationNeeded = false;
+  let wakeResume: (() => void) | undefined;
+  let resumeWait: Promise<void> | undefined;
+  const commandIds = new Set<string>();
+  const pendingSteers: { id: string; author: string; text: string }[] = [];
+  let assistantFailure = '';
+
+  const pause = async () => {
+    if (paused || terminalWritten) return;
+    paused = true;
+    if (mainPromptActive || chat?.session.isStreaming) continuationNeeded = true;
+    resumeWait = new Promise((resolvePromise) => {
+      wakeResume = resolvePromise;
+    });
+    await chat?.session.abort().catch(() => {});
+  };
+
+  const resume = () => {
+    if (!paused) return;
+    paused = false;
+    events.event('state', { state: 'resumed', terminal: false, reason: 'Headless task resumed and is continuing.' });
+    wakeResume?.();
+    wakeResume = undefined;
+    resumeWait = undefined;
+  };
+
+  const deliverSteer = async (id: string, author: string, text: string) => {
+    if (!chat) throw new Error('session is not open');
+    events.event('message', { role: 'user', author, text: clean(bounded(text, 8_000)), ref: id, delivery: 'sent' });
+    if (paused) {
+      pendingSteers.push({ id, author, text });
+      return;
+    }
+    if (mainPromptActive || chat.session.isStreaming) await chat.session.steer(text, undefined, { source: 'rpc' });
+    else {
+      // A late steer starts its own turn; do not serialize stop behind that whole turn.
+      void chat.session.prompt(text, { expandPromptTemplates: false, source: 'rpc' }).catch(() => {});
+    }
+    events.event('message', { role: 'user', author, text: clean(bounded(text, 8_000)), ref: id, delivery: 'read' });
+  };
+
+  const handleCommand = async (line: string) => {
+    let command: Command;
+    try {
+      command = JSON.parse(line) as Command;
+    } catch {
+      return;
+    }
+    if (command.v !== 1 || typeof command.id !== 'string' || typeof command.type !== 'string') return;
+    if (command.task_id !== task.taskId || commandIds.has(command.id)) return;
+    commandIds.add(command.id);
+    const data = asObject(command.data) ?? {};
+    const author = typeof data.author === 'string' && data.author ? data.author : 'user';
+    try {
+      if (
+        command.type === 'steer' &&
+        typeof data.text === 'string' &&
+        data.text.trim() &&
+        !terminalWritten &&
+        !stopRequested
+      ) {
+        await deliverSteer(command.id, author, data.text);
+      } else if (command.type === 'stop' && !terminalWritten) {
+        stopRequested = true;
+        stopActor = author;
+        const reason = typeof data.reason === 'string' && data.reason ? data.reason : `${author} stopped this task.`;
+        events.event('state', { state: 'stopped_by_person', terminal: true, actor: author, reason });
+        await chat?.session.abort().catch(() => {});
+        wakeResume?.();
+      } else if (command.type === 'pause' && !stopRequested) {
+        await pause();
+      } else if (command.type === 'resume' && !stopRequested) {
+        resume();
+      }
+    } catch (error) {
+      events.event('log', {
+        stream: 'stderr',
+        text: clean(bounded(error instanceof Error ? error.message : 'command failed', 500)),
+      });
+    }
+  };
+
+  const waitForResume = async () => {
+    if (!resumeWait) return;
+    const remaining = Math.max(0, chat?.budget.snapshot().remaining.wallClockMs ?? 0);
+    let timeout: NodeJS.Timeout | undefined;
+    const expired = new Promise<void>((resolvePromise) => {
+      timeout = setTimeout(resolvePromise, remaining + 10);
+    });
+    await Promise.race([resumeWait, expired]);
+    clearTimeout(timeout);
+  };
+
+  const capSnapshot = () => {
+    if (!chat) return undefined;
+    const snapshot = chat.budget.snapshot();
+    return snapshot.exhausted || snapshot.remaining.wallClockMs <= 0 ? snapshot : undefined;
+  };
+
+  try {
+    events.event('state', { state: 'starting', terminal: false });
+    events.event('message', { role: 'user', author: task.author, text: clean(bounded(task.text, 8_000)) });
+    const resumed = options.resume !== undefined;
+    events.event('state', {
+      state: resumed ? 'resumed' : 'running',
+      terminal: false,
+      ...(resumed
+        ? { reason: 'Headless task resumed from its last checkpoint and is re-running chain checks.' }
+        : { reason: task.title }),
+    });
+    events.event('plan', { steps: [{ id: 'task', title: task.title, status: 'running' }] });
+    events.event('step', { id: 'task', status: 'running' });
+
+    const sessionId = options.resume === undefined ? undefined : checkpointSessionId(options.resume);
+    const chainRpcOverride = chainRpcUrl();
+    const managedProxy = modelProxy();
+    chat = await (options.start ?? createChatSession)({
+      folder: resolveChatFolder(options.folder, { stateRoot: options.stateRoot }),
+      stateRoot: options.stateRoot,
+      environment: options.environment,
+      ...(chainRpcOverride ? { chainRpcUrl: chainRpcOverride } : {}),
+      ...(managedProxy ? { modelProxy: managedProxy } : {}),
+      caps: options.caps,
+      maxOutputTokens: options.maxOutputTokens,
+      ...(options.maxInputTokens === undefined ? {} : { maxInputTokens: options.maxInputTokens }),
+      executionMode: 'bounded',
+      // The headless container/VM is the outer trust boundary; denying every shell command would make tasks unable to test.
+      yolo: true,
+      ...(sessionId ? { sessionId } : {}),
+      ...(options.modelSelection || (managedProxy && !options.model && options.resume === undefined)
+        ? {
+            modelSelection: options.modelSelection ?? { provider: 'openai', id: 'gpt-6.1-sol' },
+          }
+        : {}),
+      ...(options.modelRuntime ? { modelRuntime: options.modelRuntime } : {}),
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.web === undefined ? {} : { web: { enabled: options.web } }),
+      ...(options.signal ? { startupSignal: options.signal } : {}),
+    });
+    if (!chat) throw new Error('session is not open');
+    const model = chat.session.model;
+    if (!model || model.provider === 'unknown') throw new Error('No model is set up');
+
+    const beforeFiles = new Map<string, { path: string; before: string }>();
+    const unsubscribe = chat.session.subscribe((event) => {
+      if (terminalWritten) return;
+      if (event.type === 'message_end' && event.message.role === 'assistant') {
+        const text = clean(textContent(event.message).trim());
+        assistantFailure =
+          event.message.stopReason === 'error'
+            ? event.message.errorMessage || 'model request failed'
+            : event.message.stopReason === 'length'
+              ? 'model response reached the output token limit'
+              : '';
+        if (text) events.event('message', { role: 'agent', author: 'Agent', text: bounded(text) });
+      }
+      if (event.type === 'tool_execution_start') {
+        events.event('tool', { name: event.toolName, summary: clean(bounded(toolSummary(event.args), 500)) });
+        const args = asObject(event.args) ?? {};
+        if ((event.toolName === 'write' || event.toolName === 'edit') && typeof args.path === 'string') {
+          const shown = displayPath(options.folder, args.path);
+          if (shown) {
+            const path = resolve(options.folder, shown);
+            const before = existsSync(path) ? readFileText(path) : '';
+            if (before !== undefined) beforeFiles.set(event.toolCallId, { path: shown, before });
+          }
+        }
+        if (event.toolName === 'bash' && typeof args.command === 'string') {
+          events.event('log', { stream: 'stdout', text: clean(bounded(`$ ${args.command}`, 1_000)) });
+        }
+      }
+      if (event.type === 'tool_execution_end') {
+        const output = clean(resultText(event.result).trim());
+        if (output) events.event('log', { stream: event.isError ? 'stderr' : 'stdout', text: bounded(output) });
+        const tracked = beforeFiles.get(event.toolCallId);
+        if (tracked && !event.isError) {
+          const path = resolve(options.folder, tracked.path);
+          const after = readFileText(path);
+          if (after !== undefined) {
+            const counts = changedCounts(tracked.before, after);
+            if (counts.added || counts.removed || tracked.before !== after) {
+              events.event('file_change', { path: tracked.path, ...counts });
+            }
+          }
+        }
+        beforeFiles.delete(event.toolCallId);
+      }
+    });
+
+    const input = options.input ?? process.stdin;
+    const commands = createInterface({ input });
+    let commandChain = Promise.resolve();
+    let commandsAttached = false;
+    const attachCommands = () => {
+      if (commandsAttached) return;
+      commandsAttached = true;
+      commands.on('line', (line) => {
+        commandChain = commandChain.then(() => handleCommand(line));
+      });
+    };
+    try {
+      let promptText = `Work autonomously in this project and complete this task. Do not stop at analysis when a change is needed.\n\n${task.text}`;
+      let firstPrompt = true;
+      while (!terminalWritten && !stopRequested) {
+        if (paused && resumeWait) {
+          await waitForResume();
+          if (stopRequested || terminalWritten) break;
+          if (paused && capSnapshot()) break;
+          if (paused) continue;
+        }
+        if (continuationNeeded && !firstPrompt) {
+          promptText = 'Continue the task from the work already in this conversation.';
+          const queued = pendingSteers.splice(0);
+          if (queued.length) {
+            promptText += `\n\nSteering sent while paused:\n${queued.map((steer) => steer.text).join('\n\n')}`;
+            for (const steer of queued) {
+              events.event('message', {
+                role: 'user',
+                author: steer.author,
+                text: clean(bounded(steer.text, 8_000)),
+                ref: steer.id,
+                delivery: 'read',
+              });
+            }
+          }
+          continuationNeeded = false;
+        }
+        assistantFailure = '';
+        mainPromptActive = true;
+        try {
+          const prompting = chat.session.prompt(promptText, { expandPromptTemplates: false, source: 'rpc' });
+          attachCommands();
+          await prompting;
+        } catch (error) {
+          if (!stopRequested && !paused) throw error;
+        } finally {
+          mainPromptActive = false;
+        }
+        firstPrompt = false;
+        if (stopRequested) break;
+        if (paused) continue;
+        if (!continuationNeeded) break;
+      }
+      await commandChain;
+      const snapshot = capSnapshot();
+      const capped = snapshot !== undefined;
+      if (stopRequested) {
+        events.event('step', { id: 'task', status: 'failed', detail: 'Stopped before completion' });
+        done(`Stopped by ${stopActor}. Saved the work so far.`);
+        return 0;
+      }
+      if (capped) {
+        events.event('step', { id: 'task', status: 'failed', detail: 'Usage cap reached' });
+        events.event('state', {
+          state: 'stopped_at_cap',
+          terminal: true,
+          cap_usd_cents: cents(snapshot.caps.spendMicroUsd),
+          reason: 'Task reached its usage cap.',
+        });
+        failure('CAP_REACHED', 'Task reached its usage cap.', false);
+        return 2;
+      }
+      if (assistantFailure) throw new Error(assistantFailure);
+      events.event('step', { id: 'task', status: 'done' });
+      events.event('state', { state: 'done', terminal: true });
+      done('Task completed.');
+      return 0;
+    } finally {
+      commands.close();
+      unsubscribe();
+    }
+  } catch (error) {
+    const capped = capSnapshot();
+    if (capped) {
+      events.event('step', { id: 'task', status: 'failed', detail: 'Usage cap reached' });
+      events.event('state', {
+        state: 'stopped_at_cap',
+        terminal: true,
+        cap_usd_cents: cents(capped.caps.spendMicroUsd),
+        reason: 'Task reached its usage cap.',
+      });
+      failure('CAP_REACHED', 'Task reached its usage cap.', false);
+      return 2;
+    }
+    const message = error instanceof Error ? error.message : 'headless run failed';
+    events.event('step', { id: 'task', status: 'failed', detail: clean(bounded(message, 500)) });
+    events.event('state', { state: 'crashed', terminal: true, reason: clean(bounded(message, 500)) });
+    failure('OMS_FAILED', message, false);
+    return 1;
+  } finally {
+    try {
+      await chat?.close();
+    } catch (error) {
+      if (!terminalWritten) {
+        events.event('state', { state: 'crashed', terminal: true, reason: 'cleanup uncertain' });
+        failure('CRASHED', error instanceof Error ? error.message : 'cleanup uncertain', false);
+      }
+    }
+  }
 }

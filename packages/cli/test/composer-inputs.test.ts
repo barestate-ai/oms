@@ -4,7 +4,7 @@ import type { HarnessSession } from '@oms/engine';
 import { cleanPaste, LineInput, oneLine } from '../src/tui/line-input.ts';
 import { createFileEditorPane } from '../src/tui/file-editor.ts';
 import { runOmsInterface } from '../src/tui/interface.ts';
-import { InterfaceTerminal } from '../test-support/interface-terminal.ts';
+import { barrier, InterfaceTerminal } from '../test-support/interface-terminal.ts';
 import { chatFixture, fixture, quit } from '../test-support/fake-session.ts';
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -42,9 +42,15 @@ test('Ctrl+Z in the composer takes back a word, not one character', () => {
   assert.equal(composer.document.text, 'hello');
 });
 
-test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected it does nothing', () => {
+test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected it does nothing', async () => {
   const copied: string[] = [];
-  const composer = createFileEditorPane('', () => {}, { wrap: true, copyOnSelect: (text) => copied.push(text) });
+  const composer = createFileEditorPane('', () => {}, {
+    wrap: true,
+    copyOnSelect: (text) => {
+      copied.push(text);
+      return true;
+    },
+  });
   for (const character of 'keep cut') composer.focus.handleInput?.(character);
   composer.focus.handleInput?.('\x18');
   assert.equal(composer.document.text, 'keep cut');
@@ -53,14 +59,92 @@ test('Ctrl+X cuts a composer selection to the clipboard; with nothing selected i
   composer.focus.handleInput?.('\x1b[1;2D');
   composer.focus.handleInput?.('\x18');
   assert.deepEqual(copied, ['cut']);
+  await Promise.resolve();
   assert.equal(composer.document.text, 'keep ');
+});
+
+test('Ctrl+X removes the selected text before a pending clipboard write can delay submission', async () => {
+  const f = chatFixture();
+  const terminal = new InterfaceTerminal(100, 30);
+  const { promise, resolve } = barrier<void>();
+  const copied: string[] = [];
+  const run = runOmsInterface(f.harness, {
+    terminal,
+    clipboard: (text) => {
+      copied.push(text);
+      return promise;
+    },
+  });
+  try {
+    await terminal.screen();
+    terminal.send('keep cut');
+    await terminal.until((s) => composerText(s) === 'keep cut');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x1b[1;2D');
+    terminal.send('\x18');
+    terminal.send('\r');
+    await terminal.until(() => f.prompts.length === 1);
+    assert.deepEqual(f.prompts, ['keep ']);
+    assert.deepEqual(copied, ['cut']);
+  } finally {
+    resolve();
+    f.abortGate.resolve();
+    f.promptGate.resolve();
+    await quit(terminal, run);
+    terminal.vt.dispose();
+  }
+});
+
+test('Ctrl+X keeps the composer selection when the clipboard write fails', async () => {
+  const f = chatFixture();
+  const terminal = new InterfaceTerminal(100, 30);
+  const attempts: string[] = [];
+  const run = runOmsInterface(f.harness, {
+    terminal,
+    clipboard: async (text) => {
+      attempts.push(text);
+      if (attempts.length === 1) throw new Error('Clipboard unavailable (test)');
+    },
+  });
+  try {
+    await terminal.screen();
+    terminal.send('keep cut');
+    await terminal.until((s) => composerText(s) === 'keep cut');
+    terminal.send('\x01');
+    terminal.send('\x18');
+    const screen = await terminal.until((s) => s.includes('Clipboard unavailable (test)'));
+    assert.equal(composerText(screen), 'keep cut');
+    terminal.send('\x18');
+    await terminal.until((s) => s.includes('Copied!') && composerText(s) !== 'keep cut');
+    assert.deepEqual(attempts, ['keep cut', 'keep cut']);
+  } finally {
+    await quit(terminal, run);
+    terminal.vt.dispose();
+  }
+});
+
+test('a failed cut does not undo an intervening edit that leaves the same draft and caret', async () => {
+  const { promise, reject } = barrier<boolean>();
+  const composer = createFileEditorPane('keep cut', () => {}, { wrap: true, copyOnSelect: () => promise });
+  composer.document.select(5, 8);
+  composer.focus.handleInput?.('\x18');
+  composer.focus.handleInput?.('x');
+  composer.focus.handleInput?.('\x7f');
+  reject(new Error('Clipboard unavailable (test)'));
+  await Promise.resolve();
+  assert.equal(composer.document.text, 'keep ');
+  assert.equal(composer.document.cursor, 5);
 });
 
 test('a double click in the composer selects the word under it and copies it', () => {
   const copied: string[] = [];
   const composer = createFileEditorPane('alpha beta', () => {}, {
     wrap: true,
-    copyOnSelect: (text) => copied.push(text),
+    copyOnSelect: (text) => {
+      copied.push(text);
+      return true;
+    },
   });
   composer.view.render(40);
   const click = (type: 'press' | 'release' | 'click', clickCount?: number) =>

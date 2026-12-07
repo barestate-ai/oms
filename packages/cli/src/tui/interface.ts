@@ -98,6 +98,8 @@ import {
 } from './transcript.ts';
 import { nativeChatDisplayHistory } from './claude-chat.ts';
 import { createRemoteHost, type RemoteHost } from './remote-commands.ts';
+import type { Person } from '../remote/server.ts';
+import type { CommitAttributionTracker } from '../remote/attribution.ts';
 import type { SyncTool } from '../remote/sync-tool.ts';
 import type { CommandOutput, Prepared } from './prepared.ts';
 import { sessionLabel } from './inspect-commands.ts';
@@ -574,6 +576,8 @@ export async function runOmsInterface(
     connectors?: Connectors;
     /** The agent's tool for syncing a shared session; the interface says what a call does. */
     syncTool?: SyncTool;
+    /** Shared-session commit attribution; undefined behaves as the host alone. */
+    attribution?: CommitAttributionTracker;
     /** Opens a sign-in page or a clicked link: false when it was not tried. The browser by default. */
     openUrl?: (url: string, failed: () => void) => boolean;
     /** Writes copied text. The system clipboard by default. */
@@ -786,9 +790,10 @@ export async function runOmsInterface(
     (active ? active.cancellable && !active.cancellation : true);
   /** Copy as a mouse selection in the conversation does, with the same note. */
   const copyAndFlash = (text: string) =>
-    void copySelectionText(text, false, clipboard).then((result) =>
-      renderer.flash(result === true ? 'Copied!' : typeof result === 'string' ? result : 'Copy failed'),
-    );
+    copySelectionText(text, false, clipboard).then((result) => {
+      renderer.flash(result === true ? 'Copied!' : typeof result === 'string' ? result : 'Copy failed');
+      return result === true;
+    });
   const input = createFileEditorPane(
     '',
     () => {
@@ -1692,6 +1697,7 @@ export async function runOmsInterface(
     }
     const current = (goal = newGoal(text, check));
     begin('agent', draft, async (signal) => {
+      options.attribution?.sent(undefined);
       await runGoalLoop({
         goal: current,
         signal,
@@ -1842,7 +1848,7 @@ export async function runOmsInterface(
     ask(draft, draft);
   }
   /** The user's next message to the agent, from the composer or a command such as /team. */
-  function ask(text: string, composerDraft: string | undefined): void {
+  function ask(text: string, composerDraft: string | undefined, speaker?: Person | null): void {
     if (!hasModelConfiguration(harness.session.model)) {
       setNotice(NO_MODEL);
       return;
@@ -1858,6 +1864,7 @@ export async function runOmsInterface(
     // The user sent something: show where it goes, even after scrolling up from the composer.
     transcript.scrollToEnd();
     begin('agent', composerDraft, async () => {
+      if (speaker !== null) options.attribution?.sent(speaker);
       await harness.session.prompt(text, { expandPromptTemplates: false });
     });
   }
@@ -2298,11 +2305,11 @@ export async function runOmsInterface(
     harness,
     conversation,
     busy,
-    send(text) {
+    send(text, from) {
       if (closing) return 'The session is closing.';
       if (busy()) return 'Still working. Wait for it to finish, or stop it.';
       if (!hasModelConfiguration(harness.session.model)) return 'No model is set up in the terminal yet.';
-      ask(text, undefined);
+      ask(text, undefined, from);
       return undefined;
     },
     cancel,
@@ -2320,6 +2327,7 @@ export async function runOmsInterface(
     toast,
     render: requestRender,
     syncTool: options.syncTool,
+    attribution: options.attribution,
   });
   harness.setHostApproval?.((request, signal) => {
     if (closing) return Promise.resolve(false);
@@ -2397,15 +2405,19 @@ export async function runOmsInterface(
         else if (matchesKey(data, 'ctrl+q')) {
           pending.answer(false);
           quit();
-        } else if (matchesKey(data, 'ctrl+c') && renderer.hasActiveSelection()) {
-          // A selection (the command on the card, say) is copied; the card stays.
-          void renderer.copyActiveSelectionToClipboard();
-          renderer.resetTextSelection();
-          requestRender();
         } else if (matchesKey(data, 'ctrl+c')) {
+          const selected = renderer.hasActiveSelection();
+          const copy = selected && !canInterrupt();
+          if (copy) void renderer.copyActiveSelectionToClipboard();
+          if (selected) {
+            renderer.resetTextSelection();
+            requestRender();
+          }
           // Ctrl+C cancels the work that is waiting on the answer.
-          pending.answer(false);
-          cancel();
+          if (!copy) {
+            pending.answer(false);
+            cancel();
+          }
         }
         return { consume: true };
       }
@@ -2426,17 +2438,17 @@ export async function runOmsInterface(
         return { consume: true };
       }
       const ctrlC = matchesKey(data, 'ctrl+c');
-      // A selection just made on screen: Ctrl+C copies it again and drops it, whatever has focus (an editor would copy
-      // its own line over it, a shell would get an interrupt). Any other key drops a selection, so this one is fresh.
-      if (ctrlC && renderer.hasActiveSelection()) {
-        void renderer.copyActiveSelectionToClipboard();
+      const selected = ctrlC && renderer.hasActiveSelection();
+      const interruptSelection = selected && canInterrupt();
+      if (selected) {
+        if (!interruptSelection) void renderer.copyActiveSelectionToClipboard();
         renderer.resetTextSelection();
         disarmQuit();
         requestRender();
-        return { consume: true };
+        if (!interruptSelection) return { consume: true };
       }
       // Ctrl+C belongs to the shell and the editor when they have focus; anywhere else it cancels work, and twice quits.
-      let interruptKey = ctrlC && focus !== 'terminal' && focus !== 'editor';
+      let interruptKey = interruptSelection || (ctrlC && focus !== 'terminal' && focus !== 'editor');
       // Text selected in the composer is copied when nothing is running; running work is stopped first.
       const draftSelection =
         interruptKey && focus === 'input' && !setup && !paletteInput && !canInterrupt()

@@ -53,6 +53,8 @@ import {
   normalizePiUsage,
   enforceCachePolicy,
   isClaudeCodeModel,
+  isDevinLocalModel,
+  isTinkerInklingFreeRoute,
 } from '@oms/core/usage';
 import type { DispatchAllocator } from '@oms/core/dispatch';
 import {
@@ -135,8 +137,12 @@ export function requestBound(
   subscribed = false,
   inputBound?: number,
 ) {
-  // Claude Code adds its own native prompt and protocol overhead outside OMS's payload hook.
-  if (isClaudeCodeModel(model) && (maxInputTokens !== undefined || inputBound !== undefined)) return null;
+  // Claude Code and Devin Local add their own native prompt and protocol overhead outside OMS's payload hook.
+  if (
+    (isClaudeCodeModel(model) || isDevinLocalModel(model)) &&
+    (maxInputTokens !== undefined || inputBound !== undefined)
+  )
+    return null;
   const priced = maxInputTokens === undefined ? model : { ...model, contextWindow: maxInputTokens };
   const bound = modelReservationBound(priced, maxOutputTokens, inputBound);
   if (bound && subscriptionUsage(model, mode, exempt, subscribed)) bound.spendMicroUsd = 0;
@@ -221,7 +227,7 @@ function payloadWithinMeasuredBound(payload: unknown, bound: number): boolean {
  * can never exceed it — only provider-side framing can.
  */
 export function measuredInputBound(model: Model<Api>, context: { messages: readonly unknown[] }): number | undefined {
-  if (isClaudeCodeModel(model)) return undefined;
+  if (isClaudeCodeModel(model) || isDevinLocalModel(model)) return undefined;
   // Tool-result `details` (pi's read truncation copy, edit diffs) are never sent to providers.
   const sent = context.messages.map((message) => ({ ...(message as object), details: undefined }));
   if (unboundedInput(sent)) return undefined;
@@ -300,10 +306,13 @@ export function modelReadiness(
   headroom?: { tokens: number; spendMicroUsd: number },
   inputBound?: number,
 ): { ready: boolean; detail: string } {
-  if (isClaudeCodeModel(model) && (maxInputTokens !== undefined || inputBound !== undefined))
+  if (
+    (isClaudeCodeModel(model) || isDevinLocalModel(model)) &&
+    (maxInputTokens !== undefined || inputBound !== undefined)
+  )
     return {
       ready: false,
-      detail: 'Claude Code cannot enforce a local input cap. Omit the input cap or choose a direct API model.',
+      detail: `${isDevinLocalModel(model) ? 'Devin Local' : 'Claude Code'} cannot enforce a local input cap. Omit the input cap or choose a direct API model.`,
     };
   return readinessForBound(
     model,
@@ -457,8 +466,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     // Under `transport: 'sse'` an API provider can only be reached through the single metered
     // request below; a failure with zero issued requests provably sent nothing, so it settles
     // `not_dispatched` and frees the reservation. Claude Code's native channel is not metered
-    // here, so it always counts as possibly sent.
-    const reachedProvider = (): boolean => isClaudeCodeModel(model) || httpRequests > 0;
+    // here, so it always counts as possibly sent; Devin Local signals once the child process has spawned (a failed start never does).
+    let devinLaunched = false;
+    const reachedProvider = (): boolean =>
+      isClaudeCodeModel(model) || (isDevinLocalModel(model) ? devinLaunched : httpRequests > 0);
     const releaseUndispatched = (): boolean => {
       if (!dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -481,6 +492,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     let capRefused = false;
     // The provider answered 4xx before streaming anything: it did no work, so nothing was charged.
     let rejection: string | undefined;
+    let responseStatus: number | undefined;
     const releaseRejected = (): boolean => {
       if (!rejection || !dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -666,12 +678,22 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         const providerOptions = {
           ...options,
           signal: controller.signal,
-          maxTokens: model.api === 'openai-codex-responses' || isClaudeCodeModel(model) ? model.maxTokens : modelCap,
+          maxTokens:
+            model.api === 'openai-codex-responses' || isClaudeCodeModel(model) || isDevinLocalModel(model)
+              ? model.maxTokens
+              : modelCap,
           transport: 'sse' as const,
           maxRetries: 0,
           // Leave an absent timeout to Pi's per-request settings resolver (including its
           // saved zero/disabled semantics). The independent wall deadline above always applies.
           ...(options?.timeoutMs === 0 ? { timeoutMs: remaining } : {}),
+          ...(isDevinLocalModel(model)
+            ? {
+                onDevinLaunch: () => {
+                  devinLaunched = true;
+                },
+              }
+            : {}),
           // Real provider adapters accept this fetch. It also refuses hidden SDK fallback/retry HTTP calls.
           fetch: (async (input, init) => {
             if (!payloadAccepted) throw new Error('metered transport refused before the input cap was checked');
@@ -679,6 +701,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               throw new Error('metered transport refused another request');
             const signal = init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
             const response = await fetchRequest(input, { ...init, signal, redirect: 'error' });
+            responseStatus = response.status;
             if (isRejectionStatus(response.status)) {
               const text = await Promise.race([
                 response
@@ -866,6 +889,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             }
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
             const released = !observedSettled && uncertain();
+            if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
+              failed('Tinker usage limit was reached. Try again after the limit resets.');
+              return;
+            }
             failed(
               observedSettled
                 ? 'The provider request failed after reporting its usage; that usage was counted.'

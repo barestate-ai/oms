@@ -257,7 +257,9 @@ test('Enter signs in on this machine: the code is shown, then its page opens onc
     stderr.emit('data', '! First copy your one-time code: ABCD-1234\n');
     await s.terminal.until((text) => text.includes('Code: ABCD-1234'));
     assert.deepEqual(opened, [], 'nothing opens before the address is known');
-    stderr.emit('data', 'Open this URL to continue in your web browser: https://github.com/login/device\n');
+    stderr.emit('data', 'Open this URL to continue in your web browser: https://github.com/lo');
+    assert.deepEqual(opened, [], 'nothing opens for a partial address');
+    stderr.emit('data', 'gin/device\n');
     const screen = await s.terminal.until((text) => text.includes('https://github.com/login/device'));
     assert.deepEqual(opened, ['https://github.com/login/device']);
     stderr.emit('data', 'Open this URL to continue in your web browser: https://github.com/login/device\n');

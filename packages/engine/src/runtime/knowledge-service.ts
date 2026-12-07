@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentSession, ExtensionFactory, SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
+import { omsClientHeader } from './oms-client.ts';
 import { KNOWLEDGE_RULE } from './system-prompt.ts';
 
 export { KNOWLEDGE_RULE };
@@ -278,6 +279,7 @@ export async function fetchMcpText(
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: {
+      ...(label === 'knowledge service' ? { 'x-oms-client': omsClientHeader() } : {}),
       ...(config.token ? { authorization: `Bearer ${config.token}` } : {}),
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5
 
 - `oms acp` runs OMS as an Agent Client Protocol agent, so Zed, JetBrains and other ACP editors can use it. Editor terminals, file access, permission prompts, client MCP servers and saved-session loading all work through the protocol.
 - Sign-in pages open in your browser by themselves: `/connect` sign-ins, hosted connectors and GitHub in `/connectors`. Over SSH they are shown to copy instead.
@@ -20,6 +20,16 @@
 - `oms uninstall` removes OMS the way you installed it and keeps your data unless you add `--purge`.
 - `oms exec "<prompt>"` runs one prompt without the interface, for scripts and CI: the reply goes to stdout (`--json` for details) and progress to stderr. Commands that would need approval are refused unless you pass `--yolo`.
 - Set `OMS_UPDATE_CHECK=1` to be told about a newer release after you close OMS. It stays off by default.
+- `oms exec --continue` keeps the saved execution mode and usage limits, and Ctrl+C also stops startup. `oms uninstall --purge` leaves saved state alone while OMS is using it.
+- The agent is asked to add an Oh My Sol co-author trailer to Git commits it makes. Set `{"coAuthorTrailer": "off"}` in `~/.oms/config.json` to turn off the instruction.
+- The README and quickstart show how to start an Anchor task with a pinned check, without deploying a program.
+
+## 0.1.5
+
+- `oms verify` builds and tests Solana projects on a fresh local Surfpool chain.
+- `oms mcp` serves the verifier, offline diagnosis and program references, and hosted Solana knowledge over stdio.
+- `oms diagnose -` explains a Solana failure from standard input; `oms program` shows the bundled program reference.
+- The Oh My Sol Claude Code plugin checks changed Solana projects before stopping and explains failed Solana Bash commands.
 
 ## 0.1.4
 

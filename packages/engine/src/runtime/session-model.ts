@@ -11,13 +11,15 @@ import {
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { assertPrivate, isMissing } from '../workspace/storage.ts';
-import { registerOmsCatalog } from './catalog.ts';
+import { registerOmsCatalog, registerOmsManagedAuth } from './catalog.ts';
+import { managedProxyStream } from './managed-model-proxy.ts';
 import {
   CLAUDE_CODE_PROVIDER,
   claudeCodeEffort,
   createClaudeCodeProvider,
   type NativeChatControls,
 } from './claude-code.ts';
+import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
@@ -30,6 +32,7 @@ import { createHarnessSettings } from './settings-controls.ts';
 import { RAW_OUTPUT_TOOL } from './solana-diagnosis.ts';
 import { withToolExecutionModes } from './tool-execution.ts';
 import { createMeteredStream, type ModelUsageObserver } from './usage.ts';
+import { isClaudeCodeModel, isDevinLocalModel, isTinkerInklingFreeRoute } from '@oms/core/usage';
 
 /** Registered tools pi would otherwise drop: deps_fetch is part of the build profile. */
 export function sessionToolNames(
@@ -61,6 +64,24 @@ export interface SessionModel {
   nativeChat: NativeChatControls;
   /** Throws when the agent's auth file is readable by others; a no-op when the host injected its own model runtime. */
   checkAuthFile(): void;
+}
+
+function rejectFreeInklingControlModel(model: Parameters<typeof isTinkerInklingFreeRoute>[0]): void {
+  if (isTinkerInklingFreeRoute(model)) {
+    throw new Error(
+      'Managed inference requires a priced API control model; the free Tinker Inkling route is unsupported',
+    );
+  }
+}
+
+function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0] | undefined): void {
+  if (!model) return;
+  rejectFreeInklingControlModel(model);
+  if (isClaudeCodeModel(model) || isDevinLocalModel(model) || model.api === 'openai-codex-responses') {
+    throw new Error(
+      'Managed inference requires a priced API control model; subscription-native Claude Code, Devin Local, and Codex selections are unsupported',
+    );
+  }
 }
 
 type ModelUsageCredential = () => { origin: string; token: string } | undefined;
@@ -125,6 +146,18 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
+  registerDevinLocalProvider(modelRuntime, codeRoot);
+  if (options.modelProxy) {
+    for (const provider of modelRuntime.getProviders()) {
+      if (provider.id !== CLAUDE_CODE_PROVIDER && provider.id !== DEVIN_PROVIDER) {
+        registerOmsManagedAuth(modelRuntime, provider.id);
+      }
+    }
+    const selectedProvider = options.model?.provider ?? options.modelSelection?.provider;
+    if (selectedProvider && selectedProvider !== CLAUDE_CODE_PROVIDER && selectedProvider !== DEVIN_PROVIDER) {
+      registerOmsManagedAuth(modelRuntime, selectedProvider);
+    }
+  }
   const native = (life.nativeSession = await createClaudeCodeProvider(modelRuntime, {
     effort: claudeCodeEffort(),
     statePath: join(sessionsDir, `${env.sessionId}.claude.json`),
@@ -139,6 +172,7 @@ export async function createSessionModel(
       ? modelRuntime.getModel(options.modelSelection.provider, options.modelSelection.id)
       : undefined);
   if (options.modelSelection && !selectedModel) throw new Error('The selected model is not in the installed catalog');
+  if (options.modelProxy) validateManagedShellModel(selectedModel);
   const settingsManager = createHarnessSettings(agentRoot);
   const resourceLoader = new DefaultResourceLoader({
     cwd: codeRoot,
@@ -172,6 +206,11 @@ export async function createSessionModel(
     ],
   });
   const { session } = created;
+  if (session.model?.provider === CLAUDE_CODE_PROVIDER) {
+    const configured = claudeCodeEffort();
+    const saved = settingsManager.getModelThinkingLevel(session.model.provider, session.model.id);
+    session.setThinkingLevel(saved ?? configured, { persist: false });
+  }
   attachKnowledgeContext(session);
   life.liveSession = session;
   const originalAbort = session.abort.bind(session);
@@ -230,7 +269,9 @@ export async function createSessionModel(
   session.agent.toolExecution = 'parallel';
   const originalSdkStream: StreamFn = session.agent.streamFunction;
   const directStream = createMeteredStream({
-    streamFunction: originalSdkStream,
+    streamFunction: options.modelProxy
+      ? managedProxyStream(options.modelProxy, options.caps.wallClockMs)
+      : originalSdkStream,
     observeModelUsage: modelUsageObserver(telemetryCredential),
     ledger: env.budget,
     allocate: env.allocate,
@@ -243,6 +284,7 @@ export async function createSessionModel(
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
   });
   session.agent.streamFunction = (model, context, streamOptions) => {
+    if (options.modelProxy) rejectFreeInklingControlModel(model);
     const signal = life.executionController
       ? AbortSignal.any([life.executionController.signal, ...(streamOptions?.signal ? [streamOptions.signal] : [])])
       : streamOptions?.signal;
@@ -253,7 +295,13 @@ export async function createSessionModel(
     const use = async (signal: AbortSignal) => {
       // The turn signal, not the session lifetime, bounds verification and the SDK call it unlocks.
       if (session.model?.provider === CLAUDE_CODE_PROVIDER) await verifyNativeAccess(signal);
-      else signal.throwIfAborted();
+      else if (session.model?.provider === DEVIN_PROVIDER) {
+        // Pi's auth gate reads the in-process Devin status, which starts unconfigured. Verify the existing
+        // CLI login now (auth only, no catalog discovery) so a fresh signed-in process can send its first prompt.
+        const auth = await ensureDevinCliAuth(signal);
+        signal.throwIfAborted();
+        if (!auth.configured) throw new Error(auth.detail);
+      } else signal.throwIfAborted();
       return originalPrompt(...args);
     };
     if (env.executionMode === 'interactive') {

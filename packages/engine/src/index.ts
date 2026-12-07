@@ -28,9 +28,11 @@ export { TerminalStoppedError, type TaskTerminal } from './runtime/task-terminal
 export * from './runtime/provider-controls.ts';
 export { type HarnessSettingsControls, type HarnessSettingsSnapshot } from './runtime/settings-controls.ts';
 export { createOmsAccountControls } from './runtime/oms-account.ts';
+export { omsReleaseVersion } from './runtime/oms-client.ts';
 export type { OmsAccountControls, OmsAccountSnapshot, AccountInteraction } from './runtime/oms-account.ts';
 export { recoverHarnessWorkspace } from './runtime/recovery.ts';
 export { omsCommand } from './runtime/cli-command.ts';
+export { workspaceGitIdentity, type CommitAttribution, type WorkspaceGitIdentity } from './runtime/git-identity.ts';
 export { resolveChatFolder, scratchNotice, type ChatFolder } from './runtime/chat-folder.ts';
 export {
   ChatBusyError,
@@ -42,6 +44,7 @@ export {
 } from './runtime/chat-session.ts';
 export {
   createKnowledgeExtension,
+  accountKnowledgeSource,
   callKnowledgeTool,
   knowledgePrimer,
   knowledgeRequestMessages,
@@ -66,7 +69,15 @@ export { readProject } from './toolchain/project.ts';
 export { checkToolchain } from './toolchain/check.ts';
 export { planToolchainFix, applyToolchainFix } from './toolchain/fix.ts';
 export { verifyToolchainProject } from './toolchain/verify.ts';
+export {
+  verifyProject,
+  VERIFY_TIMEOUT_MS,
+  VERIFY_OUTPUT_BYTES,
+  type ProjectVerification,
+  type VerifyProjectOptions,
+} from './runtime/verify-project.ts';
 export { createChainControls, CHAIN_METHODS, type ChainControls } from './runtime/chain.ts';
+export { validateChainRpcUrl } from './runtime/chain-rpc.ts';
 export { taskDiff, taskDiffPath, TASK_DIFF_LIMIT, type TaskDiff } from './runtime/task-diff.ts';
 export {
   decodeProgramError,
@@ -76,7 +87,7 @@ export {
   type ErrorMatch,
 } from './runtime/error-tables.ts';
 export { lookupProgramReference, programReference } from './runtime/program-reference.ts';
-export { readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
+export { DIAGNOSIS_LIMIT, diagnose, readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
 export { readWorktreeText } from './runtime/knowledge-service.ts';
 export {
   AGENT_TOOL,

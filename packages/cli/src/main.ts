@@ -17,6 +17,8 @@ import { runUpdate, updateDeps, updateNotice } from './update.ts';
 import { runExec } from './exec.ts';
 import { COMMANDS, commandHelp, suggestCommand, wantsHelp } from './help.ts';
 import { runErrorCommand } from './error-command.ts';
+import { runDiagnoseCommand, runProgramCommand } from './solana-command.ts';
+import { runVerifyCommand } from './verify-command.ts';
 import { runSessionsCommand } from './sessions.ts';
 import { accountControls, runAccountCommand } from './account-command.ts';
 import { completionScript, SHELLS, type Shell } from './completion.ts';
@@ -33,7 +35,11 @@ const HELP = `oms · Solana coding agent
   ${omsCommand()} exec "<prompt>"  Run one prompt and print the reply
   ${omsCommand()} doctor          Check your setup
   ${omsCommand()} review [path]   Offline security review of a Solana program
+  ${omsCommand()} verify          Prove a Solana project on a fresh local chain
   ${omsCommand()} error <code>    Name a Solana program error
+  ${omsCommand()} diagnose -      Explain a Solana failure from standard input
+  ${omsCommand()} program <name>  Look up a Solana program or instruction
+  ${omsCommand()} mcp             Serve Solana tools over MCP stdio
   ${omsCommand()} sessions        Folders with saved conversations
   ${omsCommand()} join <link>     Open a session a teammate shared with /share
   ${omsCommand()} login           Sign in to your Oh My Sol account
@@ -221,10 +227,33 @@ try {
     process.exitCode = await joinLocal(rest);
   } else if (cmd === 'toolchain') {
     process.exitCode = await toolchainCommand(rest);
+  } else if (cmd === 'verify') {
+    const stop = new AbortController();
+    const interrupt = () => stop.abort(new Error('Verification interrupted.'));
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+    try {
+      process.exitCode = await runVerifyCommand(rest, { folder: process.cwd(), signal: stop.signal, log, error: fail });
+    } finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
+    }
   } else if (cmd === 'review') {
     process.exitCode = await runReviewCommand(rest);
   } else if (cmd === 'error') {
     process.exitCode = runErrorCommand(rest, process.cwd(), log, fail);
+  } else if (cmd === 'diagnose') {
+    process.exitCode = await runDiagnoseCommand(rest, process.cwd(), () => text(process.stdin), { log, error: fail });
+  } else if (cmd === 'program') {
+    process.exitCode = runProgramCommand(rest, { log, error: fail });
+  } else if (cmd === 'mcp') {
+    if (rest.length) {
+      fail(`Usage: ${omsCommand()} mcp`);
+      process.exitCode = 2;
+    } else {
+      const { runMcp } = await import('./mcp-command.ts');
+      await runMcp(process.cwd(), omsHome());
+    }
   } else if (cmd === 'sessions') {
     process.exitCode = await runSessionsCommand(rest, omsHome(), { log, error: fail, confirm });
   } else if (cmd === 'config') {
