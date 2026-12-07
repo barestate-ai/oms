@@ -187,3 +187,16 @@ test('acp in-process initialize, session/new, prompt, cancel and auth error', as
     /No model is set up.*\/connect/,
   );
 });
+
+test('acp maps a model refusal stop reason to ACP refusal', async (t) => {
+  const script = (emit: (event: unknown) => void) => {
+    emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'refusal' } });
+  };
+  const h = await setup(t, script);
+  const created = await h.cx.request(methods.agent.session.new, { cwd: h.folder, mcpServers: [] });
+  const response = await h.cx.request(methods.agent.session.prompt, {
+    sessionId: created.sessionId,
+    prompt: [{ type: 'text', text: 'do something refused' }],
+  });
+  assert.equal(response.stopReason, 'refusal');
+});

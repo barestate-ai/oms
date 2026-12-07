@@ -415,6 +415,17 @@ test('acp mainnet shell command is never always-allowable and denial blocks it',
   }
 });
 
+test('acp opening another thread in the same project releases the idle folder lease', live, async (t) => {
+  if (await infrastructure(t)) return;
+  const h = await startHarness(t, [{ type: 'text', text: 'idle' }], { permission: 'allow' });
+  const first = await newSession(h);
+  const second = await newSession(h);
+  assert.notEqual(second.sessionId, first.sessionId);
+  const result = await prompt(h, second.sessionId, 'reply');
+  assert.equal(result.stopReason, 'end_turn');
+  assertCleanStdout(h.stdout());
+});
+
 test('acp adds client MCP servers beside OMS tools', live, async (t) => {
   if (await infrastructure(t)) return;
   const capture = 'captured-tools.json';

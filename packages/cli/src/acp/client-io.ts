@@ -46,12 +46,14 @@ export function createClientIo(
   }
   if (caps.terminal) {
     io.launch = async (run: ClientLaunch) => {
+      const environment = Object.entries(run.env).map(([name, value]) => `${name}=${value}`);
+      const argv = ['/usr/bin/env', '-i', ...environment, ...run.argv];
       const created = await ctx.request<CreateTerminalResponse>(
         methods.client.terminal.create,
         {
           sessionId: id(),
-          command: run.argv[0]!,
-          args: run.argv.slice(1),
+          command: argv[0]!,
+          args: argv.slice(1),
           cwd: run.cwd,
           env: Object.entries(run.env).map(([name, value]) => ({ name, value })),
           ...(run.outputByteLimit !== undefined ? { outputByteLimit: run.outputByteLimit } : {}),

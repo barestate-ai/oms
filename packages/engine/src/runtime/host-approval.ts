@@ -1,6 +1,126 @@
 import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
+const MAINNET_MARKER =
+  /mainnet(?:-beta)?|api\.mainnet-beta\.solana\.com|mainnet\.helius-rpc\.com|(?:^|\s)-u\s*m(?:\s|$)|--(?:url|cluster)(?:\s+|=)(?:m|mainnet)(?:\s|$)|provider\.cluster(?:\s*=\s*|\s+)(?:m|mainnet)(?:\s|$)/i;
+
+const CHAIN_CLI =
+  /(?:^|[;&|\n"'`(])\s*(?:(?:\S*\/)?(?:env|sudo)(?:\s+-[^\s]+)*\s+)?(?:(?:[A-Za-z_][A-Za-z0-9_]*)=(?:\S+)\s+)*(?:\S*\/)?(solana|anchor|spl-token)(?:\s|$)/i;
+const RPC_ENV =
+  /(?:^|[\s;&|])(?:SOLANA_RPC_URL|ANCHOR_PROVIDER_URL|ANCHOR_PROVIDER_CLUSTER|RPC_URL)=|\$\{?(?:SOLANA_RPC_URL|ANCHOR_PROVIDER_URL|ANCHOR_PROVIDER_CLUSTER|RPC_URL)\}?/i;
+const CONFIG_INDIRECTION = /(?:^|\s)(?:--config(?:\s+|=)|-c\s+)/i;
+const SURFNET_OVERRIDE = /(?:^|[\s;&|])SURFNET_RPC_URL=/i;
+const ENDPOINT_FLAGS = ['--url', '--cluster', '--provider.cluster'] as const;
+
+function shellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: string | undefined;
+  let escaped = false;
+  for (const char of command) {
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && quote !== "'") {
+      current += char;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += char;
+      if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      current += char;
+      quote = char;
+      continue;
+    }
+    if (char === ';' || char === '&' || char === '|' || char === '\n') {
+      if (current.trim()) segments.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim()) segments.push(current);
+  return segments;
+}
+
+function shellWords(command: string): string[] {
+  return (command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).map((word) => word.replace(/^['"]|['"]$/g, ''));
+}
+
+function endpointValues(command: string): string[] {
+  const words = shellWords(command);
+  const values: string[] = [];
+  for (let index = 0; index < words.length; index++) {
+    const raw = words[index]!;
+    const word = raw.toLowerCase();
+    if (word === '-u') {
+      values.push(words[index + 1] ?? '');
+      continue;
+    }
+    if (word.startsWith('-u') && word.length > 2) {
+      values.push(raw.slice(2));
+      continue;
+    }
+    if ((ENDPOINT_FLAGS as readonly string[]).includes(word)) {
+      values.push(words[index + 1] ?? '');
+      continue;
+    }
+    for (const flag of ENDPOINT_FLAGS) {
+      if (word.startsWith(`${flag}=`)) values.push(raw.slice(flag.length + 1));
+    }
+  }
+  return values;
+}
+
+function safeLocalOrDevnetEndpoint(value: string): boolean {
+  const raw = value.trim().replace(/^['"]|['"]$/g, '');
+  if (raw === '$SURFNET_RPC_URL' || raw === '${SURFNET_RPC_URL}') return true;
+  const endpoint = raw.toLowerCase();
+  if (['l', 'localhost', 'localnet', 'd', 'devnet', 't', 'testnet'].includes(endpoint)) return true;
+  try {
+    const url = new URL(endpoint);
+    if (
+      url.hostname === 'localhost' ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname === '::1' ||
+      url.hostname === '[::1]'
+    )
+      return true;
+    return [
+      'api.devnet.solana.com',
+      'api.testnet.solana.com',
+      'devnet.helius-rpc.com',
+      'testnet.helius-rpc.com',
+    ].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function shellCommandCanSignOrSend(command: string): boolean {
+  return CHAIN_CLI.test(command);
+}
+
+export function shellCommandNeedsChainApproval(command: string): boolean {
+  if (MAINNET_MARKER.test(command)) return true;
+  if (!shellCommandCanSignOrSend(command)) return false;
+  if (RPC_ENV.test(command) || SURFNET_OVERRIDE.test(command) || CONFIG_INDIRECTION.test(command)) return true;
+  const segments = shellSegments(command).filter((segment) => shellCommandCanSignOrSend(segment));
+  if (!segments.length) return true;
+  for (const segment of segments) {
+    const endpoints = endpointValues(segment);
+    if (!endpoints.length) return true;
+    if (endpoints.some((endpoint) => !safeLocalOrDevnetEndpoint(endpoint))) return true;
+  }
+  return false;
+}
+
 export type HostApprovalPolicy = 'deny' | 'allow';
 export interface HostApprovalRequest {
   command: string;
@@ -56,7 +176,8 @@ export async function approveHostCommand(
   },
 ): Promise<void> {
   options.signal?.throwIfAborted();
-  if (options.allowed?.has(command)) return;
+  const chainApprovalEveryTime = shellCommandCanSignOrSend(command);
+  if (!chainApprovalEveryTime && options.allowed?.has(command)) return;
   const request = {
     command,
     reasons: hostCommandRisks(command, root),
@@ -65,7 +186,7 @@ export async function approveHostCommand(
   const answer = options.approve ? await options.approve(request, options.signal) : options.policy === 'allow';
   options.signal?.throwIfAborted();
   if (!answer) throw new Error(`Host command denied: ${request.reasons.join(', ')}`);
-  if (answer === 'session') options.allowed?.add(command);
+  if (answer === 'session' && !chainApprovalEveryTime) options.allowed?.add(command);
 }
 
 /**

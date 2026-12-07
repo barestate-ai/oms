@@ -134,3 +134,27 @@ test('the approval request names the helper that asks', async () => {
   });
   assert.equal(seen, 'build#2');
 });
+
+test('a chain command never uses or stores a session-level approval', async () => {
+  const allowed = new Set<string>();
+  const asked: string[] = [];
+  const approve = async (request: { command: string }) => {
+    asked.push(request.command);
+    return 'session' as const;
+  };
+  const command = 'solana transfer recipient 1 --url https://nd-123.quiknode.pro/abc';
+  await approveHostCommand(command, '/task', { approve, allowed });
+  assert.equal(allowed.has(command), false);
+  allowed.add(command);
+  await approveHostCommand(command, '/task', { approve, allowed });
+  assert.deepEqual(asked, [command, command]);
+
+  const devnet = 'solana transfer recipient 1 --url devnet';
+  await approveHostCommand(devnet, '/task', { approve, allowed });
+  assert.equal(allowed.has(devnet), false);
+  await approveHostCommand(devnet, '/task', { approve, allowed });
+
+  await approveHostCommand('npm test', '/task', { approve, allowed });
+  await approveHostCommand('npm test', '/task', { approve, allowed });
+  assert.deepEqual(asked, [command, command, devnet, devnet, 'npm test']);
+});

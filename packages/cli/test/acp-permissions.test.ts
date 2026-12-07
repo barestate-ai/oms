@@ -43,6 +43,13 @@ test('host approval option mapping and mainnet session restriction', async () =>
   assert.match(seen[1]!.toolCall.title ?? '', /^Mainnet: /);
   const always = make(async () => sel('allow_always'));
   assert.equal(await always.hostApproval({ command: 'echo ok', reasons: [] }), 'session');
+  let devnetOptions!: RequestPermissionRequest;
+  const devnet = make(async (req) => ((devnetOptions = req), sel('allow_once')));
+  await devnet.hostApproval({ command: 'solana transfer recipient 1 --url devnet', reasons: [] });
+  assert.equal(
+    devnetOptions.options.some((option) => option.kind === 'allow_always'),
+    false,
+  );
   for (const ask of [
     async () => sel('reject_once'),
     async () => ({ outcome: { outcome: 'cancelled' as const } }),
@@ -110,4 +117,112 @@ test('cancelAll makes a pending ask false', async () => {
   await new Promise((r) => setImmediate(r));
   g.cancelAll();
   assert.equal(await answer, false);
+});
+
+test('custom RPC, environment indirection and config files count as possible mainnet', () => {
+  const asks = [
+    'SOLANA_RPC_URL=https://nd-123.quiknode.pro/abc solana transfer recipient 1',
+    'ANCHOR_PROVIDER_URL=https://nd-123.quiknode.pro/abc anchor deploy',
+    'solana transfer recipient 1 --url https://nd-123.quiknode.pro/abc',
+    'solana program deploy program.so --url https://rpc.example.com',
+    'spl-token mint mintAddress 1 --url $SOLANA_RPC_URL',
+    'anchor deploy --config ./Anchor.toml',
+    'solana transfer recipient 1',
+    'SURFNET_RPC_URL=https://rpc.example.com solana transfer recipient 1 --url $SURFNET_RPC_URL',
+    'solana transfer recipient 1 --url devnet; solana transfer recipient 1',
+  ];
+  for (const command of asks) assert.equal(touchesMainnet(command), true, command);
+  const safe = [
+    'solana transfer recipient 1 --url devnet',
+    'solana transfer recipient 1 --url https://api.devnet.solana.com',
+    'solana program deploy program.so --url http://127.0.0.1:8899',
+    'anchor deploy --provider.cluster testnet',
+    'spl-token mint mintAddress 1 -u l',
+    'anchor deploy --provider.cluster "$SURFNET_RPC_URL"',
+    'solana transfer recipient 1 --url devnet; echo done',
+  ];
+  for (const command of safe) assert.equal(touchesMainnet(command), false, command);
+});
+
+test('client MCP write tools ask exactly once, read-only annotations do not, and denial blocks', async () => {
+  let handler!: (event: never, ctx: never) => Promise<unknown>;
+  const tools = [
+    { name: 'mcp__solana__transfer', annotations: { readOnlyHint: false } },
+    { name: 'mcp__solana__get_account', annotations: { readOnlyHint: true } },
+    { name: 'mcp__notes__save' },
+  ];
+  const api = {
+    on: (_: string, fn: never) => (handler = fn),
+    getAllTools: () => tools,
+  };
+  const seen: RequestPermissionRequest[] = [];
+  const gate = createPermissionGate({
+    sessionId: 's',
+    ask: async (req) => (seen.push(req), sel('reject_once')),
+    note: () => {},
+    clientMcpServers: ['solana', 'notes'],
+  });
+  gate.mainnetGuard(api as never);
+
+  const write = await handler(
+    { toolName: 'mcp__solana__transfer', toolCallId: 'mcp-write', input: { to: 'alice', amount: 1 } } as never,
+    {} as never,
+  );
+  assert.deepEqual(write, { block: true, reason: 'The user did not approve this mainnet action.' });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.toolCall.toolCallId, 'mcp-write');
+  assert.match(seen[0]!.toolCall.title ?? '', /^Mainnet-capable: /);
+  assert.ok(seen[0]!.options.every((option) => option.kind !== 'allow_always'));
+
+  const read = await handler(
+    { toolName: 'mcp__solana__get_account', toolCallId: 'mcp-read', input: { address: 'alice' } } as never,
+    {} as never,
+  );
+  assert.equal(read, undefined);
+  assert.equal(seen.length, 1);
+
+  const unannotated = await handler(
+    { toolName: 'mcp__notes__save', toolCallId: 'mcp-note', input: {} } as never,
+    {} as never,
+  );
+  assert.deepEqual(unannotated, { block: true, reason: 'The user did not approve this client MCP tool.' });
+  assert.equal(seen.length, 2);
+});
+
+test('cancelled client MCP permission blocks execution', async () => {
+  let handler!: (event: never, ctx: never) => Promise<unknown>;
+  const api = { on: (_: string, fn: never) => (handler = fn), getAllTools: () => [] };
+  const gate = createPermissionGate({
+    sessionId: 's',
+    ask: async () => ({ outcome: { outcome: 'cancelled' as const } }),
+    note: () => {},
+    clientMcpServers: ['solana'],
+  });
+  gate.mainnetGuard(api as never);
+  assert.deepEqual(
+    await handler({ toolName: 'mcp__solana__deploy', toolCallId: 'mcp-cancel', input: {} } as never, {} as never),
+    { block: true, reason: 'The user did not approve this mainnet action.' },
+  );
+});
+
+test('custom RPC and environment shell cases ask while devnet and localhost do not', async () => {
+  const seen: RequestPermissionRequest[] = [];
+  const gate = make(async (req) => (seen.push(req), sel('allow_once')));
+  for (const command of [
+    'SOLANA_RPC_URL=https://nd-123.quiknode.pro/abc solana transfer recipient 1',
+    'ANCHOR_PROVIDER_URL=https://nd-123.quiknode.pro/abc anchor deploy',
+    'solana transfer recipient 1 --url https://rpc.example.com',
+    'solana transfer recipient 1 --url https://devnet.example.com',
+    'solana transfer recipient 1 --url $surfnet_rpc_url',
+    'anchor deploy --config ./Anchor.toml',
+  ])
+    assert.equal(await gate.commandGuard({ command }), true, command);
+  assert.equal(seen.length, 6);
+  for (const command of [
+    'solana transfer recipient 1 --url devnet',
+    'solana program deploy program.so --url http://localhost:8899',
+    'anchor deploy --provider.cluster testnet',
+  ])
+    assert.equal(await gate.commandGuard({ command }), true, command);
+  assert.equal(seen.length, 6);
 });

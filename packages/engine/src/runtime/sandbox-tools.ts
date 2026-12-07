@@ -395,6 +395,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     },
   };
   const edits = new Map<string, string>();
+  const clientEdits = new Map<string, string>();
   const read = createReadToolDefinition(root, {
     autoResizeImages: false,
     operations: {
@@ -409,18 +410,30 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     operations: {
       async readFile(path) {
         const signal = toolSignal.getStore();
-        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) return clientReadFile(path, signal);
+        if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) {
+          const buffer = await clientReadFile(path, signal);
+          clientEdits.set(taskPath(path, root), buffer.toString('utf8'));
+          return buffer;
+        }
         const snapshot = await files.read(path, signal);
         edits.set(taskPath(path, root), snapshot.revision);
         return snapshot.bytes;
       },
       async writeFile(path, content) {
         const signal = toolSignal.getStore();
+        const key = taskPath(path, root);
         if (options.clientIo?.readTextFile && options.clientIo.writeTextFile) {
-          await clientWriteFile(path, content, signal);
+          const expected = clientEdits.get(key);
+          if (expected === undefined) throw new Error('An edit requires its current editor buffer');
+          try {
+            const current = (await clientReadFile(path, signal)).toString('utf8');
+            if (current !== expected) throw new Error('The editor buffer changed while the edit was being prepared');
+            await clientWriteFile(path, content, signal);
+          } finally {
+            clientEdits.delete(key);
+          }
           return;
         }
-        const key = taskPath(path, root);
         const expected = edits.get(key);
         if (!expected) throw new Error('An edit requires its current file revision');
         try {

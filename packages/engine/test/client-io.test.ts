@@ -71,6 +71,55 @@ test('client writes refuse protected, private and outside paths before calling t
   assert.throws(() => assertWritable(root, join(root, '../outside.txt')), /outside the admitted/);
 });
 
+test('client edits refuse an intervening editor buffer change without writing', async (t) => {
+  let buffer = 'before\n';
+  let reads = 0;
+  const writes: string[] = [];
+  const client: ClientIo = {
+    readTextFile: async () => {
+      reads++;
+      const current = buffer;
+      if (reads === 1) buffer = 'user edit\n';
+      return current;
+    },
+    writeTextFile: async (_path, content) => void writes.push(content),
+  };
+  const { base, tools, registered } = fixture(client);
+  t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));
+  const edit = registered.get('edit') as never as { execute(...args: unknown[]): Promise<unknown> };
+  await assert.rejects(
+    edit.execute(
+      'edit-call',
+      { path: 'file.txt', edits: [{ oldText: 'before', newText: 'agent edit' }] },
+      undefined,
+      undefined,
+      {} as never,
+    ),
+    /editor buffer changed/,
+  );
+  assert.deepEqual(writes, []);
+});
+
+test('client edits write when the editor buffer is unchanged', async (t) => {
+  const buffer = 'before\n';
+  const writes: string[] = [];
+  const client: ClientIo = {
+    readTextFile: async () => buffer,
+    writeTextFile: async (_path, content) => void writes.push(content),
+  };
+  const { base, tools, registered } = fixture(client);
+  t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));
+  const edit = registered.get('edit') as never as { execute(...args: unknown[]): Promise<unknown> };
+  await edit.execute(
+    'edit-call',
+    { path: 'file.txt', edits: [{ oldText: 'before', newText: 'agent edit' }] },
+    undefined,
+    undefined,
+    {} as never,
+  );
+  assert.deepEqual(writes, ['agent edit\n']);
+});
+
 test('bash uses the client launch with the prepared host argv and tool call id', async (t) => {
   const launches: ClientLaunch[] = [];
   const client: ClientIo = {

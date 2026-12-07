@@ -92,7 +92,7 @@ test('acp events suppress update_plan as a normal tool call', async () => {
   assert.equal(updates.length, 0);
 });
 
-test('acp events edit produces a diff with old and new text and a location', async () => {
+test('acp events edit produces a diff with new text and a location', async () => {
   const root = await mkdtemp(join(tmpdir(), 'acp-events-'));
   try {
     const file = join(root, 'file.txt');
@@ -237,9 +237,77 @@ test('acp events run output through clean before emission', async () => {
   });
   await mapper.flush();
 
-  assert.equal((updates[0]! as { content: { text: string } }).content.text, 'token [secret]');
+  const chunk = updatesOfType(updates, 'agent_message_chunk')[0]! as { content: { text: string } };
+  assert.equal(chunk.content.text, 'token [secret]');
   const end = updatesOfType(updates, 'tool_call_update')[0]! as Record<string, unknown>;
   assert.equal(((end.content as never[])[0]! as { content: { text: string } }).content.text, 'leak [secret]');
+});
+
+test('acp events buffer split secrets before masking streamed text', async () => {
+  const { mapper, updates } = collect('/tmp');
+  mapper.handle({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'token sk-ab' },
+  });
+  mapper.handle({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'cdef' },
+  });
+  mapper.handle({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0 } });
+  await mapper.flush();
+  const chunks = updatesOfType(updates, 'agent_message_chunk') as Array<{ content: { text: string } }>;
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0]!.content.text, 'token [secret]');
+  assert.equal(JSON.stringify(chunks).includes('sk-ab'), false);
+});
+
+test('acp events mask env assignments in diffs and omit diffs for failed writes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-events-env-'));
+  try {
+    const file = join(root, '.env');
+    const content = 'PUBLIC=value\nTOKEN=secret\n';
+    const { mapper, updates } = collect(root, { readFile: async () => content });
+    mapper.handle({
+      type: 'tool_execution_start',
+      toolCallId: 'write-env',
+      toolName: 'write',
+      args: { path: '.env', content },
+    });
+    mapper.handle({
+      type: 'tool_execution_end',
+      toolCallId: 'write-env',
+      toolName: 'write',
+      result: { content: [{ type: 'text', text: 'written' }] },
+      isError: false,
+    });
+    mapper.handle({
+      type: 'tool_execution_start',
+      toolCallId: 'write-failed',
+      toolName: 'write',
+      args: { path: 'created.txt', content: 'never saved' },
+    });
+    mapper.handle({
+      type: 'tool_execution_end',
+      toolCallId: 'write-failed',
+      toolName: 'write',
+      result: { content: [{ type: 'text', text: 'denied' }] },
+      isError: true,
+    });
+    await mapper.flush();
+
+    const start = updatesOfType(updates, 'tool_call')[0]! as Record<string, unknown>;
+    assert.equal(JSON.stringify(start.rawInput).includes('value'), false);
+    const first = updatesOfType(updates, 'tool_call_update')[0]! as Record<string, unknown>;
+    const diff = (first.content as never[])[0]! as Record<string, unknown>;
+    assert.equal(diff.type, 'diff');
+    assert.equal(String(diff.newText).includes('value'), false);
+    assert.match(String(diff.newText), /PUBLIC=••••/);
+    const failed = updatesOfType(updates, 'tool_call_update')[1]! as Record<string, unknown>;
+    assert.equal(failed.status, 'failed');
+    assert.equal(((failed.content as never[])[0]! as Record<string, unknown>).type, 'content');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('acp replayMessages replays text, thinking and completed tool calls', () => {

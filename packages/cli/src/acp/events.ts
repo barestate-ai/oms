@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { SessionUpdate, ToolCallContent, ToolCallLocation, ToolKind } from '@agentclientprotocol/sdk';
+import { commandNamesEnvFile, isEnvFile, maskEnvFile } from '../tui/secret-mask.ts';
 
 export interface EventMapperOptions {
   root: string;
@@ -134,13 +135,32 @@ const resultText = (value: unknown): string => {
     .join('\n');
 };
 
+const touchesEnvFile = (args: RecordValue): boolean =>
+  isEnvFile(args.path) || isEnvFile(args.file_path) || isEnvFile(args.filePath) || commandNamesEnvFile(args.command);
+
+const maskValue = (value: unknown, mask: (text: string) => string, depth = 0): unknown => {
+  if (typeof value === 'string') return mask(value);
+  if (depth > 5 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => maskValue(item, mask, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskValue(item, mask, depth + 1)]));
+};
+
+const outputMask = (args: RecordValue, clean: (text: string) => string): ((text: string) => string) =>
+  touchesEnvFile(args) ? (text) => maskEnvFile(clean(text)) : clean;
+
 /** Tool input as the editor sees it: secret-shaped text masked like every other field; dropped if masking breaks it. */
 const safeRaw = (value: unknown, clean: (text: string) => string): unknown => {
   try {
-    return JSON.parse(clean(JSON.stringify(value)));
+    const args = objectArgs(value);
+    return JSON.parse(JSON.stringify(maskValue(value, outputMask(args, clean))));
   } catch {
     return undefined;
   }
+};
+
+const cleanFileText = (path: string, text: string, clean: (text: string) => string): string => {
+  const cleaned = clean(text);
+  return isEnvFile(path) ? maskEnvFile(cleaned) : cleaned;
 };
 
 interface ToolSnapshot {
@@ -165,12 +185,19 @@ export function createEventMapper(o: EventMapperOptions): {
     chain = chain.then(work).catch(() => undefined);
   };
 
-  const emitText = (sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk', text: string): void => {
+  const streamedText = new Map<'agent_message_chunk' | 'agent_thought_chunk', string>();
+  const flushText = (sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk'): void => {
+    const text = streamedText.get(sessionUpdate) ?? '';
+    streamedText.delete(sessionUpdate);
+    if (!text) return;
     enqueue('', () => {
       const cleaned = o.clean(text);
       if (!cleaned) return;
       o.emit({ sessionUpdate, content: { type: 'text', text: cleaned } } as SessionUpdate);
     });
+  };
+  const emitText = (sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk', text: string): void => {
+    streamedText.set(sessionUpdate, (streamedText.get(sessionUpdate) ?? '') + text);
   };
 
   const handle = (event: unknown): void => {
@@ -179,8 +206,16 @@ export function createEventMapper(o: EventMapperOptions): {
       const assistantEvent = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : undefined;
       if (!assistantEvent) return;
       if (assistantEvent.type === 'text_delta') emitText('agent_message_chunk', asString(assistantEvent.delta));
+      else if (assistantEvent.type === 'text_end') flushText('agent_message_chunk');
       else if (assistantEvent.type === 'thinking_delta')
         emitText('agent_thought_chunk', asString(assistantEvent.delta));
+      else if (assistantEvent.type === 'thinking_end') flushText('agent_thought_chunk');
+      return;
+    }
+
+    if (event.type === 'message_end') {
+      flushText('agent_message_chunk');
+      flushText('agent_thought_chunk');
       return;
     }
 
@@ -195,7 +230,8 @@ export function createEventMapper(o: EventMapperOptions): {
         const snapshot: ToolSnapshot = { toolName, args, ...(path ? { path } : {}) };
         if ((toolName === 'edit' || toolName === 'write') && path && o.readFile) {
           try {
-            snapshot.oldText = await o.readFile(path);
+            const oldText = await o.readFile(path);
+            if (oldText !== undefined) snapshot.oldText = cleanFileText(path, oldText, o.clean);
           } catch {
             snapshot.oldText = undefined;
           }
@@ -221,7 +257,10 @@ export function createEventMapper(o: EventMapperOptions): {
       const toolCallId = asString(event.toolCallId);
       if (!toolCallId || asString(event.toolName) === 'update_plan') return;
       enqueue(toolCallId, () => {
-        const text = o.clean(bounded(resultText(event.partialResult ?? event.result)));
+        const text = outputMask(
+          objectArgs(event.args),
+          o.clean,
+        )(bounded(resultText(event.partialResult ?? event.result)));
         o.emit({
           sessionUpdate: 'tool_call_update',
           toolCallId,
@@ -239,22 +278,23 @@ export function createEventMapper(o: EventMapperOptions): {
       enqueue(toolCallId, async () => {
         const snapshot = snapshots.get(toolCallId);
         const content: ToolCallContent[] = [];
-        if ((toolName === 'edit' || toolName === 'write') && snapshot?.path) {
+        if (event.isError !== true && (toolName === 'edit' || toolName === 'write') && snapshot?.path) {
           let newText: string | undefined;
-          if (o.readFile) {
+          if (toolName === 'edit' && o.readFile) {
             try {
               newText = await o.readFile(snapshot.path);
             } catch {
               newText = undefined;
             }
+          } else if (toolName === 'write') {
+            newText = asString(snapshot.args.content);
           }
-          if (newText === undefined && toolName === 'write') newText = asString(snapshot.args.content);
           if (newText !== undefined) {
             content.push({
               type: 'diff',
               path: snapshot.path,
               ...(snapshot.oldText !== undefined ? { oldText: snapshot.oldText } : {}),
-              newText,
+              newText: cleanFileText(snapshot.path, newText, o.clean),
             });
           }
         }
@@ -262,7 +302,7 @@ export function createEventMapper(o: EventMapperOptions): {
           const terminalId = o.terminalFor?.(toolCallId);
           if (terminalId) content.push({ type: 'terminal', terminalId });
           else {
-            const text = o.clean(bounded(resultText(event.result)));
+            const text = outputMask(snapshot?.args ?? {}, o.clean)(bounded(resultText(event.result)));
             if (text) content.push({ type: 'content', content: { type: 'text', text } });
           }
         }
@@ -290,6 +330,8 @@ export function createEventMapper(o: EventMapperOptions): {
       });
     },
     async flush() {
+      flushText('agent_message_chunk');
+      flushText('agent_thought_chunk');
       await chain;
     },
   };

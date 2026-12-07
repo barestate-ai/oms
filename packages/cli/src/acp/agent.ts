@@ -20,6 +20,7 @@ import {
   defaultHarnessEnvironment,
   omsCommand,
   resolveChatFolder,
+  assertWritable,
   type ChatSession,
   type HarnessEnvironment,
 } from '@oms/engine';
@@ -218,9 +219,22 @@ export class OmsAcpAgent {
     });
   }
 
+  private async closeIdleSessionsIn(folder: string): Promise<void> {
+    for (const [id, state] of [...this.sessions.entries()]) {
+      if (state.cwd !== folder) continue;
+      if (state.busy)
+        throw RequestError.internalError(undefined, 'Another editor thread in this project is still running.');
+      state.unsubscribe?.();
+      await releaseClientTerminals(this.ctx, id, state.terminals);
+      await state.chat.close().catch(() => {});
+      this.sessions.delete(id);
+    }
+  }
+
   async openSession(cwd: string, requestedSessionId?: string, mcpServers: unknown[] = []): Promise<SessionState> {
     if (!this.ctx) throw new Error('ACP client connection is not ready');
     const options = await this.sessionOptions(cwd, requestedSessionId);
+    await this.closeIdleSessionsIn(options.folder.path);
     const connectors = createConnectors({ stateRoot: this.deps.stateRoot, folder: options.folder.path });
     let sessionId = requestedSessionId ?? '';
     const terminals = new Map<string, string>();
@@ -229,7 +243,13 @@ export class OmsAcpAgent {
         cancellationSignal: signal,
         stopWaitingOnCancel: true,
       });
-    const gate = createPermissionGate({ sessionId: () => sessionId, ask, note: (line) => this.note(line) });
+    const servers = this.clientServers(mcpServers);
+    const gate = createPermissionGate({
+      sessionId: () => sessionId,
+      ask,
+      note: (line) => this.note(line),
+      clientMcpServers: servers.map((server) => String(server.name)),
+    });
     let mapperRef: ReturnType<typeof createEventMapper> | undefined;
     const clientIo = createClientIo(
       this.ctx,
@@ -240,7 +260,6 @@ export class OmsAcpAgent {
       (toolCallId, terminalId) => mapperRef?.terminal(toolCallId, terminalId),
     );
     const emit = (update: SessionUpdate) => sessionId && this.update(sessionId, update);
-    const servers = this.clientServers(mcpServers);
     const extensions = [
       ...connectors.extensions,
       gate.mainnetGuard,
@@ -280,6 +299,11 @@ export class OmsAcpAgent {
     const state = {} as SessionState;
     const readFileForDiff = async (absPath: string): Promise<string | undefined> => {
       if (!confined(absPath, chat.root)) return undefined;
+      try {
+        assertWritable(chat.root, absPath);
+      } catch {
+        return undefined;
+      }
       if (clientIo.readTextFile) return clientIo.readTextFile(absPath);
       return readFile(absPath, 'utf8').catch(() => undefined);
     };
@@ -369,6 +393,7 @@ export class OmsAcpAgent {
       if (remaining.tokens <= 0 || remaining.spendMicroUsd <= 0 || remaining.wallClockMs <= 0)
         return { stopReason: 'max_turn_requests' };
       if (reply?.stopReason === 'length') return { stopReason: 'max_tokens' };
+      if (reply?.stopReason === 'refusal') return { stopReason: 'refusal' };
       return { stopReason: 'end_turn' };
     } catch (error) {
       if (state.cancelled) return { stopReason: 'cancelled' };

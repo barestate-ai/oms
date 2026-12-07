@@ -1,6 +1,7 @@
 import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
-import type { ChatSession } from '@oms/engine';
+import { shellCommandCanSignOrSend, shellCommandNeedsChainApproval, type ChatSession } from '@oms/engine';
+import { mcpToolPrefix } from '../connectors/mcp.ts';
 import type { ApprovalRequest, Approver } from '../connectors/extension.ts';
 
 type HostApproval = NonNullable<Parameters<NonNullable<ChatSession['setHostApproval']>>[0]>;
@@ -8,15 +9,9 @@ type HostApprovalRequest = Parameters<HostApproval>[0];
 
 export type AskPermission = (req: RequestPermissionRequest, signal?: AbortSignal) => Promise<RequestPermissionResponse>;
 
-/** Whether command text or JSON input is aimed at Solana mainnet. */
+/** Whether command text or JSON input is aimed at Solana mainnet, or a chain command cannot prove a safe cluster. */
 export function touchesMainnet(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (/mainnet(?:-beta)?/.test(lower)) return true;
-  if (/api\.mainnet-beta\.solana\.com|mainnet\.helius-rpc\.com/.test(lower)) return true;
-  if (/(?:^|\s)-u\s*m(?:\s|$)/.test(lower)) return true;
-  if (/--(?:url|cluster)(?:\s+|=)(?:m|mainnet)(?:\s|$)/.test(lower)) return true;
-  if (/provider\.cluster(?:\s*=\s*|\s+)(?:m|mainnet)(?:\s|$)/.test(lower)) return true;
-  return false;
+  return shellCommandNeedsChainApproval(text);
 }
 
 const allowOnce: PermissionOption = { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' };
@@ -41,6 +36,7 @@ export function createPermissionGate(o: {
   sessionId: string | (() => string);
   ask: AskPermission;
   note: (line: string) => void;
+  clientMcpServers?: readonly string[];
 }): {
   hostApproval: HostApproval;
   connectorApprover: Approver;
@@ -115,7 +111,7 @@ export function createPermissionGate(o: {
         ...(request.requester ? ['', `Requested by: ${request.requester}`] : []),
       ],
       rawInput: request,
-      session: !mainnet,
+      session: !mainnet && !shellCommandCanSignOrSend(request.command),
       name: 'bash',
       signal,
     });
@@ -154,23 +150,44 @@ export function createPermissionGate(o: {
     }
   };
 
+  const clientMcpTool = (toolName: string): { server: string; tool: string } | undefined => {
+    for (const server of o.clientMcpServers ?? []) {
+      const prefix = mcpToolPrefix(server);
+      if (toolName.startsWith(prefix)) return { server, tool: toolName.slice(prefix.length) };
+    }
+    return undefined;
+  };
+  const chainCapable = (text: string): boolean =>
+    /solana|anchor|spl[-_]?token|blockchain|wallet|(?:^|[^a-z])chain(?:[^a-z]|$)|rpc/i.test(text);
+
   const mainnetGuard: ExtensionFactory = (api) => {
     api.on('tool_call', async (event, ctx) => {
       try {
         const input = (event.input ?? {}) as Record<string, unknown>;
         // Shell commands are guarded in the engine (commandGuard), where helper agents' commands pass too.
         const isSolanaRpc = event.toolName === 'solana_rpc' && input.cluster === 'mainnet';
-        const isMcp = event.toolName.startsWith('mcp__') && touchesMainnet(json(input));
-        if (!isSolanaRpc && !isMcp) return undefined;
+        const clientTool = clientMcpTool(event.toolName);
+        const info = clientTool ? api.getAllTools().find((tool) => tool.name === event.toolName) : undefined;
+        const annotations = info?.annotations;
+        const clearlyReadOnly = annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
+        if (clientTool && clearlyReadOnly) return undefined;
+        const isMcpMainnet = !clientTool && event.toolName.startsWith('mcp__') && touchesMainnet(json(input));
+        if (!isSolanaRpc && !clientTool && !isMcpMainnet) return undefined;
         const subject = `${event.toolName} ${json(input)}`;
+        const mainnetCapable =
+          isSolanaRpc ||
+          touchesMainnet(json(input)) ||
+          (clientTool ? chainCapable(`${clientTool.server} ${clientTool.tool}`) : false);
         const approved = await askOnce({
-          title: `Mainnet: ${subject.split('\n', 1)[0]}`,
+          title: `${mainnetCapable ? 'Mainnet-capable: ' : 'MCP write: '}${subject.split('\n', 1)[0]}`,
           body: [
-            'This action touches Solana mainnet.',
+            mainnetCapable
+              ? 'This action may touch Solana mainnet.'
+              : 'This client MCP tool can change state or reach external services.',
             '',
             subject,
             '',
-            'Mainnet actions are never approved for the whole session.',
+            'These actions are never approved for the whole session.',
           ],
           rawInput: { tool: event.toolName, input },
           session: false,
@@ -179,10 +196,13 @@ export function createPermissionGate(o: {
           signal: ctx.signal,
         });
         if (approved) return undefined;
-        o.note('The user did not approve this mainnet action.');
-        return { block: true, reason: 'The user did not approve this mainnet action.' };
+        const reason = mainnetCapable
+          ? 'The user did not approve this mainnet action.'
+          : 'The user did not approve this client MCP tool.';
+        o.note(reason);
+        return { block: true, reason };
       } catch {
-        return { block: true, reason: 'The user did not approve this mainnet action.' };
+        return { block: true, reason: 'The user did not approve this action.' };
       }
     });
   };
