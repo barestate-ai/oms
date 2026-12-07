@@ -688,10 +688,3 @@ test('seatbelt write scope: entries outside the task root are refused', darwin, 
     rmSync(base, { recursive: true, force: true });
   }
 });
-
-test('seatbelt profile keeps immovable paths from being renamed or removed after the write rules', () => {
-  const lines = seatbeltProfile({ ...policy, immovable: ['/Users/dev/repos/task/target/deploy'] }).split('\n');
-  const rule = '(deny file-write-unlink (literal "/Users/dev/repos/task/target/deploy"))';
-  assert.ok(lines.indexOf(rule) > lines.indexOf('(deny file-write* (subpath "/"))'));
-  assert.ok(!seatbeltProfile(policy).includes('file-write-unlink'));
-});

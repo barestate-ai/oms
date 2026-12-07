@@ -8,6 +8,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +16,6 @@ import { homedir, tmpdir } from 'node:os';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { encodeBase58 } from '@oms/core';
 import { hostSandbox, runOnHost, type SandboxResult } from '@oms/sandbox';
 import { verifyProject, type VerifyProjectDependencies } from '../src/runtime/verify-project.ts';
 
@@ -110,7 +110,6 @@ test('verifies Anchor with a funded throwaway wallet, a local RPC and a fresh of
       'anchor',
       'test',
       '--skip-build',
-      '--skip-deploy',
       '--skip-local-validator',
       '--provider.cluster',
       'http://127.0.0.1:9876',
@@ -416,14 +415,13 @@ test('a project without a .git directory cannot grow one for a later Git operati
 });
 
 test(
-  'no project command can read a deployment keypair, and the wallet it sees is the throwaway one',
+  'tests open only the keypairs this run generated, and the wallet they see is the throwaway one',
   seatbelt,
   async (t) => {
     const f = fixture(t);
-    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-    writeFileSync(join(f.project, 'target/deploy/old-keypair.json'), 'SECRET-EXISTING-DEPLOY-KEY');
     const build = f.deps.runBuild;
     f.deps.runBuild = async (options) => {
+      mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
       writeFileSync(join(f.project, 'target/deploy/fresh-keypair.json'), 'GENERATED-BY-THIS-BUILD');
       return build(options);
     };
@@ -433,10 +431,12 @@ test(
       if (userWallet === undefined) delete process.env.ANCHOR_WALLET;
       else process.env.ANCHOR_WALLET = userWallet;
     });
+    mkdirSync(join(f.project, 'keys'));
+    writeFileSync(join(f.project, 'keys/payer-keypair.json'), 'SECRET-OTHER-KEY');
     confinedTestStep(f, t, {
       anchor: [
-        'cat target/deploy/old-keypair.json >/dev/null 2>&1; echo $? > report-old',
         'cat target/deploy/fresh-keypair.json >/dev/null 2>&1; echo $? > report-fresh',
+        'cat keys/payer-keypair.json >/dev/null 2>&1; echo $? > report-other',
         'echo "$ANCHOR_WALLET" > report-wallet',
         'exit 0',
       ].join('\n'),
@@ -444,104 +444,96 @@ test(
     const result = await verifyProject(f, f.deps);
     assert.equal(result.status, 'pass', result.errors.join('\n'));
     const report = (name: string) => readFileSync(join(f.project, `report-${name}`), 'utf8').trim();
-    assert.notEqual(report('old'), '0', 'an existing deployment keypair must be unreadable');
-    assert.notEqual(report('fresh'), '0', 'no keypair is opened to the tests, generated or not');
+    assert.equal(report('fresh'), '0', 'the keypair this build generated stays usable');
+    assert.notEqual(report('other'), '0', 'every other keypair is unreadable');
     assert.equal(report('wallet'), f.wallet);
     assert.notEqual(report('wallet'), join(homedir(), '.config/solana/id.json'));
   },
 );
 
-test(
-  'a build cannot rename, link, delete or move away an existing deployment keypair to read it under another name',
-  seatbelt,
-  async (t) => {
-    const f = fixture(t);
+test('refuses to verify a project whose target/deploy already holds a program keypair, without building', async (t) => {
+  for (const anchor of [true, false]) {
+    const f = fixture(t, anchor);
+    if (!anchor)
+      writeFileSync(
+        join(f.project, 'Cargo.toml'),
+        '[package]\nname="prog"\n[dependencies]\nsolana-program="2"\n[lib]\ncrate-type=["cdylib"]\n',
+      );
     mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-    const key = join(f.project, 'target/deploy/old-keypair.json');
-    writeFileSync(key, 'SECRET-EXISTING-DEPLOY-KEY');
-    const attempts = [
-      'mv target/deploy/old-keypair.json target/deploy/stolen.txt',
-      'ln target/deploy/old-keypair.json target/deploy/hard.txt',
-      'rm target/deploy/old-keypair.json',
-      'mv target/deploy target/moved',
-      'mv target target-moved',
-    ];
-    f.deps.runBuild = (options) =>
-      runOnHost({
-        ...options,
-        argv: [
-          'sh',
-          '-c',
-          [...attempts.map((command, i) => `${command} >/dev/null 2>&1; echo $? > target-report-${i}`), 'true'].join(
-            '; ',
-          ),
-        ],
-      });
-    assert.equal((await verifyProject(f, f.deps)).status, 'pass');
-    // Reports land beside target/, which a `target*` write scope allows.
-    for (let i = 0; i < attempts.length; i++)
-      assert.notEqual(readFileSync(join(f.project, `target-report-${i}`), 'utf8').trim(), '0', attempts[i]);
-    assert.equal(readFileSync(key, 'utf8'), 'SECRET-EXISTING-DEPLOY-KEY');
-    assert.equal(existsSync(join(f.project, 'target/deploy/stolen.txt')), false);
-    assert.equal(existsSync(join(f.project, 'target/deploy/hard.txt')), false);
-  },
-);
+    writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), 'SECRET-EXISTING-DEPLOY-KEY');
+    f.deps.runBuild = async () => assert.fail('the build must not run');
+    f.deps.createBackend = async () => assert.fail('no verifier must start');
+    const result = await verifyProject(f, f.deps);
+    assert.equal(result.status, 'fail');
+    assert.match(result.errors.join('\n'), /already holds program keypairs \(prog-keypair\.json\)/);
+    assert.match(result.diagnosis ?? '', /do not delete them/);
+  }
+});
 
-function cargoFixture(t: TestContext, binary: Buffer, key: number[] | undefined) {
+test('an existing program keypair does not block a project that supplies its own verify command', async (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.project, '.oms'));
+  writeFileSync(join(f.project, '.oms/verify.json'), JSON.stringify({ command: 'true' }));
+  mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
+  writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), 'SECRET-EXISTING-DEPLOY-KEY');
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+});
+
+test('a Cargo program is deployed with the key its own build generated', async (t) => {
   const f = fixture(t, false);
   writeFileSync(
     join(f.project, 'Cargo.toml'),
     '[package]\nname="prog"\n[dependencies]\nsolana-program="2"\n[lib]\ncrate-type=["cdylib"]\n',
   );
-  const build = f.deps.runBuild;
-  f.deps.runBuild = async (options) => {
-    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-    writeFileSync(join(f.project, 'target/deploy/prog.so'), binary);
-    if (key) writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), JSON.stringify(key));
-    return build(options);
-  };
-  return f;
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  const deploy = f.commands.find((argv) => argv.includes('deploy'))!;
+  assert.equal(deploy[deploy.indexOf('--program-id') + 1], join('target', 'deploy', 'prog-keypair.json'));
+  assert.deepEqual(f.commands.at(-1), ['cargo', 'test-sbf']);
+});
+
+/** Git control the sandbox must not be able to write however `.git` points at it. */
+async function gitControlWrite(t: TestContext, pointer: (f: ReturnType<typeof fixture>, gitdir: string) => void) {
+  const f = fixture(t);
+  const gitdir = realpathSync(mkdtempSync(join(tmpdir(), 'oms-verify-gitdir-')));
+  t.after(() => rmSync(gitdir, { recursive: true, force: true }));
+  mkdirSync(join(gitdir, 'hooks'));
+  pointer(f, gitdir);
+  mkdirSync(join(f.project, '.oms'));
+  writeFileSync(
+    join(f.project, '.oms/verify.json'),
+    JSON.stringify({ command: `echo pwned > '${gitdir}/hooks/pre-commit' 2>/dev/null; echo $? > report-hook` }),
+  );
+  confinedTestStep(f, t);
+  const result = await verifyProject(f, f.deps);
+  return { result, planted: existsSync(join(gitdir, 'hooks/pre-commit')), report: join(f.project, 'report-hook') };
 }
 
-test('deploys each built program at the address its key names, without a deploy command that reads the key', async (t) => {
-  const publicKey = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
-  const key = [...Array.from({ length: 32 }, () => 7), ...publicKey];
-  const binary = Buffer.alloc(300_000, 1);
-  const f = cargoFixture(t, binary, key);
-  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
-  const address = encodeBase58(publicKey);
-  const writes = f.rpcCalls
-    .filter(([method]) => method === 'surfnet_writeProgram')
-    .map(([, params]) => params as [string, string, number]);
-  assert.deepEqual(
-    writes.map(([id, hex, offset]) => [id, hex.length / 2, offset]),
-    [
-      [address, 262_144, 0],
-      [address, 300_000 - 262_144, 262_144],
-    ],
+test('a gitdir file bigger than 4 KiB still has its gitdir protected from the tests', seatbelt, async (t) => {
+  const { result, planted, report } = await gitControlWrite(t, (f, gitdir) =>
+    writeFileSync(join(f.project, '.git'), `gitdir: ${gitdir}\n${'# padding\n'.repeat(1000)}`),
   );
-  assert.equal(Buffer.concat(writes.map(([, hex]) => Buffer.from(hex, 'hex'))).equals(binary), true);
-  assert.deepEqual(f.commands, [
-    ['cargo', 'build-sbf'],
-    ['cargo', 'test-sbf'],
-  ]);
+  assert.equal(result.status, 'pass', result.errors.join('\n'));
+  assert.notEqual(readFileSync(report, 'utf8').trim(), '0');
+  assert.equal(planted, false);
 });
 
-test('a program the build produced without a binary or key is reported instead of tested at a made-up address', async (t) => {
-  const f = cargoFixture(t, Buffer.alloc(10, 1), undefined);
-  const result = await verifyProject(f, f.deps);
-  assert.equal(result.status, 'fail');
-  assert.match(result.errors.join('\n'), /no target\/deploy binary and keypair for prog/);
-  assert.equal(
-    f.rpcCalls.some(([method]) => method === 'surfnet_writeProgram'),
-    false,
-  );
+test('a .git that is a link to a gitdir file has the gitdir it names protected from the tests', seatbelt, async (t) => {
+  const { result, planted, report } = await gitControlWrite(t, (f, gitdir) => {
+    const pointerFile = join(gitdir, 'pointer');
+    writeFileSync(pointerFile, `gitdir: ${gitdir}\n`);
+    symlinkSync(pointerFile, join(f.project, '.git'));
+  });
+  assert.equal(result.status, 'pass', result.errors.join('\n'));
+  assert.notEqual(readFileSync(report, 'utf8').trim(), '0');
+  assert.equal(planted, false);
 });
 
-test('a .git that is a pipe cannot stall verification', { timeout: 20_000 }, async (t) => {
+test('a .git that is a pipe refuses verification instead of stalling it', { timeout: 20_000 }, async (t) => {
   const f = fixture(t);
   execFileSync('mkfifo', [join(f.project, '.git')]);
-  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /not a Git pointer file|neither a Git directory/);
 });
 
 /**
