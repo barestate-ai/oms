@@ -113,7 +113,43 @@ interface ParsedCall {
   arguments: Record<string, unknown>;
 }
 
-function parseCompletion(reply: string, tools: ToolSpec[]): { text: string; calls: ParsedCall[] } {
+const TOOL_CALL_ID_MAX = 64;
+
+function normalizeToolCallId(value: unknown, sequence: number, used: Set<string>): string {
+  const normalized =
+    typeof value === 'string'
+      ? value
+          .trim()
+          .replace(/[^A-Za-z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, TOOL_CALL_ID_MAX)
+      : '';
+  const base = normalized || `devin_call_${sequence}`;
+  let id = base;
+  for (let suffix = 2; used.has(id); suffix += 1) {
+    const end = `_${suffix}`;
+    id = `${base.slice(0, TOOL_CALL_ID_MAX - end.length)}${end}`;
+  }
+  used.add(id);
+  return id;
+}
+
+function priorToolCallIds(context: TranscriptContext): Set<string> {
+  const used = new Set<string>();
+  for (const message of context.messages) {
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type === 'toolCall') used.add(part.id);
+    }
+  }
+  return used;
+}
+
+function parseCompletion(
+  reply: string,
+  tools: ToolSpec[],
+  usedIds: Set<string>,
+): { text: string; calls: ParsedCall[] } {
   const names = new Set(tools.map((tool) => tool.name));
   const calls: ParsedCall[] = [];
   let text = '';
@@ -142,7 +178,7 @@ function parseCompletion(reply: string, tools: ToolSpec[]): { text: string; call
         !Array.isArray(parsed.arguments)
       ) {
         calls.push({
-          id: typeof parsed.id === 'string' && parsed.id ? parsed.id : `devin_call_${++sequence}`,
+          id: normalizeToolCallId(parsed.id, ++sequence, usedIds),
           name: parsed.name,
           arguments: parsed.arguments as Record<string, unknown>,
         });
@@ -294,7 +330,7 @@ export function streamDevin(
       const modelUid = resolveModelUid(model.id, model.thinkingLevelMap, options?.reasoning);
       const result = await executePrompt(prompt, modelUid, options?.signal, workspace, options?.onDevinLaunch);
       if (!result.reply) throw new Error('Devin returned an empty response');
-      const parsed = parseCompletion(result.reply, tools);
+      const parsed = parseCompletion(result.reply, tools, priorToolCallIds(context));
       if (parsed.text) {
         output.content.push({ type: 'text', text: parsed.text });
         stream.push({ type: 'text_start', contentIndex: 0, partial: output });

@@ -39,7 +39,10 @@ const model: Model<Api> = {
   thinkingLevelMap: { medium: 'swe-2-medium', high: 'swe-2-high', max: 'swe-2-max' },
 };
 
-function fakeCli(directory: string): void {
+function fakeCli(
+  directory: string,
+  reply = 'noise\n<<<OMS_REPLY_BEGIN>>>\nI will inspect it.\n<<<OMS_TOOL_CALL>>>\n{"id":"call-1","name":"read","arguments":{"path":"src/main.ts"}}\n<<<OMS_END_TOOL_CALL>>>\n<<<OMS_REPLY_END>>>',
+): void {
   const script = join(directory, 'devin');
   writeFileSync(
     script,
@@ -50,18 +53,18 @@ if(args[0]==='models'){console.log(JSON.stringify({version:'1',families:[]}));pr
 const root=require('node:path').dirname(process.argv[1]);fs.writeFileSync(root+'/captured-args',JSON.stringify(args));
 const prompt=fs.readFileSync(get('--prompt-file'),'utf8');fs.writeFileSync(root+'/captured-prompt',prompt);
 fs.writeFileSync(get('--export'),JSON.stringify({agent:{model_name:'swe-2-high'},steps:[{source:'agent',metadata:{generation_model:'swe-2-high',metrics:{input_tokens:110,output_tokens:20,cache_creation_tokens:0,cache_read_tokens:10}}}]}));
-console.log('noise\\n<<<OMS_REPLY_BEGIN>>>\\nI will inspect it.\\n<<<OMS_TOOL_CALL>>>\\n{"id":"call-1","name":"read","arguments":{"path":"src/main.ts"}}\\n<<<OMS_END_TOOL_CALL>>>\\n<<<OMS_REPLY_END>>>');`,
+console.log(${JSON.stringify(reply)});`,
     { mode: 0o700 },
   );
   chmodSync(script, 0o700);
 }
 
-async function withFakeCli(run: (directory: string) => Promise<void>): Promise<void> {
+async function withFakeCli(run: (directory: string) => Promise<void>, reply?: string): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'oms-devin-cli-test-'));
   const originalPath = process.env.PATH;
   process.env.DEVIN_CLI = join(directory, 'devin');
   clearDevinBinCache();
-  fakeCli(directory);
+  fakeCli(directory, reply);
   try {
     await run(directory);
   } finally {
@@ -121,6 +124,71 @@ test('Devin CLI transport sends full context, returns text plus structured tool 
     assert.match(prompt, /inspect the app/);
     assert.match(prompt, /"name": "read"/);
   });
+});
+
+test('Devin tool-call ids are normalized and unique across the transcript', async () => {
+  const reply = [
+    '<<<OMS_REPLY_BEGIN>>>',
+    '<<<OMS_TOOL_CALL>>>',
+    '{"id":" call-1 ","name":"read","arguments":{"path":"one.ts"}}',
+    '<<<OMS_END_TOOL_CALL>>>',
+    '<<<OMS_TOOL_CALL>>>',
+    '{"id":"call-1","name":"read","arguments":{"path":"two.ts"}}',
+    '<<<OMS_END_TOOL_CALL>>>',
+    '<<<OMS_TOOL_CALL>>>',
+    '{"id":"","name":"read","arguments":{"path":"three.ts"}}',
+    '<<<OMS_END_TOOL_CALL>>>',
+    '<<<OMS_TOOL_CALL>>>',
+    '{"id":"bad id\\ncontrol","name":"read","arguments":{"path":"four.ts"}}',
+    '<<<OMS_END_TOOL_CALL>>>',
+    '<<<OMS_REPLY_END>>>',
+  ].join('\n');
+  await withFakeCli(async () => {
+    const context = normalizeContext({
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'inspect the app', timestamp: 1 },
+        {
+          role: 'assistant',
+          timestamp: 2,
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: 'toolUse',
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: { path: 'prior.ts' } }],
+        },
+        {
+          role: 'toolResult',
+          timestamp: 3,
+          toolCallId: 'call-1',
+          toolName: 'read',
+          isError: false,
+          content: [{ type: 'text', text: 'prior result' }],
+        },
+      ],
+    } as never);
+    const events = [];
+    for await (const event of streamDevin(model, context)) events.push(event);
+    const done = events.find((event) => event.type === 'done');
+    if (done?.type !== 'done') throw new Error('missing done');
+    const calls = done.message.content.filter((part) => part.type === 'toolCall');
+    assert.deepEqual(
+      calls.map((call) => call.id),
+      ['call-1_2', 'call-1_3', 'devin_call_3', 'bad_id_control'],
+    );
+    assert.deepEqual(
+      calls.map((call) => call.arguments.path),
+      ['one.ts', 'two.ts', 'three.ts', 'four.ts'],
+    );
+  }, reply);
 });
 
 test('an already-cancelled Devin request is never launched', async () => {
