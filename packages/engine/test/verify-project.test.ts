@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -415,16 +418,11 @@ test('a project without a .git directory cannot grow one for a later Git operati
 });
 
 test(
-  'tests open only the keypairs this run generated, and the wallet they see is the throwaway one',
+  'tests open only the private throwaway key linked in for each program, and the wallet they see is the throwaway one',
   seatbelt,
   async (t) => {
     const f = fixture(t);
-    const build = f.deps.runBuild;
-    f.deps.runBuild = async (options) => {
-      mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-      writeFileSync(join(f.project, 'target/deploy/fresh-keypair.json'), 'GENERATED-BY-THIS-BUILD');
-      return build(options);
-    };
+    writeFileSync(join(f.project, 'Anchor.toml'), '[programs.localnet]\nprog = "11111111111111111111111111111111"\n');
     const userWallet = process.env.ANCHOR_WALLET;
     process.env.ANCHOR_WALLET = join(homedir(), '.config/solana/id.json');
     t.after(() => {
@@ -435,7 +433,8 @@ test(
     writeFileSync(join(f.project, 'keys/payer-keypair.json'), 'SECRET-OTHER-KEY');
     confinedTestStep(f, t, {
       anchor: [
-        'cat target/deploy/fresh-keypair.json >/dev/null 2>&1; echo $? > report-fresh',
+        'cat target/deploy/prog-keypair.json >/dev/null 2>&1; echo $? > report-linked',
+        'readlink target/deploy/prog-keypair.json > report-target',
         'cat keys/payer-keypair.json >/dev/null 2>&1; echo $? > report-other',
         'echo "$ANCHOR_WALLET" > report-wallet',
         'exit 0',
@@ -444,10 +443,13 @@ test(
     const result = await verifyProject(f, f.deps);
     assert.equal(result.status, 'pass', result.errors.join('\n'));
     const report = (name: string) => readFileSync(join(f.project, `report-${name}`), 'utf8').trim();
-    assert.equal(report('fresh'), '0', 'the keypair this build generated stays usable');
+    assert.equal(report('linked'), '0', 'the throwaway key linked in for the program is usable');
+    assert.ok(!report('target').startsWith(f.project), 'the key lives outside the checkout');
     assert.notEqual(report('other'), '0', 'every other keypair is unreadable');
     assert.equal(report('wallet'), f.wallet);
     assert.notEqual(report('wallet'), join(homedir(), '.config/solana/id.json'));
+    assert.deepEqual(readdirSync(join(f.project, 'target/deploy')), [], 'the links are gone afterwards');
+    assert.equal(existsSync(report('target')), false, 'and so is the private key');
   },
 );
 
@@ -482,49 +484,77 @@ test('an existing program keypair blocks a custom verify command too, which coul
   assert.match(result.errors.join('\n'), /already holds program keypairs/);
 });
 
-test('the throwaway keypairs a verification generated are removed, so the next one is not refused', async (t) => {
+function anchorFixture(t: TestContext) {
   const f = fixture(t);
-  const build = f.deps.runBuild;
-  f.deps.runBuild = async (options) => {
-    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-    writeFileSync(join(f.project, 'target/deploy/prog-keypair.json'), 'GENERATED-BY-THIS-BUILD');
-    writeFileSync(join(f.project, 'target/deploy/prog.so'), 'built');
-    return build(options);
-  };
+  writeFileSync(join(f.project, 'Anchor.toml'), '[programs.localnet]\nprog = "11111111111111111111111111111111"\n');
+  return f;
+}
+
+test('the throwaway keys a verification linked in are removed, so the next one is not refused', async (t) => {
+  const f = anchorFixture(t);
   for (let run = 0; run < 2; run++) {
     assert.equal((await verifyProject(f, f.deps)).status, 'pass', `run ${run}`);
-    assert.equal(existsSync(join(f.project, 'target/deploy/prog-keypair.json')), false);
-    assert.equal(readFileSync(join(f.project, 'target/deploy/prog.so'), 'utf8'), 'built');
+    assert.deepEqual(readdirSync(join(f.project, 'target/deploy')), []);
   }
 });
 
-test('cleanup removes only the keypairs the build generated, never one a developer made during the run', async (t) => {
-  const f = fixture(t);
+test('a key a developer saves during the build still exists after verify', async (t) => {
+  const f = anchorFixture(t);
+  const deploy = join(f.project, 'target/deploy');
   const build = f.deps.runBuild;
   f.deps.runBuild = async (options) => {
-    mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
-    writeFileSync(join(f.project, 'target/deploy/built-keypair.json'), 'GENERATED-BY-THIS-BUILD');
+    // Atomic save over the program's key, a save in place through it, and a key for a program verify did not name.
+    writeFileSync(join(deploy, 'saved.tmp'), 'DEV-KEY-ATOMIC');
+    renameSync(join(deploy, 'saved.tmp'), join(deploy, 'prog-keypair.json'));
+    writeFileSync(join(deploy, 'other-keypair.json'), 'DEV-KEY-OTHER');
     return build(options);
   };
-  const createBackend = f.deps.createBackend;
-  f.deps.createBackend = async (...args) => {
-    const backend = await createBackend(...args);
-    return {
-      ...backend,
-      sandbox: {
-        async run(argv, opts) {
-          writeFileSync(join(f.project, 'target/deploy/mine-keypair.json'), 'DEVELOPER-KEY');
-          return backend.sandbox.run(argv, opts);
-        },
-      },
-    };
-  };
   assert.equal((await verifyProject(f, f.deps)).status, 'pass');
-  assert.equal(existsSync(join(f.project, 'target/deploy/built-keypair.json')), false);
-  assert.equal(readFileSync(join(f.project, 'target/deploy/mine-keypair.json'), 'utf8'), 'DEVELOPER-KEY');
+  assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
+  assert.equal(readFileSync(join(deploy, 'other-keypair.json'), 'utf8'), 'DEV-KEY-OTHER');
 });
 
-test('a Cargo program is deployed with the key its own build generated', async (t) => {
+test('a developer key saved over a program key during the build is not opened to the tests', seatbelt, async (t) => {
+  const f = anchorFixture(t);
+  const deploy = join(f.project, 'target/deploy');
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    writeFileSync(join(deploy, 'saved.tmp'), 'DEV-KEY-ATOMIC');
+    renameSync(join(deploy, 'saved.tmp'), join(deploy, 'prog-keypair.json'));
+    return build(options);
+  };
+  confinedTestStep(f, t, { anchor: 'cat target/deploy/prog-keypair.json >/dev/null 2>&1; echo $? > report-dev' });
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  assert.notEqual(readFileSync(join(f.project, 'report-dev'), 'utf8').trim(), '0');
+  assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
+});
+
+test('a key a developer writes in place through the linked throwaway is kept as a file', async (t) => {
+  const f = anchorFixture(t);
+  const key = join(f.project, 'target/deploy/prog-keypair.json');
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    writeFileSync(key, 'DEV-KEY-IN-PLACE');
+    return build(options);
+  };
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  assert.equal(lstatSync(key).isSymbolicLink(), false);
+  assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
+});
+
+test('a key that already exists is never replaced by a throwaway link', async (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    join(f.project, 'Cargo.toml'),
+    '[package]\nname="prog"\n[dependencies]\nsolana-program="2"\n[lib]\ncrate-type=["cdylib"]\n',
+  );
+  mkdirSync(join(f.project, 'target/deploy'), { recursive: true });
+  symlinkSync('/nonexistent-dev-key', join(f.project, 'target/deploy/prog-keypair.json'));
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  assert.equal(readlinkSync(join(f.project, 'target/deploy/prog-keypair.json')), '/nonexistent-dev-key');
+});
+
+test('a Cargo program is deployed with the private throwaway key linked in as its program key', async (t) => {
   const f = fixture(t, false);
   writeFileSync(
     join(f.project, 'Cargo.toml'),
