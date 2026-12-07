@@ -71,7 +71,7 @@ node bench/src/run.ts report --out-root ./runs
 
 ## Inkling 2 Mini on Tinker
 
-`oms3-web:inkling-2-mini` uses Tinker's OpenAI-compatible endpoint with the free-tier model id `thinkingmachines/Inkling-2-Mini:peft:65536:free` (64K context, rate limited). Set `TINKER_API_KEY` before starting the cell. `INKLING_BASE_URL` and `INKLING_API_KEY` remain available only for a compatible self-hosted endpoint. Free-tier sampling is not token-billed, but positive-token accounting rates are placeholders in OMS's internal ledger; do not read them as Tinker spend.
+`oms3-web:inkling-2-mini` uses Tinker's OpenAI-compatible endpoint with the free-tier model id `thinkingmachines/Inkling-2-Mini:peft:65536:free` (64K context, rate limited). Set `TINKER_API_KEY` before starting the cell. Setting `INKLING_BASE_URL` requires a separate `INKLING_API_KEY`; the runner never sends the Tinker key to that override. OMS meters tokens but records zero spend for the official free-tier route. Other endpoints retain placeholder rates, not actual spend.
 
 ## How scoring works
 

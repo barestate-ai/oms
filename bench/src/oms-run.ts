@@ -6,7 +6,7 @@ import { omsBase, parseRunRecord, registerOmsCatalog, SEARCH_BACKENDS, type RunR
 import type { ContenderModel } from './contenders.ts';
 import type { CodexCredential } from './subscription.ts';
 import { parseContender } from './matrix.ts';
-import { INKLING_PROVIDER, isInklingModel, registerInklingProvider } from './inkling.ts';
+import { isInklingModel, registerInklingProvider, TINKER_BASE_URL } from './inkling.ts';
 import { runHarnessCommand } from '@oms/cli';
 
 export interface OmsContenderRun {
@@ -162,7 +162,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       [
         '--headless',
         ...o.args,
-        '--subscription-spend-exempt',
+        ...(inkling ? [] : ['--subscription-spend-exempt']),
         '--provider',
         model.provider,
         '--model',
@@ -170,7 +170,10 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         '--json-out',
         headlessOut,
       ],
-      { modelRuntime: runtime, maxNoProgressTurns: Number.POSITIVE_INFINITY },
+      {
+        modelRuntime: runtime,
+        ...(inkling ? { maxNoProgressTurns: Number.POSITIVE_INFINITY, useProviderContextWindow: true } : {}),
+      },
     ).finally(() => {
       delete process.env.OMS_CLAUDE_CODE_HOME;
     });
@@ -178,7 +181,11 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       ...JSON.parse(readFileSync(headlessOut, 'utf8')),
       contender: o.contender,
       runIndex: o.runIndex,
-      funding: o.selection.provider === INKLING_PROVIDER ? 'allowance' : 'subscription',
+      funding: inkling
+        ? 'baseUrl' in model && model.baseUrl === TINKER_BASE_URL
+          ? 'allowance'
+          : 'api'
+        : 'subscription',
       ...stamp,
     });
     mkdirSync(dirname(o.jsonOut), { recursive: true, mode: 0o700 });

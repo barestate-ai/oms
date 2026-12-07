@@ -53,6 +53,7 @@ import {
   normalizePiUsage,
   enforceCachePolicy,
   isClaudeCodeModel,
+  isTinkerInklingFreeRoute,
 } from '@oms/core/usage';
 import type { DispatchAllocator } from '@oms/core/dispatch';
 import {
@@ -481,6 +482,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     let capRefused = false;
     // The provider answered 4xx before streaming anything: it did no work, so nothing was charged.
     let rejection: string | undefined;
+    let responseStatus: number | undefined;
     const releaseRejected = (): boolean => {
       if (!rejection || !dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -679,6 +681,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               throw new Error('metered transport refused another request');
             const signal = init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
             const response = await fetchRequest(input, { ...init, signal, redirect: 'error' });
+            responseStatus = response.status;
             if (isRejectionStatus(response.status)) {
               const text = await Promise.race([
                 response
@@ -866,6 +869,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             }
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
             const released = !observedSettled && uncertain();
+            if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
+              failed('Tinker usage limit was reached. Try again after the limit resets.');
+              return;
+            }
             failed(
               observedSettled
                 ? 'The provider request failed after reporting its usage; that usage was counted.'

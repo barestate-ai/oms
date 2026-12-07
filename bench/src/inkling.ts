@@ -1,43 +1,43 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { TINKER_INKLING_FREE_ROUTE } from '@oms/core/usage';
 import type { ContenderModel } from './contenders.ts';
 
-export const INKLING_PROVIDER = 'tinker-inkling';
-export const INKLING_MODEL_ID = 'thinkingmachines/Inkling-2-Mini:peft:65536:free';
-export const TINKER_BASE_URL = 'https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1';
+export const { provider: INKLING_PROVIDER, id: INKLING_MODEL_ID, baseUrl: TINKER_BASE_URL } = TINKER_INKLING_FREE_ROUTE;
 export const INKLING_CELL = 'oms3-web:inkling-2-mini';
 
 export const INKLING_MODEL: ContenderModel = {
   provider: INKLING_PROVIDER,
   id: INKLING_MODEL_ID,
   name: 'Inkling 2 Mini (Tinker free tier)',
-  api: 'openai-completions',
+  api: TINKER_INKLING_FREE_ROUTE.api,
   reasoning: true,
   compat: {
     supportsStore: false,
     supportsDeveloperRole: false,
     supportsReasoningEffort: false,
-    maxTokensField: 'max_tokens',
+    maxTokensField: 'max_completion_tokens',
     supportsLongCacheRetention: false,
   },
   contextWindow: 65_536,
   maxTokens: 32_768,
-  // Tinkering free-tier usage is rate limited rather than token billed; these minimal positive rates only keep OMS accounting well-formed.
-  cost: { input: 0.001, output: 0.001, cacheRead: 0.0001, cacheWrite: 0.001 },
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
 export function inklingEndpoint(env: NodeJS.ProcessEnv = process.env): { baseUrl: string; apiKey: string } {
-  const raw = env.INKLING_BASE_URL?.trim() || TINKER_BASE_URL;
+  const override = env.INKLING_BASE_URL?.trim();
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(override || TINKER_BASE_URL);
   } catch {
     throw new Error('INKLING_BASE_URL must be a valid URL');
   }
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname.replace(/^\[|\]$/g, ''));
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))
     throw new Error('INKLING_BASE_URL must use https, except on loopback');
-  const apiKey = env.INKLING_API_KEY?.trim() || env.TINKER_API_KEY?.trim();
-  if (!apiKey) throw new Error('TINKER_API_KEY is required (or INKLING_API_KEY for a self-hosted endpoint)');
+  if (url.username || url.password) throw new Error('INKLING_BASE_URL must not contain userinfo');
+  const keyVariable = override ? 'INKLING_API_KEY' : 'TINKER_API_KEY';
+  const apiKey = env[keyVariable]?.trim();
+  if (!apiKey) throw new Error(`${keyVariable} is required`);
   const path = url.pathname.replace(/\/+$/, '');
   if (!path.endsWith('/v1')) url.pathname = `${path}/v1`;
   url.hash = '';
@@ -47,12 +47,13 @@ export function inklingEndpoint(env: NodeJS.ProcessEnv = process.env): { baseUrl
 
 export function registerInklingProvider(runtime: ModelRuntime, env: NodeJS.ProcessEnv = process.env): void {
   const endpoint = inklingEndpoint(env);
+  const official = endpoint.baseUrl === TINKER_BASE_URL;
   runtime.registerProvider(INKLING_PROVIDER, {
     name: INKLING_MODEL.name,
     baseUrl: endpoint.baseUrl,
     apiKey: endpoint.apiKey,
     authHeader: true,
-    api: 'openai-completions',
+    api: INKLING_MODEL.api,
     models: [
       {
         type: 'chat',
@@ -61,9 +62,9 @@ export function registerInklingProvider(runtime: ModelRuntime, env: NodeJS.Proce
         api: INKLING_MODEL.api,
         reasoning: INKLING_MODEL.reasoning,
         ...(INKLING_MODEL.thinkingLevelMap ? { thinkingLevelMap: INKLING_MODEL.thinkingLevelMap } : {}),
-        ...(INKLING_MODEL.compat ? { compat: INKLING_MODEL.compat } : {}),
+        compat: official ? INKLING_MODEL.compat : { ...INKLING_MODEL.compat, maxTokensField: 'max_tokens' },
         input: ['text'],
-        cost: INKLING_MODEL.cost,
+        cost: official ? INKLING_MODEL.cost : { input: 0.001, output: 0.001, cacheRead: 0.0001, cacheWrite: 0.001 },
         contextWindow: INKLING_MODEL.contextWindow,
         maxTokens: INKLING_MODEL.maxTokens,
       },
@@ -71,4 +72,5 @@ export function registerInklingProvider(runtime: ModelRuntime, env: NodeJS.Proce
   });
 }
 
-export const isInklingModel = (model: { provider: string }) => model.provider === INKLING_PROVIDER;
+export const isInklingModel = (model: { provider: string; id: string }) =>
+  model.provider === INKLING_PROVIDER && model.id === INKLING_MODEL_ID;

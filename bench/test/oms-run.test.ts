@@ -103,6 +103,11 @@ test('the OMS usage-limit detector reads assistant provider errors, not ordinary
     `${JSON.stringify({ type: 'message', message: { role: 'assistant', errorMessage: 'tinker is rate limiting requests' } })}\n`,
   );
   assert.equal(transcriptHitUsageLimit(hit), true);
+  writeFileSync(
+    hit,
+    `${JSON.stringify({ type: 'message', message: { role: 'assistant', errorMessage: 'Tinker usage limit was reached. Try again after the limit resets.' } })}\n`,
+  );
+  assert.equal(transcriptHitUsageLimit(hit), true);
   const recovered = join(dir, 'recovered.jsonl');
   writeFileSync(
     recovered,
