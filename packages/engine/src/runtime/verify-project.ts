@@ -764,24 +764,50 @@ export async function verifyProject(
     const message = signal.reason instanceof Error ? signal.reason.message : 'Verification interrupted.';
     outcome = result('fail', signal.aborted ? [message] : [detail], noDiagnosis);
   } finally {
+    const cleanupErrors: string[] = [];
     try {
       await backend?.dispose();
-    } finally {
-      const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false, preserved: [] };
-      if (keyDir && !released.retained) await rm(keyDir, { recursive: true, force: true });
-      if (temp) await rm(temp, { recursive: true, force: true });
-      const notices: string[] = [];
-      if (released.preserved.length)
-        notices.push(
-          `A program key saved during verification was preserved as a regular file at ${released.preserved.join(', ')}.`,
-        );
-      if (released.retained && keyDir)
-        notices.push(
-          `A program key saved during verification could not be moved into the project; its private copy is kept at ${keyDir} so nothing is lost.`,
-        );
-      if (notices.length) outcome = { ...outcome, errors: [...outcome.errors, ...notices] };
+    } catch (error) {
+      cleanupErrors.push(
+        `Cleanup after verification failed: ${clean(error instanceof Error ? error.message : String(error))}`,
+      );
     }
+    let released: { retained: boolean; preserved: string[] };
+    try {
+      released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false, preserved: [] };
+    } catch (error) {
+      released = { retained: true, preserved: [] };
+      cleanupErrors.push(
+        `Program key cleanup failed: ${clean(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    try {
+      if (keyDir && !released.retained) await rm(keyDir, { recursive: true, force: true });
+    } catch (error) {
+      cleanupErrors.push(
+        `Program key staging cleanup failed: ${clean(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    try {
+      if (temp) await rm(temp, { recursive: true, force: true });
+    } catch (error) {
+      cleanupErrors.push(
+        `Verification work cleanup failed: ${clean(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    const notices: string[] = [];
+    if (released.preserved.length)
+      notices.push(
+        `A program key saved during verification was preserved as a regular file at ${released.preserved.join(', ')}.`,
+      );
+    if (released.retained && keyDir)
+      notices.push(
+        `A program key saved during verification could not be moved into place; its private copy is kept at ${keyDir} so nothing is lost.`,
+      );
+    if (cleanupErrors.length || notices.length)
+      outcome = { ...outcome, errors: [...outcome.errors, ...cleanupErrors, ...notices] };
     clearTimeout(timer);
   }
+
   return outcome;
 }
