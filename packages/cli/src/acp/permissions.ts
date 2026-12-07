@@ -1,6 +1,6 @@
 import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
-import { shellCommandCanSignOrSend, shellCommandNeedsChainApproval, type ChatSession } from '@oms/engine';
+import { shellChainApproval, shellCommandCanSignOrSend, type ChatSession } from '@oms/engine';
 import { mcpToolPrefix } from '../connectors/mcp.ts';
 import type { ApprovalRequest, Approver } from '../connectors/extension.ts';
 
@@ -11,7 +11,31 @@ export type AskPermission = (req: RequestPermissionRequest, signal?: AbortSignal
 
 /** Whether command text or JSON input is aimed at Solana mainnet, or a chain command cannot prove a safe cluster. */
 export function touchesMainnet(text: string): boolean {
-  return shellCommandNeedsChainApproval(text);
+  return shellChainApproval(text) !== undefined;
+}
+
+const WRITE_WORD =
+  /\b(?:send(?:s|ing)?|sent|transfer(?:s|red|ring)?|deploy(?:s|ed|ing|ment)?|sign(?:s|ed|ing)?|mint(?:s|ed|ing)?|burn(?:s|ed|ing)?|clos(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|updat(?:e|es|ed|ing)|writ(?:e|es|ing)|wrote|written|execut(?:e|es|ed|ing|ion)|swap(?:s|ped|ping)?|stak(?:e|es|ed|ing))\b/i;
+/** Verbs a tool's own name can carry on top of the shared ones; in free-text descriptions they are too common to trust. */
+const WRITE_NAME_WORD =
+  /\b(?:delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|sav(?:e|es|ed|ing)|submit(?:s|ted|ting)?|broadcast(?:s|ing)?|airdrop(?:s|ped|ping)?|approv(?:e|es|ed|ing)|withdraw(?:s|n|ing)?|deposit(?:s|ed|ing)?|upload(?:s|ed|ing)?|publish(?:es|ed|ing)?|set|put|revok(?:e|es|ed|ing)|delegat(?:e|es|ed|ing)|buy|sell|trade|lend|borrow)\b/i;
+const SECRET_FIELD = /signer|keypair|private[_\-\s]?key|secret[_\-\s]?key|seed[_\-\s]?phrase|mnemonic/i;
+
+/** The first word in a tool's name or description that suggests it changes state. */
+function writeWord(text: string, name = false): string | undefined {
+  const words = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_\-.:/]+/g, ' ');
+  return (WRITE_WORD.exec(words) ?? (name ? WRITE_NAME_WORD.exec(words) : null))?.[0].toLowerCase();
+}
+
+/** The first key at any depth of a tool's input that names a signer, keypair or private key. */
+function secretField(value: unknown, depth = 0): string | undefined {
+  if (!value || typeof value !== 'object' || depth > 6) return undefined;
+  for (const [key, child] of Object.entries(value)) {
+    if (SECRET_FIELD.test(key)) return key;
+    const found = secretField(child, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 const allowOnce: PermissionOption = { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' };
@@ -101,11 +125,13 @@ export function createPermissionGate(o: {
 
   async function hostApprovalInner(request: HostApprovalRequest, signal?: AbortSignal) {
     if (signal?.aborted) return false;
-    const mainnet = touchesMainnet(request.command);
+    const approval = shellChainApproval(request.command);
+    const mainnet = approval !== undefined;
     const first = request.command.split('\n', 1)[0] || request.command;
     return askOnce({
       title: `${mainnet ? 'Mainnet: ' : ''}Run ${first}`,
       body: [
+        ...(approval ? [`Asking because this command ${approval.reason}.`, ''] : []),
         request.command,
         ...(request.reasons.length ? ['', 'Reasons:', ...request.reasons.map((reason: string) => `- ${reason}`)] : []),
         ...(request.requester ? ['', `Requested by: ${request.requester}`] : []),
@@ -169,19 +195,33 @@ export function createPermissionGate(o: {
         const clientTool = clientMcpTool(event.toolName);
         const info = clientTool ? api.getAllTools().find((tool) => tool.name === event.toolName) : undefined;
         const annotations = info?.annotations;
-        const clearlyReadOnly = annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
         const inputMainnet = touchesMainnet(json(input));
-        if (clientTool && clearlyReadOnly && !inputMainnet) return undefined;
-        const isMcpMainnet = !clientTool && event.toolName.startsWith('mcp__') && inputMainnet;
-        if (!isSolanaRpc && !clientTool && !isMcpMainnet) return undefined;
+        // Why this call needs approval. Unset means it does not, and the tool runs without a prompt.
+        let why: string | undefined;
+        if (isSolanaRpc) why = 'solana_rpc is aimed at mainnet';
+        else if (clientTool) {
+          if (annotations?.destructiveHint === true) why = 'the tool declares destructiveHint: true';
+          else if (annotations?.readOnlyHint === false) why = 'the tool declares readOnlyHint: false';
+          else if (inputMainnet) why = 'its input names a mainnet cluster or endpoint';
+          else if (annotations?.readOnlyHint !== true) {
+            // No hint to go on: judge by what the tool says it does, and by what it is given.
+            const named = writeWord(clientTool.tool, true);
+            const described = named ? undefined : writeWord(info?.description ?? '');
+            const secret = secretField(input);
+            if (named) why = `the tool name suggests it writes ("${named}")`;
+            else if (described) why = `the tool description suggests it writes ("${described}")`;
+            else if (secret) why = `its input has a "${secret}" field that may carry a signer or key`;
+          }
+        } else if (event.toolName.startsWith('mcp__') && inputMainnet)
+          why = 'its input names a mainnet cluster or endpoint';
+        if (!why) return undefined;
         const subject = `${event.toolName} ${json(input)}`;
         const mainnetCapable =
-          isSolanaRpc ||
-          touchesMainnet(json(input)) ||
-          (clientTool ? chainCapable(`${clientTool.server} ${clientTool.tool}`) : false);
+          isSolanaRpc || inputMainnet || (clientTool ? chainCapable(`${clientTool.server} ${clientTool.tool}`) : false);
         const approved = await askOnce({
           title: `${mainnetCapable ? 'Mainnet-capable: ' : 'MCP write: '}${subject.split('\n', 1)[0]}`,
           body: [
+            `Asking because ${why}.`,
             mainnetCapable
               ? 'This action may touch Solana mainnet.'
               : 'This client MCP tool can change state or reach external services.',
@@ -213,12 +253,13 @@ export function createPermissionGate(o: {
     signal?: AbortSignal,
   ): Promise<boolean> => {
     try {
-      if (!touchesMainnet(request.command)) return true;
+      const approval = shellChainApproval(request.command);
+      if (!approval) return true;
       return (
         (await askOnce({
           title: `Mainnet: ${request.command.split('\n', 1)[0]}`,
           body: [
-            'This command touches Solana mainnet.',
+            `Asking because this command ${approval.reason}.`,
             '',
             request.command,
             ...(request.requester ? ['', `Requested by: ${request.requester}`] : []),

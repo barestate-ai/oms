@@ -6,7 +6,11 @@ export * from './trace-extension.ts';
 export * from './verifier.ts';
 export * from './workspace/index.ts';
 export { privateDirectory } from './workspace/storage.ts';
-export { shellCommandCanSignOrSend, shellCommandNeedsChainApproval } from './runtime/host-approval.ts';
+export {
+  shellChainApproval,
+  shellCommandCanSignOrSend,
+  shellCommandNeedsChainApproval,
+} from './runtime/host-approval.ts';
 export { assertWritable } from './runtime/sandbox-tools.ts';
 export * from './runtime/session.ts';
 export * from './runtime/verifier-backend.ts';
