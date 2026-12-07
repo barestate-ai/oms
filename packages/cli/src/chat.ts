@@ -7,11 +7,13 @@ import {
   scratchNotice,
   type ChatFolder,
   type HarnessEnvironment,
+  workspaceGitIdentity,
 } from '@oms/engine';
 import { coAuthorTrailerSetting, webSetting } from './interactive.ts';
 import type { LaunchOptions } from './harness.ts';
 import { createConnectors } from './connectors/runtime.ts';
 import { createSyncTool, SYNC_TOOL } from './remote/sync-tool.ts';
+import { createCommitAttribution } from './remote/attribution.ts';
 import { chooseLocalAction } from './ownership.ts';
 import { connectorStatusChips } from './tui/connectors.ts';
 import { runOmsInterface } from './tui/interface.ts';
@@ -73,6 +75,7 @@ export async function runInteractiveChat(o: ChatLaunch): Promise<void> {
   connectors.recordLaunch();
   // Offered to the agent only while the session is shared with someone.
   const syncTool = createSyncTool();
+  const attribution = createCommitAttribution(workspaceGitIdentity(folder.path));
   const chat = await (o.start ?? createChatSession)({
     folder,
     stateRoot: o.stateRoot,
@@ -82,6 +85,7 @@ export async function runInteractiveChat(o: ChatLaunch): Promise<void> {
     executionMode: o.launch.executionMode,
     web: { enabled: o.web !== false && webSetting(o.stateRoot) === 'on' },
     coAuthorTrailer: coAuthorTrailerSetting(o.stateRoot) === 'on',
+    commitAttribution: attribution.source,
     ...(o.yolo ? { yolo: true } : {}),
     extensions: [...connectors.extensions, syncTool.extension],
     extensionTools: [...connectors.extensionTools, SYNC_TOOL],
@@ -101,6 +105,7 @@ export async function runInteractiveChat(o: ChatLaunch): Promise<void> {
       ...interfacePreferences(o.stateRoot),
       connectors,
       syncTool,
+      attribution,
       statusChips: () => connectorStatusChips(connectors),
       view: 'harness',
       ...(notes.length ? { startNote: notes.join('\n') } : {}),

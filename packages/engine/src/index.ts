@@ -29,6 +29,7 @@ export { createOmsAccountControls } from './runtime/oms-account.ts';
 export type { OmsAccountControls, OmsAccountSnapshot, AccountInteraction } from './runtime/oms-account.ts';
 export { recoverHarnessWorkspace } from './runtime/recovery.ts';
 export { omsCommand } from './runtime/cli-command.ts';
+export { workspaceGitIdentity, type CommitAttribution, type WorkspaceGitIdentity } from './runtime/git-identity.ts';
 export { resolveChatFolder, scratchNotice, type ChatFolder } from './runtime/chat-folder.ts';
 export {
   ChatBusyError,

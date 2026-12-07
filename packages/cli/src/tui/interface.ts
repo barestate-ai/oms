@@ -98,6 +98,8 @@ import {
 } from './transcript.ts';
 import { nativeChatDisplayHistory } from './claude-chat.ts';
 import { createRemoteHost, type RemoteHost } from './remote-commands.ts';
+import type { Person } from '../remote/server.ts';
+import type { CommitAttributionTracker } from '../remote/attribution.ts';
 import type { SyncTool } from '../remote/sync-tool.ts';
 import type { CommandOutput, Prepared } from './prepared.ts';
 import { sessionLabel } from './inspect-commands.ts';
@@ -574,6 +576,8 @@ export async function runOmsInterface(
     connectors?: Connectors;
     /** The agent's tool for syncing a shared session; the interface says what a call does. */
     syncTool?: SyncTool;
+    /** Shared-session commit attribution; undefined behaves as the host alone. */
+    attribution?: CommitAttributionTracker;
     /** Opens a sign-in page or a clicked link: false when it was not tried. The browser by default. */
     openUrl?: (url: string, failed: () => void) => boolean;
     /** Writes copied text. The system clipboard by default. */
@@ -1693,6 +1697,7 @@ export async function runOmsInterface(
     }
     const current = (goal = newGoal(text, check));
     begin('agent', draft, async (signal) => {
+      options.attribution?.sent(undefined);
       await runGoalLoop({
         goal: current,
         signal,
@@ -1843,7 +1848,7 @@ export async function runOmsInterface(
     ask(draft, draft);
   }
   /** The user's next message to the agent, from the composer or a command such as /team. */
-  function ask(text: string, composerDraft: string | undefined): void {
+  function ask(text: string, composerDraft: string | undefined, speaker?: Person | null): void {
     if (!hasModelConfiguration(harness.session.model)) {
       setNotice(NO_MODEL);
       return;
@@ -1859,6 +1864,7 @@ export async function runOmsInterface(
     // The user sent something: show where it goes, even after scrolling up from the composer.
     transcript.scrollToEnd();
     begin('agent', composerDraft, async () => {
+      if (speaker !== null) options.attribution?.sent(speaker);
       await harness.session.prompt(text, { expandPromptTemplates: false });
     });
   }
@@ -2299,11 +2305,11 @@ export async function runOmsInterface(
     harness,
     conversation,
     busy,
-    send(text) {
+    send(text, from) {
       if (closing) return 'The session is closing.';
       if (busy()) return 'Still working. Wait for it to finish, or stop it.';
       if (!hasModelConfiguration(harness.session.model)) return 'No model is set up in the terminal yet.';
-      ask(text, undefined);
+      ask(text, undefined, from);
       return undefined;
     },
     cancel,
@@ -2321,6 +2327,7 @@ export async function runOmsInterface(
     toast,
     render: requestRender,
     syncTool: options.syncTool,
+    attribution: options.attribution,
   });
   harness.setHostApproval?.((request, signal) => {
     if (closing) return Promise.resolve(false);
