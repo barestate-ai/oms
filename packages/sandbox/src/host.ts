@@ -202,6 +202,39 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
   }
   o.signal?.throwIfAborted();
   const { home, cleanup } = acquireHostRun(o, root);
+  if (o.launch) {
+    const env = hostEnvironment({ HOME: o.unsandboxed ? homedir() : home, ...o.env });
+    const argv = hostArgv(o, root, home, env, o.argv);
+    const outputByteLimit = o.stdoutLimitBytes ?? 1024 * 1024;
+    try {
+      const launched = await o.launch({
+        argv,
+        cwd,
+        env: env as Record<string, string>,
+        timeoutMs: o.timeoutMs,
+        signal: o.signal,
+        onOutput: o.onOutput ? (chunk) => o.onOutput?.(Buffer.from(chunk)) : undefined,
+        outputByteLimit,
+      });
+      let output = Buffer.from(launched.output, 'utf8');
+      let truncated = launched.truncated;
+      if (output.length > outputByteLimit) {
+        output = output.subarray(0, outputByteLimit);
+        truncated = true;
+      }
+      const timedOut = launched.timedOut === true;
+      return {
+        exitCode: timedOut ? 124 : (launched.exitCode ?? 127),
+        stdout: output.toString('utf8'),
+        stderr: '',
+        truncated,
+        timedOut,
+        cancelled: o.signal?.aborted === true,
+      };
+    } finally {
+      cleanup();
+    }
+  }
   return new Promise<SandboxResult>((resolve, reject) => {
     const env = hostEnvironment({ HOME: o.unsandboxed ? homedir() : home, ...o.env });
     const argv = hostArgv(o, root, home, env, o.argv);

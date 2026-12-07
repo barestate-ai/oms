@@ -135,6 +135,28 @@ Run `oms` in a project folder and chat. The agent reads and edits that folder in
 
 Switch to the editor with `/workbench` when you want the files and a shell in front of you, and back with `/harness`.
 
+## Use OMS in your editor (ACP)
+
+`oms acp` runs OMS as an Agent Client Protocol agent, so an ACP editor can use the same session, tools and guardrails.
+
+In Zed, add a custom agent to `settings.json` (`agent: open settings` → External Agents → Add Custom Agent):
+
+```json
+{
+  "agent_servers": {
+    "OMS": {
+      "type": "custom",
+      "command": "oms",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Then start an OMS thread from the Agent Panel. Zed's [external agent docs](https://zed.dev/docs/ai/external-agents) cover custom agents; `dev: open acp logs` shows the protocol log when something goes wrong. JetBrains and other ACP clients use the same command: `oms acp`.
+
+Set up a model first: run `oms` once, then `/connect` and `/model`. The editor's "Sign in to Oh My Sol" signs in your Oh My Sol account, as `oms login` does. Slash commands are available in the editor. Every command OMS would ask about in the terminal asks in the editor too; anything touching mainnet always asks and is never "always allowed". MCP servers configured by the editor are added next to OMS's own tools.
+
 ## Bring your own model
 
 | Access you have | Connect in OMS |

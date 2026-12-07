@@ -2,6 +2,7 @@
 
 ## 0.1.5
 
+- `oms acp` runs OMS as an Agent Client Protocol agent, so Zed, JetBrains and other ACP editors can use it. Editor terminals, file access, permission prompts, client MCP servers and saved-session loading all work through the protocol.
 - Sign-in pages open in your browser by themselves: `/connect` sign-ins, hosted connectors and GitHub in `/connectors`. Over SSH they are shown to copy instead.
 - Dragging over text copies it in the composer, panels, the workbench editor, terminal and problems as well as the conversation. A wrapped link or command copies whole, and code keeps its indentation. A click on a web address opens it; a link whose text hides its address shows the address first.
 - The composer takes shell editing keys: Alt+arrows and Alt+B/F move a word, Alt+Backspace and Ctrl+W delete one, Ctrl+U and Ctrl+E work on the line, and Ctrl+J adds a line. Pasted terminal colors are dropped, and an approval card that comes up while you type no longer takes your next letter as its answer.

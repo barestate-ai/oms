@@ -13,6 +13,7 @@ import {
   hostSandbox,
   recoverTaskExecutionResources,
   requirePinnedImage,
+  type HostRunOptions,
   type MountPlan,
   type RunInSandboxOptions,
   type SandboxSession,
@@ -62,6 +63,8 @@ export interface CommandTiming {
   argv: string[];
   signal: AbortSignal;
   timeoutMs: number;
+  /** Host backend only: trusted editor terminal launch. Docker ignores it. */
+  launch?: HostRunOptions['launch'];
 }
 
 /** What one verifier command needs; the backend builds the run options and mounts from it. */
@@ -345,8 +348,8 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
     notice: () => undefined,
     toolText: () => ({ guideline: 'Host paths and credentials are unavailable.' }),
 
-    runOptions: (spec, run) => ({ ...toolRun(spec), ...run }),
-    installOptions: (spec, run) => ({
+    runOptions: (spec, { launch: _launch, ...run }) => ({ ...toolRun(spec), ...run }),
+    installOptions: (spec, { launch: _launch, ...run }) => ({
       ...toolRun(spec),
       ...run,
       phase: 'install',

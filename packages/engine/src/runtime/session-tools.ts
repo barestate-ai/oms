@@ -74,6 +74,7 @@ export function createSessionTools(
     surfpool: backend.surfpoolPath(environment),
     commitAttribution: options.commitAttribution ?? staticCommitAttribution(gitIdentity),
     outputMode: options.outputMode,
+    clientIo: options.clientIo,
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
   });

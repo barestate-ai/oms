@@ -15,6 +15,9 @@ export type {
   HarnessTaskDefinition,
   HarnessVerification,
   OmsSession,
+  ClientIo,
+  ClientLaunch,
+  ClientLaunchResult,
 } from './session-types.ts';
 export { parseHarnessTaskDefinition, prepareHarnessTask } from './task-definition.ts';
 export { coAuthorTrailerHint, CO_AUTHOR_TRAILER, knowledgeHint, omsSystemPrompt } from './system-prompt.ts';

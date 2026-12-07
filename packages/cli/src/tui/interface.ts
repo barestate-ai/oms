@@ -27,7 +27,7 @@ import {
 } from '@earendil-works/pi-tui';
 import { LAYOUT_NODE } from '@earendil-works/pi-tui/dist/layout-node.js';
 import { getLayoutBoxesAt, getScrollViewBox } from '@earendil-works/pi-tui/dist/layout.js';
-import type { OmsSession } from '@oms/engine';
+import { shellCommandCanSignOrSend, type OmsSession } from '@oms/engine';
 import { createFileEditorPane, type EditorClipboard } from './file-editor.ts';
 import { MAX_DOCUMENT_BYTES } from './document.ts';
 import {
@@ -2287,7 +2287,7 @@ export async function runOmsInterface(
     ...(request.requester ? { requester: request.requester } : {}),
     reasons: request.reasons,
     command: request.command,
-    session: harness.kind === 'chat',
+    session: harness.kind === 'chat' && !shellCommandCanSignOrSend(request.command),
   });
   /** Ask on the card, and leave one line in the conversation saying what was decided. */
   const askApproval = (entry: ApprovalEntry & { subject: string }): Promise<Answer> => {
@@ -2340,7 +2340,7 @@ export async function runOmsInterface(
       text: `Allow host command? ${request.reasons.join(', ')}\n${request.command}`,
       card: hostApprovalCard(request),
       subject: request.command,
-      session: harness.kind === 'chat',
+      session: harness.kind === 'chat' && !shellCommandCanSignOrSend(request.command),
       signal,
     });
   });

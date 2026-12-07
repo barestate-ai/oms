@@ -11,6 +11,12 @@ export const COMMANDS: Record<string, { usage: string[]; about: string }> = {
       'Open the chat in the current folder. Plain `oms` does the same, and takes the same options.\n' +
       "It resumes this folder's newest conversation; --new starts a separate one and keeps the old ones.",
   },
+  acp: {
+    usage: ['acp'],
+    about:
+      'Serve OMS as an Agent Client Protocol agent over standard input and output. Editors such as Zed launch this;\n' +
+      'only protocol messages are written to standard output.',
+  },
   exec: {
     usage: [
       'exec [--continue] [--json] [--provider <provider> --model <model>] [--spend-usd <n>] [--tokens <n>]',
