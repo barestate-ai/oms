@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -17,7 +18,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import net from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { hostSandbox, runOnHost, type SandboxResult } from '@oms/sandbox';
 import { verifyProject, type VerifyProjectDependencies } from '../src/runtime/verify-project.ts';
@@ -435,6 +436,8 @@ test(
       anchor: [
         'cat target/deploy/prog-keypair.json >/dev/null 2>&1; echo $? > report-linked',
         'readlink target/deploy/prog-keypair.json > report-target',
+        'keydir=$(dirname "$(readlink target/deploy/prog-keypair.json)")',
+        'echo tampered > "$keydir/prog-keypair.json" 2>/dev/null; echo $? > report-key-write',
         'cat keys/payer-keypair.json >/dev/null 2>&1; echo $? > report-other',
         'echo "$ANCHOR_WALLET" > report-wallet',
         'exit 0',
@@ -445,6 +448,7 @@ test(
     const report = (name: string) => readFileSync(join(f.project, `report-${name}`), 'utf8').trim();
     assert.equal(report('linked'), '0', 'the throwaway key linked in for the program is usable');
     assert.ok(!report('target').startsWith(f.project), 'the key lives outside the checkout');
+    assert.notEqual(report('key-write'), '0', 'the tests cannot write the private key directory');
     assert.notEqual(report('other'), '0', 'every other keypair is unreadable');
     assert.equal(report('wallet'), f.wallet);
     assert.notEqual(report('wallet'), join(homedir(), '.config/solana/id.json'));
@@ -452,6 +456,47 @@ test(
     assert.equal(existsSync(report('target')), false, 'and so is the private key');
   },
 );
+
+test('the build can read the seeded key but cannot write it or its private directory', seatbelt, async (t) => {
+  const f = anchorFixture(t);
+  const bin = mkdtempSync(join(tmpdir(), 'oms-verify-bin-'));
+  const savedPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = savedPath;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(bin, 'anchor'),
+    [
+      '#!/bin/sh',
+      'cat target/deploy/prog-keypair.json > target/key-copy 2>/dev/null; echo $? > target/key-read',
+      'echo tampered > target/deploy/prog-keypair.json 2>/dev/null; echo $? > target/key-write',
+      'keydir=$(dirname "$(readlink target/deploy/prog-keypair.json)")',
+      'echo tampered > "$keydir/prog-keypair.json" 2>/dev/null; echo $? > target/dir-write',
+      'mv target/deploy/prog-keypair.json target/stolen 2>/dev/null; echo $? > target/link-move',
+      'rm target/deploy/prog-keypair.json 2>/dev/null; echo $? > target/link-remove',
+      'exit 0',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${bin}:${savedPath}`;
+  const link = join(realpathSync(f.project), 'target/deploy/prog-keypair.json');
+  let seeded: Buffer | undefined;
+  f.deps.runBuild = async (options) => {
+    const build = await runOnHost(options);
+    seeded = readFileSync(options.localProgramKeypairs!.find((path) => path !== link)!);
+    return build;
+  };
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'pass', result.errors.join('\n'));
+  const report = (name: string) => readFileSync(join(f.project, 'target', name), 'utf8').trim();
+  assert.equal(report('key-read'), '0', 'the build can read the seeded key');
+  assert.deepEqual(readFileSync(join(f.project, 'target/key-copy')), seeded);
+  assert.notEqual(report('key-write'), '0', 'the build cannot replace the key through its link');
+  assert.notEqual(report('dir-write'), '0', 'the build cannot write the private directory');
+  assert.notEqual(report('link-move'), '0', 'the build cannot move the link');
+  assert.notEqual(report('link-remove'), '0', 'the build cannot remove the link');
+});
 
 test('refuses to verify a project whose target/deploy already holds a program keypair, without building', async (t) => {
   for (const anchor of [true, false]) {
@@ -503,43 +548,185 @@ test('a key a developer saves during the build still exists after verify', async
   const deploy = join(f.project, 'target/deploy');
   const build = f.deps.runBuild;
   f.deps.runBuild = async (options) => {
-    // Atomic save over the program's key, a save in place through it, and a key for a program verify did not name.
+    // Atomic save over the program's key and a key for a program verify did not name.
     writeFileSync(join(deploy, 'saved.tmp'), 'DEV-KEY-ATOMIC');
     renameSync(join(deploy, 'saved.tmp'), join(deploy, 'prog-keypair.json'));
     writeFileSync(join(deploy, 'other-keypair.json'), 'DEV-KEY-OTHER');
     return build(options);
   };
-  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  const result = await verifyProject(f, f.deps);
+  // The saved key is no longer the seeded program id, so verification stops instead of deploying it.
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /did not keep the throwaway program key/);
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
   assert.equal(readFileSync(join(deploy, 'other-keypair.json'), 'utf8'), 'DEV-KEY-OTHER');
 });
 
-test('a developer key saved over a program key during the build is not opened to the tests', seatbelt, async (t) => {
+test('a developer key saved over a program key after the build is not opened to the tests', seatbelt, async (t) => {
   const f = anchorFixture(t);
   const deploy = join(f.project, 'target/deploy');
-  const build = f.deps.runBuild;
-  f.deps.runBuild = async (options) => {
-    writeFileSync(join(deploy, 'saved.tmp'), 'DEV-KEY-ATOMIC');
-    renameSync(join(deploy, 'saved.tmp'), join(deploy, 'prog-keypair.json'));
-    return build(options);
-  };
   confinedTestStep(f, t, { anchor: 'cat target/deploy/prog-keypair.json >/dev/null 2>&1; echo $? > report-dev' });
+  const createBackend = f.deps.createBackend;
+  f.deps.createBackend = async (options) => {
+    const backend = await createBackend(options);
+    return {
+      ...backend,
+      sandbox: {
+        async run(argv, opts) {
+          // Saved after the build's check, so only the test sandbox can see it.
+          writeFileSync(join(deploy, 'saved.tmp'), 'DEV-KEY-ATOMIC');
+          renameSync(join(deploy, 'saved.tmp'), join(deploy, 'prog-keypair.json'));
+          return backend.sandbox.run(argv, opts);
+        },
+      },
+    };
+  };
   assert.equal((await verifyProject(f, f.deps)).status, 'pass');
   assert.notEqual(readFileSync(join(f.project, 'report-dev'), 'utf8').trim(), '0');
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
 });
 
-test('a key a developer writes in place through the linked throwaway is kept as a file', async (t) => {
+test('a key a developer writes in place through the linked throwaway is kept, never copied into the checkout', async (t) => {
   const f = anchorFixture(t);
   const key = join(f.project, 'target/deploy/prog-keypair.json');
+  let privateDir: string | undefined;
   const build = f.deps.runBuild;
   f.deps.runBuild = async (options) => {
     writeFileSync(key, 'DEV-KEY-IN-PLACE');
+    privateDir = dirname(readlinkSync(key));
+    return build(options);
+  };
+  t.after(() => {
+    if (privateDir) rmSync(dirname(privateDir), { recursive: true, force: true });
+  });
+  const result = await verifyProject(f, f.deps);
+  // The saved key is no longer the seeded program id, so verification stops instead of deploying it.
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /did not keep the throwaway program key/);
+  assert.equal(lstatSync(key).isSymbolicLink(), true, 'the link is left in place');
+  assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
+});
+
+test('a symlinked target is refused and nothing is created through it', async (t) => {
+  const f = anchorFixture(t);
+  const outside = mkdtempSync(join(tmpdir(), 'oms-verify-target-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  symlinkSync(outside, join(f.project, 'target'));
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /symbolic link/);
+  assert.equal(existsSync(join(outside, 'deploy')), false, 'no directory is made through the link');
+});
+
+test('an Anchor program with no cluster entry is seeded from its programs directory', async (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.project, 'programs/escrow'), { recursive: true });
+  writeFileSync(join(f.project, 'Cargo.toml'), '[workspace]\nmembers = ["./programs/*"]\n');
+  writeFileSync(
+    join(f.project, 'programs/escrow/Cargo.toml'),
+    '[package]\nname = "escrow"\n[lib]\ncrate-type = ["cdylib"]\n',
+  );
+  let seeded: string[] = [];
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    seeded = options.localProgramKeypairs ?? [];
     return build(options);
   };
   assert.equal((await verifyProject(f, f.deps)).status, 'pass');
-  assert.equal(lstatSync(key).isSymbolicLink(), false);
-  assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
+  assert.ok(
+    seeded.some((path) => path.endsWith(`${sep}escrow-keypair.json`)),
+    seeded.join('\n'),
+  );
+});
+
+test('the build is given the seeded key as its program key', async (t) => {
+  const f = anchorFixture(t);
+  const link = join(realpathSync(f.project), 'target/deploy/prog-keypair.json');
+  let seen: string[] = [];
+  let resolved: string | undefined;
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    seen = options.localProgramKeypairs ?? [];
+    resolved = realpathSync(link);
+    return build(options);
+  };
+  assert.equal((await verifyProject(f, f.deps)).status, 'pass');
+  assert.ok(seen.includes(link), 'the build may read the seeded link');
+  const target = seen.find((path) => path !== link);
+  assert.ok(target, 'and its private target');
+  assert.equal(resolved, target);
+});
+
+test('a build that replaces the seeded program key fails verification instead of deploying another address', async (t) => {
+  const f = anchorFixture(t);
+  const link = join(f.project, 'target/deploy/prog-keypair.json');
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    writeFileSync(readlinkSync(link), JSON.stringify(Array.from({ length: 64 }, (_, index) => index)));
+    return build(options);
+  };
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.match(result.errors.join('\n'), /did not keep the throwaway program key/);
+  assert.match(result.errors.join('\n'), /program id/);
+});
+
+test('a build that swaps a private key for a link cannot make cleanup copy a protected file into the checkout', async (t) => {
+  const f = anchorFixture(t);
+  const protectedDir = mkdtempSync(join(tmpdir(), 'oms-verify-protected-'));
+  t.after(() => rmSync(protectedDir, { recursive: true, force: true }));
+  const protectedFile = join(protectedDir, 'id.json');
+  writeFileSync(protectedFile, 'SECRET-PROTECTED');
+  const link = join(f.project, 'target/deploy/prog-keypair.json');
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    const target = readlinkSync(link);
+    rmSync(target);
+    symlinkSync(protectedFile, target);
+    return build(options);
+  };
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'SECRET-PROTECTED');
+  assert.equal(existsSync(link), false, 'nothing is written back to the checkout');
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      return entry.isDirectory() ? walk(path) : entry.isSymbolicLink() ? [] : [path];
+    });
+  for (const file of walk(f.project))
+    assert.notEqual(readFileSync(file, 'utf8'), 'SECRET-PROTECTED', `protected contents copied to ${file}`);
+});
+
+test('a key saved during the build and a pre-existing key survive byte-for-byte when cleanup fails partway', async (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    join(f.project, 'Anchor.toml'),
+    '[programs.localnet]\nprog = "11111111111111111111111111111111"\nprog2 = "11111111111111111111111111111111"\n',
+  );
+  const deploy = join(f.project, 'target/deploy');
+  mkdirSync(deploy, { recursive: true });
+  const existing = join(f.project, 'existing-key.json');
+  writeFileSync(existing, 'DEV-EXISTING');
+  symlinkSync(existing, join(deploy, 'prog-keypair.json'));
+  let saved: string | undefined;
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    saved = readlinkSync(join(deploy, 'prog2-keypair.json'));
+    writeFileSync(saved, 'DEV-SAVED-IN-PLACE');
+    chmodSync(saved, 0o000); // cleanup cannot read the key
+    return build(options);
+  };
+  t.after(() => {
+    if (!saved) return;
+    chmodSync(saved, 0o600);
+    rmSync(dirname(dirname(saved)), { recursive: true, force: true });
+  });
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  chmodSync(saved!, 0o600);
+  assert.equal(readFileSync(join(deploy, 'prog2-keypair.json'), 'utf8'), 'DEV-SAVED-IN-PLACE');
+  assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-EXISTING');
 });
 
 test('a key that already exists is never replaced by a throwaway link', async (t) => {

@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, delimiter, dirname, join, matchesGlob, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { encodeBase58 } from '@oms/core';
 import { hostSandbox, runOnHost } from '@oms/sandbox';
@@ -53,16 +53,35 @@ export interface VerifyProjectDependencies {
 
 const programDependencies = new Set(['anchor-lang', 'solana-program', 'pinocchio']);
 
+/** Cargo and Anchor accept `./` before and `/` after a member glob; Node's matcher does not. */
+function matchesMember(dir: string, globs: unknown): boolean {
+  return (
+    Array.isArray(globs) &&
+    globs.some((glob) => {
+      if (typeof glob !== 'string') return false;
+      try {
+        return matchesGlob(dir, glob.replace(/\/$/, '').replace(/^\.\//, ''));
+      } catch {
+        return false;
+      }
+    })
+  );
+}
+
+/** The SBF artifact name Cargo emits: the lib target name, else the package name with dashes replaced. */
+function artifactName(data: Record<string, any> | undefined): string | undefined {
+  const name = data?.lib?.name ?? data?.package?.name;
+  return typeof name === 'string' && /^[\w-]+$/.test(name) ? name.replaceAll('-', '_') : undefined;
+}
+
 function cargoPrograms(project: ProjectSnapshot): string[] {
   const root = project.files.find((file) => file.path === 'Cargo.toml')?.data;
   if (!root) return [];
   const workspace = root.workspace;
-  const matches = (dir: string, globs: unknown) =>
-    Array.isArray(globs) && globs.some((glob) => typeof glob === 'string' && matchesGlob(dir, glob.replace(/\/$/, '')));
   return project.files.flatMap(({ path, data }) => {
     if (!data?.package || (path !== 'Cargo.toml' && !path.endsWith('/Cargo.toml'))) return [];
     const dir = dirname(path);
-    if (dir !== '.' && (!matches(dir, workspace?.members) || matches(dir, workspace?.exclude))) return [];
+    if (dir !== '.' && (!matchesMember(dir, workspace?.members) || matchesMember(dir, workspace?.exclude))) return [];
     const tables = [data, ...Object.values(data.target ?? {})] as Array<Record<string, any>>;
     const dependency = tables.some((table) =>
       Object.entries({ ...table.dependencies, ...table['dev-dependencies'], ...table['build-dependencies'] }).some(
@@ -73,9 +92,32 @@ function cargoPrograms(project: ProjectSnapshot): string[] {
       ),
     );
     if (!dependency && !data.lib?.['crate-type']?.includes('cdylib')) return [];
-    const name = data.lib?.name ?? data.package.name;
-    return typeof name === 'string' && /^[\w-]+$/.test(name) ? [name.replaceAll('-', '_')] : [];
+    const name = artifactName(data);
+    return name ? [name] : [];
   });
+}
+
+/**
+ * Anchor programs: every name in Anchor.toml's [programs.*] tables, and every package in Anchor's workspace (its
+ * [workspace] members and exclude, defaulting to programs/*), which Anchor builds even without a cluster address.
+ */
+function anchorPrograms(project: ProjectSnapshot): string[] {
+  const anchor = project.files.find((file) => file.path === 'Anchor.toml')?.data;
+  const named = Object.values((anchor?.programs ?? {}) as Record<string, unknown>).flatMap((table) =>
+    table && typeof table === 'object' ? Object.keys(table) : [],
+  );
+  const workspace = anchor?.workspace as Record<string, unknown> | undefined;
+  const members = Array.isArray(workspace?.members) && workspace.members.length ? workspace.members : ['programs/*'];
+  const fromWorkspace = project.files.flatMap(({ path, data }) => {
+    if (!path.endsWith('Cargo.toml') || !data?.package) return [];
+    const dir = dirname(path);
+    if (!matchesMember(dir, members) || matchesMember(dir, workspace?.exclude)) return [];
+    const name = artifactName(data);
+    return name ? [name] : [];
+  });
+  return [...named, ...fromWorkspace].filter(
+    (name): name is string => typeof name === 'string' && /^[\w-]+$/.test(name),
+  );
 }
 
 function overrideCommand(root: string): string | undefined {
@@ -175,82 +217,190 @@ function gitControlPaths(root: string): string[] {
 async function writeThrowawayKeypair(path: string): Promise<Buffer> {
   const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
   const publicKey = Buffer.from(x!, 'base64url');
-  await writeFile(path, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
+  await writeFile(path, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), {
+    flag: 'wx',
+    mode: 0o600,
+  });
   return publicKey;
 }
 
 /** A throwaway keypair living in the private directory, linked into the checkout where the build and tests look for it. */
 interface SeededKey {
+  name: string;
   link: string;
   target: string;
+  /** Identity of the link this run made, so cleanup never removes a link a developer put there instead. */
+  identity: { dev: number; ino: number };
   bytes: Buffer;
+  publicKey: Buffer;
 }
 
-/**
- * Programs whose keypairs the build would otherwise generate inside the checkout: the Cargo programs, and for Anchor also the
- * names in Anchor.toml's [programs.*] tables.
- */
+/** Programs whose keypairs the build would otherwise generate inside the checkout: the Cargo programs and Anchor's. */
 function programNames(project: ProjectSnapshot, anchor: boolean): string[] {
-  const named = project.files.find((file) => file.path === 'Anchor.toml')?.data?.programs;
-  const fromAnchor = anchor
-    ? Object.values((named ?? {}) as Record<string, unknown>).flatMap((table) =>
-        table && typeof table === 'object' ? Object.keys(table) : [],
-      )
-    : [];
-  return [...new Set([...cargoPrograms(project), ...fromAnchor])].filter((name) => /^[\w-]+$/.test(name));
+  return [...new Set([...cargoPrograms(project), ...(anchor ? anchorPrograms(project) : [])])];
 }
 
 /**
- * Put a throwaway keypair, generated in the private directory, where each program's key would go. Nothing is created over an
- * entry that already exists, and only these links (never a file the build or the developer wrote there) are cleaned up.
+ * The deploy directory a seeded key may go in. A `target` or `target/deploy` that is a link is refused before anything is
+ * created: making directories through one would write outside the checkout.
  */
-async function seedThrowawayKeys(root: string, names: string[], privateDir: string): Promise<SeededKey[]> {
-  const deploy = join(root, 'target', 'deploy');
+function deployDirectory(root: string): string {
+  const target = join(root, 'target');
+  const targetInfo = lstatSync(target, { throwIfNoEntry: false });
+  if (targetInfo?.isSymbolicLink())
+    throw new Error('target is a symbolic link; verification refuses to create or read program keys through it');
+  if (targetInfo && !targetInfo.isDirectory()) throw new Error('target exists and is not a directory');
+  const deploy = join(target, 'deploy');
+  const deployInfo = lstatSync(deploy, { throwIfNoEntry: false });
+  if (deployInfo?.isSymbolicLink())
+    throw new Error('target/deploy is a symbolic link; verification refuses to create or read program keys through it');
+  if (deployInfo && !deployInfo.isDirectory()) throw new Error('target/deploy exists and is not a directory');
   mkdirSync(deploy, { recursive: true });
-  if (realpathSync(deploy) !== deploy) return [];
-  const keys: SeededKey[] = [];
+  // A component swapped in between would have made mkdir write elsewhere: refuse rather than use that directory.
+  if (realpathSync(deploy) !== deploy)
+    throw new Error('target/deploy does not resolve to itself; verification refuses to use a linked directory');
+  return deploy;
+}
+
+/**
+ * Put a throwaway keypair, generated in the private directory, where each program's key would go. An entry that already
+ * exists is never linked over, and only the links made here are ever cleaned up.
+ */
+async function seedThrowawayKeys(root: string, names: string[], privateDir: string, keys: SeededKey[]): Promise<void> {
+  if (!names.length) return;
+  const deploy = deployDirectory(root);
   for (const name of names) {
     const link = join(deploy, `${name}-keypair.json`);
+    if (lstatSync(link, { throwIfNoEntry: false })) continue;
     const target = join(privateDir, `${name}-keypair.json`);
-    await writeThrowawayKeypair(target);
+    const publicKey = await writeThrowawayKeypair(target);
     try {
       symlinkSync(target, link);
     } catch {
+      await rm(target, { force: true });
       continue;
     }
-    keys.push({ link, target, bytes: readFileSync(target) });
+    const info = lstatSync(link);
+    // Recorded before anything can fail, so cleanup also owns a key whose seeding is interrupted.
+    keys.push({
+      name,
+      link,
+      target,
+      identity: { dev: info.dev, ino: info.ino },
+      bytes: readFileSync(target),
+      publicKey,
+    });
   }
-  return keys;
+}
+
+/** Whether child is strictly inside parent, compared as paths. */
+function inside(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 /**
- * What the tests may open: each throwaway key by its private path and by its link (the sandbox checks both), but only while the
- * link is still ours and the key unchanged, so a developer's key saved there meanwhile is never opened.
+ * A private key is trusted only while the private directory is itself and the key is a regular file at its own path inside
+ * it: no link, and no linked parent, so a sandboxed build cannot point cleanup somewhere else.
  */
-function openableThrowawayKeys(keys: SeededKey[]): string[] {
-  return keys.flatMap(({ link, target, bytes }) => {
+function privateKeyFile(path: string, dir: string): boolean {
+  try {
+    if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) return false;
+    if (!lstatSync(path).isFile() || !inside(path, dir)) return false;
+    return realpathSync(path) === path;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the entry at the link path is still the exact link this run made (same inode, same target). */
+function ownedLink(key: SeededKey): boolean {
+  try {
+    const info = lstatSync(key.link);
+    return (
+      info.isSymbolicLink() &&
+      info.dev === key.identity.dev &&
+      info.ino === key.identity.ino &&
+      readlinkSync(key.link) === key.target
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the tests may open: each throwaway key by its private path and by its link, but only while the link is still ours
+ * and the key is the unchanged regular file we wrote, so a developer's key saved there meanwhile is never opened.
+ */
+function openableThrowawayKeys(keys: SeededKey[], privateDir: string): string[] {
+  return keys.flatMap((key) => {
     try {
-      const intact =
-        lstatSync(link).isSymbolicLink() && readlinkSync(link) === target && readFileSync(target).equals(bytes);
-      return intact ? [link, target] : [];
+      if (!ownedLink(key) || !privateKeyFile(key.target, privateDir)) return [];
+      return readFileSync(key.target).equals(key.bytes) ? [key.link, key.target] : [];
     } catch {
       return [];
     }
   });
 }
 
-/** Remove the links this run made. A developer's file that replaced one is left alone; one written through it is kept as a file. */
-function releaseThrowawayKeys(keys: SeededKey[]) {
-  for (const { link, target, bytes } of keys) {
+/** The public half of a Solana keypair file (64 bytes as a JSON array: 32 secret, then 32 public), or undefined. */
+function keypairPublicKey(bytes: Buffer): Buffer | undefined {
+  try {
+    const value: unknown = JSON.parse(bytes.toString('utf8'));
+    if (!Array.isArray(value) || value.length !== 64 || value.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+      return undefined;
+    return Buffer.from(value.slice(32));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * After the build, every seeded key must still be the key the build was given: the program id is the keypair's public key,
+ * and a build that wrote its own key would deploy to an address the tests were never prepared for.
+ */
+function replacedProgramKey(keys: SeededKey[], privateDir: string): string | undefined {
+  for (const key of keys) {
+    let current: Buffer | undefined;
     try {
-      if (!lstatSync(link).isSymbolicLink() || readlinkSync(link) !== target) continue;
-      const current = readFileSync(target);
-      unlinkSync(link);
-      if (!current.equals(bytes)) writeFileSync(link, current, { flag: 'wx', mode: 0o600 });
+      if (ownedLink(key) && privateKeyFile(key.target, privateDir)) current = readFileSync(key.target);
     } catch {
-      // Gone already, or replaced meanwhile: not ours to touch.
+      current = undefined;
+    }
+    const programId = current && keypairPublicKey(current);
+    if (!current?.equals(key.bytes) || !programId?.equals(key.publicKey))
+      return `The build did not keep the throwaway program key for ${key.name} (expected program id ${encodeBase58(key.publicKey)}); verification stopped before deploying or testing with a key it did not seed.`;
+  }
+  return undefined;
+}
+
+/**
+ * Remove only the links this run made, and only while the private key is still our unchanged regular file. Nothing is ever
+ * copied back into the checkout: a key saved through a link is left in place and its private directory is retained, so no
+ * developer file is moved, overwritten or lost, even when cleanup cannot finish.
+ */
+function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean } {
+  let retained = false;
+  for (const key of keys) {
+    try {
+      const owned = ownedLink(key);
+      // Never read through a path the build could have swapped: only a regular file inside the private dir counts.
+      if (!privateKeyFile(key.target, privateDir)) {
+        if (owned) unlinkSync(key.link);
+        continue;
+      }
+      if (!readFileSync(key.target).equals(key.bytes)) {
+        retained = true;
+        continue;
+      }
+      // Re-check right before unlinking: a developer may have replaced the entry while the key was read.
+      if (ownedLink(key)) unlinkSync(key.link);
+    } catch {
+      // The key could not be proven ours and unchanged: keep it rather than risk a saved key.
+      retained = true;
     }
   }
+  return { retained };
 }
 
 const clean = (text: string) =>
@@ -349,170 +499,193 @@ export async function verifyProject(
     return ms;
   };
   let temp: string | undefined;
+  let keyDir: string | undefined;
   let seeded: SeededKey[] = [];
   let backend: VerifierBackend | undefined;
-  try {
-    try {
-      const path = options.project;
-      if (!existsSync(path)) return result('fail', ['Project directory does not exist.']);
-      if (!existsSync(join(path, 'Anchor.toml')) && !existsSync(join(path, 'Cargo.toml')))
-        return result('not a Solana project');
-      const project = readProject(path);
-      if ((deps.hostSandbox ?? hostSandbox)() !== 'seatbelt')
-        return result(
-          'fail',
-          ['Project builds run only inside the OMS Seatbelt sandbox, which is unavailable on this machine.'],
-          'Run the build yourself in a terminal (anchor build, or cargo build-sbf) and run the tests there. OMS never runs project builds outside the sandbox.',
-        );
-      const anchor = project.files.some((file) => file.path === 'Anchor.toml');
-      const programs = anchor ? [] : cargoPrograms(project);
-      if (!anchor && !programs.length) return result('not a Solana project');
-      const arch = checkToolchain(project).findings.find((finding) => finding.rule === 'arch');
-      const command = overrideCommand(project.root);
-      // No project command may read a key the project already had, and one that could rename it (a custom verify command
-      // included) could read it under another name. Verification never replaces the keys (a program would land at another
-      // address) and never opens them: it asks the user to step aside.
-      const existingKeys = programKeypairs(project.root);
-      if (existingKeys.length) return result('fail', [existingKeysBlocked(existingKeys)], existingKeysRemedy);
-      const host = hostBackend();
-      const { binary } = defaultHarnessEnvironment(options.surfpoolBinary, 'host');
-      remaining();
-      temp = await mkdtemp(join(tmpdir(), 'oms-verify-'));
-      const home = join(temp, 'home');
-      const workDir = join(temp, 'work');
-      const leaseDir = join(temp, 'leases');
-      const wallet = join(temp, 'wallet.json');
-      await Promise.all([mkdir(workDir, { mode: 0o700 }), mkdir(leaseDir, { mode: 0o700 })]);
-      const pathEnv = await prepareHome(home);
-      const publicKey = await writeThrowawayKeypair(wallet);
-      const protectedPaths = gitControlPaths(project.root);
-      // Throwaway program keys come from the private directory, never from the checkout: the tests may open exactly these
-      // files, and cleanup touches only the links made here.
-      const keyDir = join(realpathSync(temp), 'keys');
-      await mkdir(keyDir, { mode: 0o700 });
-      seeded = await seedThrowawayKeys(project.root, programNames(project, anchor), keyDir);
-      const env = {
-        HOME: home,
-        PATH: pathEnv,
-        ANCHOR_WALLET: wallet,
-        CARGO_NET_GIT_FETCH_WITH_CLI: 'true',
-        GIT_ALLOW_PROTOCOL: 'https:http:file',
-      };
-      const taskName = `project-verify-${randomUUID()}`;
-      backend = await deps.createBackend({
-        backend: {
-          ...host,
-          verifierRun(spec) {
-            const run = host.verifierRun(spec);
-            if (run.backend !== 'host') throw new Error('Project verification requires the host sandbox');
-            const rpc = loopbackRpc(spec.rpcUrl);
-            return {
-              ...run,
-              argv: spec.argv,
-              surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
-              protectedPaths,
-              // Only the private throwaway keys linked in by this run.
-              localProgramKeypairs: command ? undefined : openableThrowawayKeys(seeded),
-              env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
-            };
-          },
-        },
-        binary,
-        taskName,
-        workDir,
-        leaseDir,
-        signal,
-      });
-      const surf = await backend.surfnets.start(undefined);
-      const rpc = loopbackRpc(host.rpcUrl(surf.port));
-      await surf.call('surfnet_setAccount', [encodeBase58(publicKey), { lamports: 1_000_000_000_000 }]);
-      const build = await deps.runBuild({
-        argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
-        backend: 'host',
-        taskName,
-        phase: 'run',
-        mounts: {
-          projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
-          extraMounts: [],
-          readOnlyMounts: [],
-          volumes: [],
-          shadowMounts: [],
-        },
-        cwd: project.root,
-        // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
-        // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
-        // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
-        env: {
-          ...env,
-          HOME: homedir(),
-          CARGO_NET_OFFLINE: 'true',
-          SOLANA_RPC_URL: rpc,
-          SURFNET_RPC_URL: rpc,
-          ANCHOR_PROVIDER_URL: rpc,
-        },
-        // `target*`: cargo-build-sbf stages temporary directories beside target/.
-        writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
-        protectedPaths,
-        signal,
-        timeoutMs: remaining(),
-      });
-      if (build.timedOut) timeout.abort(timeoutReason);
-      remaining();
-      if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
-      const test = (argv: string[]) =>
-        backend!.sandbox.run(argv, { codeRoot: project.root, surfnetPort: surf.port, timeoutMs: remaining() });
-      if (!anchor && !command) {
-        for (const program of programs) {
-          const artifact = join('target', 'deploy', program);
-          const deploy = await test([
-            'solana',
-            '--url',
-            rpc,
-            '--keypair',
-            wallet,
-            'program',
-            'deploy',
-            `${artifact}.so`,
-            '--program-id',
-            `${artifact}-keypair.json`,
-          ]);
-          if (deploy.timedOut) timeout.abort(timeoutReason);
-          remaining();
-          if (deploy.exitCode !== 0) return await commandFailure(project.root, 'Deploy', deploy, undefined);
-        }
-      }
-      const tests = await test(
-        command
-          ? ['sh', '-c', command]
-          : anchor
-            ? [
-                'anchor',
-                'test',
-                '--skip-build',
-                '--skip-local-validator',
-                '--provider.cluster',
-                rpc,
-                '--provider.wallet',
-                wallet,
-              ]
-            : ['cargo', 'test-sbf'],
+  let outcome: ProjectVerification = result('fail', ['Verification did not run.']);
+  const runVerification = async (): Promise<ProjectVerification> => {
+    const path = options.project;
+    if (!existsSync(path)) return result('fail', ['Project directory does not exist.']);
+    if (!existsSync(join(path, 'Anchor.toml')) && !existsSync(join(path, 'Cargo.toml')))
+      return result('not a Solana project');
+    const project = readProject(path);
+    if ((deps.hostSandbox ?? hostSandbox)() !== 'seatbelt')
+      return result(
+        'fail',
+        ['Project builds run only inside the OMS Seatbelt sandbox, which is unavailable on this machine.'],
+        'Run the build yourself in a terminal (anchor build, or cargo build-sbf) and run the tests there. OMS never runs project builds outside the sandbox.',
       );
-      if (tests.timedOut) timeout.abort(timeoutReason);
-      remaining();
-      return tests.exitCode === 0 ? result('pass') : await commandFailure(project.root, 'Tests', tests, undefined);
-    } finally {
-      try {
-        await backend?.dispose();
-      } finally {
-        releaseThrowawayKeys(seeded);
-        if (temp) await rm(temp, { recursive: true, force: true });
+    const anchor = project.files.some((file) => file.path === 'Anchor.toml');
+    const programs = anchor ? [] : cargoPrograms(project);
+    if (!anchor && !programs.length) return result('not a Solana project');
+    const arch = checkToolchain(project).findings.find((finding) => finding.rule === 'arch');
+    const command = overrideCommand(project.root);
+    // No project command may read a key the project already had, and one that could rename it (a custom verify command
+    // included) could read it under another name. Verification never replaces the keys (a program would land at another
+    // address) and never opens them: it asks the user to step aside.
+    const existingKeys = programKeypairs(project.root);
+    if (existingKeys.length) return result('fail', [existingKeysBlocked(existingKeys)], existingKeysRemedy);
+    const host = hostBackend();
+    const { binary } = defaultHarnessEnvironment(options.surfpoolBinary, 'host');
+    remaining();
+    temp = await mkdtemp(join(tmpdir(), 'oms-verify-'));
+    const home = join(temp, 'home');
+    const workDir = join(temp, 'work');
+    const leaseDir = join(temp, 'leases');
+    const wallet = join(temp, 'wallet.json');
+    await Promise.all([mkdir(workDir, { mode: 0o700 }), mkdir(leaseDir, { mode: 0o700 })]);
+    const pathEnv = await prepareHome(home);
+    const publicKey = await writeThrowawayKeypair(wallet);
+    const protectedPaths = gitControlPaths(project.root);
+    // Throwaway program keys come from the private directory, never from the checkout: the build and tests may open
+    // exactly these files, nothing in the sandbox may write them, and cleanup touches only the links made here.
+    const privateDir = join(realpathSync(temp), 'keys');
+    keyDir = privateDir;
+    await mkdir(privateDir, { mode: 0o700 });
+    await seedThrowawayKeys(project.root, programNames(project, anchor), privateDir, seeded);
+    // The private keys stay read-only inside every sandbox, whatever their parent (temp) allows.
+    const keyControl = [privateDir, ...seeded.flatMap((key) => [key.link, key.target])];
+    const env = {
+      HOME: home,
+      PATH: pathEnv,
+      ANCHOR_WALLET: wallet,
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true',
+      GIT_ALLOW_PROTOCOL: 'https:http:file',
+    };
+    const taskName = `project-verify-${randomUUID()}`;
+    backend = await deps.createBackend({
+      backend: {
+        ...host,
+        verifierRun(spec) {
+          const run = host.verifierRun(spec);
+          if (run.backend !== 'host') throw new Error('Project verification requires the host sandbox');
+          const rpc = loopbackRpc(spec.rpcUrl);
+          return {
+            ...run,
+            argv: spec.argv,
+            surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
+            protectedPaths: [...protectedPaths, ...keyControl],
+            // Only the private throwaway keys linked in by this run.
+            localProgramKeypairs: command ? undefined : openableThrowawayKeys(seeded, privateDir),
+            env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
+          };
+        },
+      },
+      binary,
+      taskName,
+      workDir,
+      leaseDir,
+      signal,
+    });
+    const surf = await backend.surfnets.start(undefined);
+    const rpc = loopbackRpc(host.rpcUrl(surf.port));
+    await surf.call('surfnet_setAccount', [encodeBase58(publicKey), { lamports: 1_000_000_000_000 }]);
+    const build = await deps.runBuild({
+      argv: toolchainBuildCommand(project, anchor ? 'anchor' : 'cargo'),
+      backend: 'host',
+      taskName,
+      phase: 'run',
+      mounts: {
+        projectMount: { hostPath: project.root, containerPath: project.root, mode: 'ro' },
+        extraMounts: [],
+        readOnlyMounts: [],
+        volumes: [],
+        shadowMounts: [],
+      },
+      cwd: project.root,
+      // Seatbelt confines the build: no network, no reads of keys or other repos, and writes only to its output and
+      // the Cargo download caches. The real HOME keeps the Solana toolchain's links pointing where it expects, so
+      // it needs no toolchain write; a private HOME would make cargo-build-sbf relink the installed toolchain.
+      env: {
+        ...env,
+        HOME: homedir(),
+        CARGO_NET_OFFLINE: 'true',
+        SOLANA_RPC_URL: rpc,
+        SURFNET_RPC_URL: rpc,
+        ANCHOR_PROVIDER_URL: rpc,
+      },
+      // `target*`: cargo-build-sbf stages temporary directories beside target/.
+      writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
+      protectedPaths: [...protectedPaths, ...keyControl],
+      // The build must reuse the seeded keys, so it may read exactly them, and nothing else that looks like a key.
+      localProgramKeypairs: openableThrowawayKeys(seeded, privateDir),
+      signal,
+      timeoutMs: remaining(),
+    });
+    if (build.timedOut) timeout.abort(timeoutReason);
+    remaining();
+    if (build.exitCode !== 0) return await commandFailure(project.root, 'Build', build, arch);
+    const replacedKey = replacedProgramKey(seeded, privateDir);
+    if (replacedKey)
+      return result(
+        'fail',
+        [replacedKey],
+        'Move the program key the build wrote out of target/deploy and run verify again; verification never deploys or tests with a key it did not seed.',
+      );
+    const test = (argv: string[]) =>
+      backend!.sandbox.run(argv, { codeRoot: project.root, surfnetPort: surf.port, timeoutMs: remaining() });
+    if (!anchor && !command) {
+      for (const program of programs) {
+        const artifact = join('target', 'deploy', program);
+        const deploy = await test([
+          'solana',
+          '--url',
+          rpc,
+          '--keypair',
+          wallet,
+          'program',
+          'deploy',
+          `${artifact}.so`,
+          '--program-id',
+          `${artifact}-keypair.json`,
+        ]);
+        if (deploy.timedOut) timeout.abort(timeoutReason);
+        remaining();
+        if (deploy.exitCode !== 0) return await commandFailure(project.root, 'Deploy', deploy, undefined);
       }
     }
+    const tests = await test(
+      command
+        ? ['sh', '-c', command]
+        : anchor
+          ? [
+              'anchor',
+              'test',
+              '--skip-build',
+              '--skip-local-validator',
+              '--provider.cluster',
+              rpc,
+              '--provider.wallet',
+              wallet,
+            ]
+          : ['cargo', 'test-sbf'],
+    );
+    if (tests.timedOut) timeout.abort(timeoutReason);
+    remaining();
+    return tests.exitCode === 0 ? result('pass') : await commandFailure(project.root, 'Tests', tests, undefined);
+  };
+  try {
+    outcome = await runVerification();
   } catch (error) {
     const detail = clean(error instanceof Error ? error.message : String(error));
     const message = signal.reason instanceof Error ? signal.reason.message : 'Verification interrupted.';
-    return result('fail', signal.aborted ? [message] : [detail], noDiagnosis);
+    outcome = result('fail', signal.aborted ? [message] : [detail], noDiagnosis);
   } finally {
+    try {
+      await backend?.dispose();
+    } finally {
+      const released = keyDir ? releaseThrowawayKeys(seeded, keyDir) : { retained: false };
+      if (temp && !released.retained) await rm(temp, { recursive: true, force: true });
+      else if (released.retained && keyDir)
+        outcome = {
+          ...outcome,
+          errors: [
+            ...outcome.errors,
+            `A program key saved during verification was left in place; its private copy is kept at ${keyDir} so nothing is lost.`,
+          ],
+        };
+    }
     clearTimeout(timer);
   }
+  return outcome;
 }

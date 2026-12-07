@@ -220,7 +220,9 @@ export function seatbeltArgv(
       if (!within(target, resolved(root))) throw new Error('seatbelt write scope must be inside the task root');
       return prefix ? `${target}*` : target;
     }),
-    readOnly: unique(o.protectedPaths ?? []),
+    // Both the path as given and its resolution: a link is modified by its own entry (unlink, rename), its target by
+    // opening it, and both must stay read-only.
+    readOnly: [...new Set((o.protectedPaths ?? []).flatMap((p) => [p, resolved(p)]))],
     toolchains,
     cargoHome: resolved(cargoHome),
     surfnetPort: o.surfnet?.port,
