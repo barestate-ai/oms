@@ -142,6 +142,11 @@ test('headless caps default to $4 and 40 minutes but honor explicit flags', () =
 
 test('headless native Claude omits the default input cap and rejects an explicit unsupported cap before opening a workspace', async (t) => {
   assert.equal(headlessInputTokens(parseLaunchOptions([]), 'claude-code'), undefined);
+  assert.equal(headlessInputTokens(parseLaunchOptions([]), 'devin'), undefined);
+  assert.throws(
+    () => headlessInputTokens(parseLaunchOptions(['--input-tokens', '128'], ['--input-tokens']), 'devin'),
+    /--input-tokens is unavailable for Devin Local/,
+  );
   for (const provider of ['openai', 'openai-codex', undefined]) {
     assert.equal(headlessInputTokens(parseLaunchOptions([]), provider), 65_536);
     const explicit = parseLaunchOptions(['--input-tokens', '128'], ['--input-tokens']);

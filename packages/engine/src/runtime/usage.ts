@@ -53,6 +53,7 @@ import {
   normalizePiUsage,
   enforceCachePolicy,
   isClaudeCodeModel,
+  isDevinLocalModel,
 } from '@oms/core/usage';
 import type { DispatchAllocator } from '@oms/core/dispatch';
 import {
@@ -135,8 +136,12 @@ export function requestBound(
   subscribed = false,
   inputBound?: number,
 ) {
-  // Claude Code adds its own native prompt and protocol overhead outside OMS's payload hook.
-  if (isClaudeCodeModel(model) && (maxInputTokens !== undefined || inputBound !== undefined)) return null;
+  // Claude Code and Devin Local add their own native prompt and protocol overhead outside OMS's payload hook.
+  if (
+    (isClaudeCodeModel(model) || isDevinLocalModel(model)) &&
+    (maxInputTokens !== undefined || inputBound !== undefined)
+  )
+    return null;
   const priced = maxInputTokens === undefined ? model : { ...model, contextWindow: maxInputTokens };
   const bound = modelReservationBound(priced, maxOutputTokens, inputBound);
   if (bound && subscriptionUsage(model, mode, exempt, subscribed)) bound.spendMicroUsd = 0;
@@ -221,7 +226,7 @@ function payloadWithinMeasuredBound(payload: unknown, bound: number): boolean {
  * can never exceed it — only provider-side framing can.
  */
 export function measuredInputBound(model: Model<Api>, context: { messages: readonly unknown[] }): number | undefined {
-  if (isClaudeCodeModel(model)) return undefined;
+  if (isClaudeCodeModel(model) || isDevinLocalModel(model)) return undefined;
   // Tool-result `details` (pi's read truncation copy, edit diffs) are never sent to providers.
   const sent = context.messages.map((message) => ({ ...(message as object), details: undefined }));
   if (unboundedInput(sent)) return undefined;
@@ -300,10 +305,13 @@ export function modelReadiness(
   headroom?: { tokens: number; spendMicroUsd: number },
   inputBound?: number,
 ): { ready: boolean; detail: string } {
-  if (isClaudeCodeModel(model) && (maxInputTokens !== undefined || inputBound !== undefined))
+  if (
+    (isClaudeCodeModel(model) || isDevinLocalModel(model)) &&
+    (maxInputTokens !== undefined || inputBound !== undefined)
+  )
     return {
       ready: false,
-      detail: 'Claude Code cannot enforce a local input cap. Omit the input cap or choose a direct API model.',
+      detail: `${isDevinLocalModel(model) ? 'Devin Local' : 'Claude Code'} cannot enforce a local input cap. Omit the input cap or choose a direct API model.`,
     };
   return readinessForBound(
     model,
@@ -456,9 +464,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     };
     // Under `transport: 'sse'` an API provider can only be reached through the single metered
     // request below; a failure with zero issued requests provably sent nothing, so it settles
-    // `not_dispatched` and frees the reservation. Claude Code's native channel is not metered
-    // here, so it always counts as possibly sent.
-    const reachedProvider = (): boolean => isClaudeCodeModel(model) || httpRequests > 0;
+    // `not_dispatched` and frees the reservation. Claude Code's and Devin Local's native CLI
+    // channels are not metered here, so they always count as possibly sent.
+    const reachedProvider = (): boolean => isClaudeCodeModel(model) || isDevinLocalModel(model) || httpRequests > 0;
     const releaseUndispatched = (): boolean => {
       if (!dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -666,7 +674,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         const providerOptions = {
           ...options,
           signal: controller.signal,
-          maxTokens: model.api === 'openai-codex-responses' || isClaudeCodeModel(model) ? model.maxTokens : modelCap,
+          maxTokens:
+            model.api === 'openai-codex-responses' || isClaudeCodeModel(model) || isDevinLocalModel(model)
+              ? model.maxTokens
+              : modelCap,
           transport: 'sse' as const,
           maxRetries: 0,
           // Leave an absent timeout to Pi's per-request settings resolver (including its

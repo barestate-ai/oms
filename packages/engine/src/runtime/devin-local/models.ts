@@ -1,5 +1,6 @@
 import type { ThinkingLevelMap } from '@earendil-works/pi-ai';
 import type { ProviderModelConfig } from '@earendil-works/pi-coding-agent';
+import { isUsableCatalog, readCatalogCache, writeCatalogCache } from './catalog-cache.ts';
 import { runDevin } from './cli.ts';
 
 export interface DevinVariant {
@@ -199,14 +200,33 @@ export function modelsFromCatalog(catalog: DevinCatalog | null): ProviderModelCo
   return models.length > 0 ? models : FALLBACK_MODELS;
 }
 
-let activeModels = FALLBACK_MODELS;
+let activeModels: ProviderModelConfig[] | null = null;
+
+export function resetDevinModelsCache(): void {
+  activeModels = null;
+}
 
 export function currentDevinModels(): ProviderModelConfig[] {
+  if (activeModels === null) {
+    try {
+      const cached = readCatalogCache();
+      activeModels = cached ? modelsFromCatalog(cached.catalog) : FALLBACK_MODELS;
+    } catch {
+      activeModels = FALLBACK_MODELS;
+    }
+  }
   return activeModels;
 }
 
 export async function refreshDevinModels(signal?: AbortSignal, cwd = process.cwd()): Promise<ProviderModelConfig[]> {
   const catalog = await loadCliCatalog(signal, cwd);
+  if (catalog && isUsableCatalog(catalog)) {
+    try {
+      writeCatalogCache(catalog);
+    } catch {
+      // Cache persistence is best-effort; keep the freshly discovered catalog in memory.
+    }
+  }
   activeModels = modelsFromCatalog(catalog);
   return activeModels;
 }
