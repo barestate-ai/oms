@@ -104,16 +104,16 @@ export const headlessCaps = (parsed: CommandFlags & LaunchOptions) => ({
   wallClockMs: parsed.values.has('--minutes') ? parsed.caps.wallClockMs : 40 * 60_000,
 });
 
-/** Claude Code and Devin Local construct their own requests. A trusted caller can omit the default byte cap without overriding an explicit cap. */
+/** Claude Code constructs its own request. A trusted caller can omit the default byte cap without overriding an explicit cap. */
 export function headlessInputTokens(
   parsed: Pick<CommandFlags, 'values'>,
   provider: string | undefined,
   useProviderContextWindow = false,
 ): number | undefined {
-  if (provider === 'claude-code' || provider === 'devin') {
+  if (provider === 'claude-code') {
     if (parsed.values.has('--input-tokens'))
       throw new Error(
-        `--input-tokens is unavailable for ${provider === 'devin' ? 'Devin Local' : 'Claude Code'}; its native CLI constructs the request. Total token and time limits still apply.`,
+        '--input-tokens is unavailable for Claude Code; its native CLI constructs the request. Total token and time limits still apply.',
       );
     return undefined;
   }

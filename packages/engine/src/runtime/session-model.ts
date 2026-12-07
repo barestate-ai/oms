@@ -19,7 +19,6 @@ import {
   createClaudeCodeProvider,
   type NativeChatControls,
 } from './claude-code.ts';
-import { DEVIN_PROVIDER, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
@@ -32,7 +31,7 @@ import { createHarnessSettings } from './settings-controls.ts';
 import { RAW_OUTPUT_TOOL } from './solana-diagnosis.ts';
 import { withToolExecutionModes } from './tool-execution.ts';
 import { createMeteredStream, type ModelUsageObserver } from './usage.ts';
-import { isClaudeCodeModel, isDevinLocalModel, isTinkerInklingFreeRoute } from '@oms/core/usage';
+import { isClaudeCodeModel, isTinkerInklingFreeRoute } from '@oms/core/usage';
 
 /** Registered tools pi would otherwise drop: deps_fetch is part of the build profile. */
 export function sessionToolNames(
@@ -77,9 +76,9 @@ function rejectFreeInklingControlModel(model: Parameters<typeof isTinkerInklingF
 function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0] | undefined): void {
   if (!model) return;
   rejectFreeInklingControlModel(model);
-  if (isClaudeCodeModel(model) || isDevinLocalModel(model) || model.api === 'openai-codex-responses') {
+  if (isClaudeCodeModel(model) || model.api === 'openai-codex-responses') {
     throw new Error(
-      'Managed inference requires a priced API control model; subscription-native Claude Code, Devin Local, and Codex selections are unsupported',
+      'Managed inference requires a priced API control model; subscription-native Claude Code and Codex selections are unsupported',
     );
   }
 }
@@ -146,15 +145,12 @@ export async function createSessionModel(
     options.modelRuntime ??
     (await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: true }));
   registerOmsCatalog(modelRuntime);
-  registerDevinLocalProvider(modelRuntime, codeRoot);
   if (options.modelProxy) {
     for (const provider of modelRuntime.getProviders()) {
-      if (provider.id !== CLAUDE_CODE_PROVIDER && provider.id !== DEVIN_PROVIDER) {
-        registerOmsManagedAuth(modelRuntime, provider.id);
-      }
+      if (provider.id !== CLAUDE_CODE_PROVIDER) registerOmsManagedAuth(modelRuntime, provider.id);
     }
     const selectedProvider = options.model?.provider ?? options.modelSelection?.provider;
-    if (selectedProvider && selectedProvider !== CLAUDE_CODE_PROVIDER && selectedProvider !== DEVIN_PROVIDER) {
+    if (selectedProvider && selectedProvider !== CLAUDE_CODE_PROVIDER) {
       registerOmsManagedAuth(modelRuntime, selectedProvider);
     }
   }
@@ -206,11 +202,6 @@ export async function createSessionModel(
     ],
   });
   const { session } = created;
-  if (session.model?.provider === CLAUDE_CODE_PROVIDER) {
-    const configured = claudeCodeEffort();
-    const saved = settingsManager.getModelThinkingLevel(session.model.provider, session.model.id);
-    session.setThinkingLevel(saved ?? configured, { persist: false });
-  }
   attachKnowledgeContext(session);
   life.liveSession = session;
   const originalAbort = session.abort.bind(session);

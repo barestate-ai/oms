@@ -120,7 +120,6 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     signal: life.controller.signal,
     withUserOperation: life.withUserOperation,
     checkAuthFile: model.checkAuthFile,
-    modelThinkingLevel: (provider, modelId) => model.settingsManager.getModelThinkingLevel(provider, modelId),
     // `/connect` and `/model` inspection reuse the session's probe, not a fresh `claude auth status`.
     claudeCodeAccess: {
       status: getClaudeCodeStatus,
