@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdtempSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -13,6 +15,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -612,6 +615,49 @@ test('a key a developer writes in place through the linked throwaway is preserve
   assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
   assert.ok(privateTemp, 'the build reached the seeded key');
   assert.equal(existsSync(privateTemp), false, 'temporary storage can be cleaned once the key is preserved');
+});
+
+test('a key writer still active during cleanup keeps writing the recovered inode', async (t) => {
+  const f = anchorFixture(t);
+  const key = join(f.project, 'target/deploy/prog-keypair.json');
+  let writer: number | undefined;
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    writer = openSync(readlinkSync(key), 'w');
+    return build(options);
+  };
+  t.after(() => {
+    if (writer !== undefined)
+      try {
+        closeSync(writer);
+      } catch {}
+  });
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  assert.ok(writer !== undefined, 'the build opened the key for writing');
+  writeFileSync(writer, 'DEV-KEY-FINISHED-LATE');
+  closeSync(writer);
+  writer = undefined;
+  assert.equal(lstatSync(key).isFile(), true);
+  assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-FINISHED-LATE');
+});
+
+test('a fallback recovered key keeps a keypair name the sandbox never opens', async (t) => {
+  const f = anchorFixture(t);
+  const deploy = join(f.project, 'target/deploy');
+  const key = join(deploy, 'prog-keypair.json');
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    writeFileSync(key, 'DEV-KEY-UNLINKED');
+    unlinkSync(key);
+    return build(options);
+  };
+  const result = await verifyProject(f, f.deps);
+  assert.equal(result.status, 'fail');
+  const recovered = readdirSync(deploy).filter((name) => name.includes('prog') && name.includes('recovered'));
+  assert.equal(recovered.length, 1, `expected one recovery file in ${readdirSync(deploy).join(', ')}`);
+  assert.ok(recovered[0]!.endsWith('-keypair.json'), recovered[0]);
+  assert.equal(readFileSync(join(deploy, recovered[0]!), 'utf8'), 'DEV-KEY-UNLINKED');
 });
 
 test('a recovered program key is read-only to the build on a rerun', seatbelt, async (t) => {

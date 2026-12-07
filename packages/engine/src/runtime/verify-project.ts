@@ -4,7 +4,6 @@ import {
   constants,
   existsSync,
   fstatSync,
-  fsyncSync,
   lstatSync,
   openSync,
   mkdirSync,
@@ -16,7 +15,6 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -425,46 +423,34 @@ function replacedProgramKey(keys: SeededKey[], privateDir: string): string | und
   return undefined;
 }
 
-/** Write bytes as a new regular file in the deploy directory, then atomically put it at the owned link's path when possible. */
-function preserveSavedKey(key: SeededKey, bytes: Buffer, replaceLink: boolean): string | undefined {
+/** Move the saved private inode into the checkout. Moving, never copying, keeps a writer that is still open writing the key the user keeps. */
+function preserveSavedKey(key: SeededKey, replaceLink: boolean): string | undefined {
   const deploy = dirname(key.link);
   try {
     if (!lstatSync(deploy).isDirectory() || realpathSync(deploy) !== deploy) return undefined;
   } catch {
     return undefined;
   }
-  const recovery = join(deploy, `.${basename(key.link)}.oms-recovered-${randomUUID()}`);
-  let fd: number | undefined;
+  // The primary destination atomically replaces only the link this run made. If that is impossible, the fallback is a new
+  // random name ending in -keypair.json: future verification refuses it and Seatbelt never opens it to project commands.
+  if (replaceLink && ownedLink(key)) {
+    try {
+      renameSync(key.target, key.link);
+      return key.link;
+    } catch {}
+  }
+  const recovery = join(deploy, `${key.name}-recovered-${randomUUID()}-keypair.json`);
   try {
-    fd = openSync(recovery, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    writeFileSync(fd, bytes);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    // Renaming over the link never follows it. If the entry is no longer ours, or rename cannot replace it,
-    // the uniquely named recovery file is still a durable copy and is deliberately left behind.
-    if (replaceLink && ownedLink(key)) {
-      try {
-        renameSync(recovery, key.link);
-        return key.link;
-      } catch {}
-    }
+    renameSync(key.target, recovery);
     return recovery;
   } catch {
-    if (fd !== undefined)
-      try {
-        closeSync(fd);
-      } catch {}
-    try {
-      unlinkSync(recovery);
-    } catch {}
     return undefined;
   }
 }
 
 /**
  * Remove only the links this run made, and only while the private key is still our unchanged regular file. A key changed
- * through one of those links is first copied into the checkout as a regular file; if that copy cannot be proven, the
+ * through one of those links is first moved into the checkout as a regular file; if that move cannot be proven, the
  * private directory is retained rather than risking the only copy.
  */
 function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained: boolean; preserved: string[] } {
@@ -485,7 +471,7 @@ function releaseThrowawayKeys(keys: SeededKey[], privateDir: string): { retained
         continue;
       }
       if (!unchangedSeed(key, current)) {
-        const saved = preserveSavedKey(key, current.bytes, owned);
+        const saved = preserveSavedKey(key, owned);
         if (!saved) {
           retained = true;
           continue;
@@ -785,7 +771,7 @@ export async function verifyProject(
         );
       if (released.retained && keyDir)
         notices.push(
-          `A program key saved during verification could not be copied into the project; its private copy is kept at ${keyDir} so nothing is lost.`,
+          `A program key saved during verification could not be moved into the project; its private copy is kept at ${keyDir} so nothing is lost.`,
         );
       if (notices.length) outcome = { ...outcome, errors: [...outcome.errors, ...notices] };
     }
