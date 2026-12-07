@@ -131,7 +131,6 @@ test('Groq picker defaults to GPT OSS 20B and rejects retired catalog models', a
       'openai/gpt-oss-20b',
       'openai/gpt-oss-120b',
       'openai/gpt-oss-safeguard-20b',
-      'qwen/qwen3.6-27b',
       'qwen/qwen3.8-27b',
     ],
   );
