@@ -301,6 +301,7 @@ export async function runHarnessCommand(
         ...(runtime.modelRuntime ? { modelRuntime: runtime.modelRuntime } : {}),
         ...(runtime.clock ? { clock: runtime.clock } : {}),
         web: parsed.values.has('--web') && !parsed.values.has('--no-web'),
+        hostApproval: approval,
       });
     }
     const workspace = openWorkspace(

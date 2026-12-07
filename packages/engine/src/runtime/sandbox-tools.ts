@@ -305,7 +305,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const approve = async (command: string, signal?: AbortSignal): Promise<void> => {
     if (!backend.approvesCommands) return;
     const { hostTrust } = options;
-    if (hostTrust && (hostTrust.yolo || sandboxed())) return;
+    // An explicit deny policy (headless `--host-approval deny`) refuses even where a sandbox or YOLO would let a command through.
+    if (options.approvalPolicy !== 'deny' && hostTrust && (hostTrust.yolo || sandboxed())) return;
     await approveHostCommand(command, root, {
       policy: options.approvalPolicy,
       approve: hostApproval,

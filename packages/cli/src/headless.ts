@@ -422,6 +422,8 @@ export interface HeadlessTaskOptions {
   clock?: ChatSessionOptions['clock'];
   resume?: string;
   web?: boolean;
+  /** `--host-approval`: `deny` (the default) refuses every host command; `allow` runs them unconfined, as the user. */
+  hostApproval?: 'deny' | 'allow';
   signal?: AbortSignal;
 }
 
@@ -732,6 +734,7 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
     events.event('step', { id: 'task', status: 'running' });
 
     const sessionId = options.resume === undefined ? undefined : checkpointSessionId(options.resume);
+    const hostApproval = options.hostApproval === 'allow' ? 'allow' : 'deny';
     const chainRpcOverride = chainRpcUrl();
     const managedProxy = modelProxy();
     chat = await (options.start ?? createChatSession)({
@@ -744,8 +747,10 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
       maxOutputTokens: options.maxOutputTokens,
       ...(options.maxInputTokens === undefined ? {} : { maxInputTokens: options.maxInputTokens }),
       executionMode: 'bounded',
-      // The headless container/VM is the outer trust boundary; denying every shell command would make tasks unable to test.
-      yolo: true,
+      // `--host-approval allow` declares the headless container/VM the outer trust boundary, so commands run as the user.
+      // Anything else refuses every host command; the task file's instructions never widen that.
+      hostApprovalPolicy: hostApproval,
+      yolo: hostApproval === 'allow',
       ...(sessionId ? { sessionId } : {}),
       ...(options.modelSelection || (managedProxy && !options.model && options.resume === undefined)
         ? {
