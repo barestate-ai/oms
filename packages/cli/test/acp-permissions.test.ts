@@ -295,7 +295,6 @@ test('read-only solana, spl-token and anchor commands never ask, on a custom or 
     `spl-token supply Mint1 -u ${rpc}`,
     `spl-token display Mint1 -u ${rpc}`,
     `anchor build --provider.cluster ${rpc}`,
-    `anchor test --provider.cluster ${rpc}`,
     `anchor idl fetch Prog1 --provider.cluster ${rpc}`,
     `anchor keys list`,
   ];
@@ -342,6 +341,7 @@ test('signing commands on the same RPCs ask every time, with the reason', async 
     `spl-token mint Mint1 1 -u ${rpc}`,
     `anchor deploy --provider.cluster ${rpc}`,
     `anchor idl init Prog1 --provider.cluster ${rpc}`,
+    `anchor test --provider.cluster ${rpc}`,
     `anchor test --skip-local-validator --provider.cluster ${rpc}`,
     // A read-only command does not excuse a signing one next to it, or inside it.
     `solana balance -u ${rpc}; solana transfer Recipient1 1 -u ${rpc}`,
@@ -377,6 +377,14 @@ test('signing commands on the same RPCs ask every time, with the reason', async 
   );
 });
 
+test('anchor test asks unless its cluster is provably local or devnet', async () => {
+  const gate = make(async () => sel('reject_once'));
+  for (const command of ['anchor test', 'anchor test --provider.cluster mainnet', 'anchor test --skip-local-validator'])
+    assert.equal(await gate.commandGuard({ command }), false, command);
+  for (const command of ['anchor test --provider.cluster localnet', 'anchor test --provider.cluster devnet'])
+    assert.equal(await gate.commandGuard({ command }), true, command);
+});
+
 test('an unknown chain subcommand asks, and so does one that cannot be read', async () => {
   const seen: RequestPermissionRequest[] = [];
   const gate = make(async (req) => (seen.push(req), sel('reject_once')));
@@ -406,6 +414,8 @@ test('client MCP tools: names and descriptions decide when there is no hint', as
     { name: 'mcp__solana__get_signature_status', description: 'Look up the status of a transaction signature.' },
     { name: 'mcp__solana__list_tokens', description: 'Lists token accounts for an owner.' },
     { name: 'mcp__solana__transfer_sol' },
+    { name: 'mcp__solana__git_commit' },
+    { name: 'mcp__solana__gitReset' },
     { name: 'mcp__solana__doIt', description: 'Sends lamports from one account to another.' },
     { name: 'mcp__solana__lookup', annotations: { destructiveHint: true } },
     { name: 'mcp__solana__lookup2', annotations: { destructiveHint: true, readOnlyHint: true } },
@@ -433,6 +443,8 @@ test('client MCP tools: names and descriptions decide when there is no hint', as
 
   for (const [name, why] of [
     ['transfer_sol', /name suggests it writes \("transfer"\)/],
+    ['git_commit', /name suggests it writes \("commit"\)/],
+    ['gitReset', /name suggests it writes \("reset"\)/],
     ['doIt', /description suggests it writes \("sends"\)/],
     ['lookup', /destructiveHint: true/],
     ['lookup2', /destructiveHint: true/],
@@ -441,7 +453,7 @@ test('client MCP tools: names and descriptions decide when there is no hint', as
     assert.deepEqual(await call(name), blocked, name);
     assert.match((seen.at(-1)!.toolCall.content as { content: { text: string } }[])[0]!.content.text, why, name);
   }
-  assert.equal(seen.length, 5);
+  assert.equal(seen.length, 7);
   assert.ok(seen.every((req) => req.options.every((option) => option.kind !== 'allow_always')));
 
   // No hint and a read-only name still asks when the input carries a signer, a key, or a mainnet marker.

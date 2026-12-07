@@ -194,7 +194,8 @@ const READ_ONLY_SUBCOMMANDS: Record<string, readonly (readonly string[])[]> = {
     ['program', 'dump'],
   ],
   'spl-token': [['accounts'], ['balance'], ['supply'], ['display'], ['address'], ['account-info']],
-  anchor: [['build'], ['test'], ['idl', 'fetch'], ['keys', 'list']],
+  // `anchor test` is not here: against any cluster but localnet it deploys and sends to it.
+  anchor: [['build'], ['idl', 'fetch'], ['keys', 'list']],
 };
 /** Global options before the subcommand. Any other option there makes the subcommand unreadable, which asks. */
 const GLOBAL_OPTIONS: Record<string, { value: readonly string[]; flag: readonly string[] }> = {
@@ -271,14 +272,11 @@ function chainLeaf(program: string, args: string[], text: string): ShellLeaf {
   const known = (READ_ONLY_SUBCOMMANDS[program] ?? []).some(
     (entry) => entry.length <= parsed.path.length && entry.every((word, at) => parsed.path[at] === word),
   );
-  // `anchor test --skip-local-validator` runs against whatever cluster the config names, so it can send.
-  const againstConfiguredCluster =
-    program === 'anchor' && parsed.path[0] === 'test' && args.includes('--skip-local-validator');
-  if (known && !againstConfiguredCluster) return { text, chain: true, readOnly: true };
+  if (known) return { text, chain: true, readOnly: true };
   return writeLeaf(
     text,
     `${program} ${parsed.path.slice(0, 2).join(' ')}`,
-    parsed.path.some((word) => SIGNING_VERB.test(word)),
+    parsed.path.some((word) => SIGNING_VERB.test(word)) || (program === 'anchor' && parsed.path[0] === 'test'),
   );
 }
 
