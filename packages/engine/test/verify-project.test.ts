@@ -24,7 +24,7 @@ import net from 'node:net';
 import { dirname, join, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { hostSandbox, runOnHost, type SandboxResult } from '@oms/sandbox';
-import { verifyProject, type VerifyProjectDependencies } from '../src/runtime/verify-project.ts';
+import { removeOwnedLink, verifyProject, type VerifyProjectDependencies } from '../src/runtime/verify-project.ts';
 
 const success: SandboxResult = {
   exitCode: 0,
@@ -450,10 +450,7 @@ test(
     assert.equal(result.status, 'pass', result.errors.join('\n'));
     const report = (name: string) => readFileSync(join(f.project, `report-${name}`), 'utf8').trim();
     assert.equal(report('linked'), '0', 'the throwaway key linked in for the program is usable');
-    assert.ok(
-      report('target').startsWith(`${realpathSync(f.project)}${sep}`),
-      'the key is staged privately on the deploy filesystem',
-    );
+    assert.ok(!report('target').startsWith(f.project), 'the key lives outside the checkout');
     assert.notEqual(report('key-write'), '0', 'the tests cannot write the private key directory');
     assert.notEqual(report('other'), '0', 'every other keypair is unreadable');
     assert.equal(report('wallet'), f.wallet);
@@ -592,7 +589,7 @@ test('a developer key saved over a program key after the build is not opened to 
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-KEY-ATOMIC');
 });
 
-test('a key a developer writes in place through the linked throwaway is preserved as a project file before cleanup', async (t) => {
+test('a key a developer writes in place through the linked throwaway is left where it was, never copied or deleted', async (t) => {
   const f = anchorFixture(t);
   const key = join(f.project, 'target/deploy/prog-keypair.json');
   let privateTemp: string | undefined;
@@ -600,7 +597,7 @@ test('a key a developer writes in place through the linked throwaway is preserve
   f.deps.runBuild = async (options) => {
     const target = readlinkSync(key);
     writeFileSync(key, 'DEV-KEY-IN-PLACE');
-    privateTemp = dirname(target);
+    privateTemp = dirname(dirname(target));
     return build(options);
   };
   t.after(() => {
@@ -610,17 +607,35 @@ test('a key a developer writes in place through the linked throwaway is preserve
   // The saved key is no longer the seeded program id, so verification stops instead of deploying it.
   assert.equal(result.status, 'fail');
   assert.match(result.errors.join('\n'), /did not keep the throwaway program key/);
-  assert.equal(
-    lstatSync(key).isFile(),
-    true,
-    'the saved key is a regular project file, not a link into temporary storage',
-  );
+  assert.equal(lstatSync(key).isSymbolicLink(), true, 'the link to the saved key is left in place');
   assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-IN-PLACE');
   assert.ok(privateTemp, 'the build reached the seeded key');
-  assert.equal(existsSync(privateTemp), false, 'temporary storage can be cleaned once the key is preserved');
+  assert.equal(existsSync(privateTemp), true, 'the only copy of the saved key is kept, never deleted');
+  assert.match(result.errors.join('\n'), /left as it was/);
+  const deployEntries = readdirSync(join(f.project, 'target/deploy'));
+  assert.deepEqual(
+    deployEntries.filter((name) => name.includes('oms-recovered')),
+    [],
+    'nothing is copied into the checkout',
+  );
 });
 
-test('a key writer still active during cleanup keeps writing the recovered inode', async (t) => {
+test('an unchanged throwaway key is removed and its temporary storage cleaned', async (t) => {
+  const f = anchorFixture(t);
+  const key = join(f.project, 'target/deploy/prog-keypair.json');
+  let privateTemp: string | undefined;
+  const build = f.deps.runBuild;
+  f.deps.runBuild = async (options) => {
+    privateTemp = dirname(dirname(readlinkSync(key)));
+    return build(options);
+  };
+  await verifyProject(f, f.deps);
+  assert.ok(privateTemp, 'the build reached the seeded key');
+  assert.equal(lstatSync(key, { throwIfNoEntry: false }), undefined, 'the throwaway link is gone');
+  assert.equal(existsSync(privateTemp), false, 'temporary storage is cleaned');
+});
+
+test('a key writer still active during cleanup keeps writing the key the user keeps', async (t) => {
   const f = anchorFixture(t);
   const key = join(f.project, 'target/deploy/prog-keypair.json');
   let writer: number | undefined;
@@ -641,26 +656,35 @@ test('a key writer still active during cleanup keeps writing the recovered inode
   writeFileSync(writer, 'DEV-KEY-FINISHED-LATE');
   closeSync(writer);
   writer = undefined;
-  assert.equal(lstatSync(key).isFile(), true);
+  assert.equal(lstatSync(key).isSymbolicLink(), true, 'the changed key keeps its link');
   assert.equal(readFileSync(key, 'utf8'), 'DEV-KEY-FINISHED-LATE');
 });
 
-test('a fallback recovered key keeps a keypair name the sandbox never opens', async (t) => {
+test('a key saved through a link the developer then removed stays in its kept private copy, never in the checkout', async (t) => {
   const f = anchorFixture(t);
   const deploy = join(f.project, 'target/deploy');
   const key = join(deploy, 'prog-keypair.json');
+  let target: string | undefined;
   const build = f.deps.runBuild;
   f.deps.runBuild = async (options) => {
+    target = readlinkSync(key);
     writeFileSync(key, 'DEV-KEY-UNLINKED');
     unlinkSync(key);
     return build(options);
   };
+  t.after(() => {
+    if (target) rmSync(dirname(dirname(target)), { recursive: true, force: true });
+  });
   const result = await verifyProject(f, f.deps);
   assert.equal(result.status, 'fail');
-  const recovered = readdirSync(deploy).filter((name) => name.includes('prog') && name.includes('recovered'));
-  assert.equal(recovered.length, 1, `expected one recovery file in ${readdirSync(deploy).join(', ')}`);
-  assert.ok(recovered[0]!.endsWith('-keypair.json'), recovered[0]);
-  assert.equal(readFileSync(join(deploy, recovered[0]!), 'utf8'), 'DEV-KEY-UNLINKED');
+  assert.deepEqual(
+    readdirSync(deploy).filter((name) => name.includes('recovered')),
+    [],
+    'nothing is copied or moved into the checkout',
+  );
+  assert.ok(target);
+  assert.equal(readFileSync(target, 'utf8'), 'DEV-KEY-UNLINKED', 'the only copy is kept');
+  assert.match(result.errors.join('\n'), /left as it was/);
 });
 
 test('a recovered program key is read-only to the build on a rerun', seatbelt, async (t) => {
@@ -697,34 +721,6 @@ test('a recovered program key is read-only to the build on a rerun', seatbelt, a
     'the build cannot overwrite the recovered key',
   );
   assert.equal(readFileSync(recovered, 'utf8'), 'RECOVERED-KEY');
-});
-
-test('an unlinked recovered staging directory is read-only to the build on a rerun', seatbelt, async (t) => {
-  const f = anchorFixture(t);
-  assert.equal((await verifyProject(f, f.deps)).status, 'pass', 'the first run seeds and cleans up normally');
-  const staging = join(f.project, 'target/deploy/.oms-verify-keys-interrupted');
-  mkdirSync(staging, { mode: 0o700 });
-  const recovered = join(realpathSync(staging), 'prog-keypair.json');
-  writeFileSync(recovered, 'RECOVERED-UNLINKED-KEY', { mode: 0o600 });
-
-  const bin = mkdtempSync(join(tmpdir(), 'oms-verify-bin-'));
-  const savedPath = process.env.PATH;
-  t.after(() => {
-    process.env.PATH = savedPath;
-    rmSync(bin, { recursive: true, force: true });
-  });
-  writeFileSync(
-    join(bin, 'anchor'),
-    ['#!/bin/sh', `echo tampered > '${recovered}' 2>/dev/null; echo $? > target/staging-write`, 'exit 0'].join('\n'),
-    { mode: 0o755 },
-  );
-  process.env.PATH = `${bin}:${savedPath}`;
-  f.deps.runBuild = async (options) => runOnHost(options);
-
-  const result = await verifyProject(f, f.deps);
-  assert.equal(result.status, 'pass', result.errors.join('\n'));
-  assert.notEqual(readFileSync(join(f.project, 'target/staging-write'), 'utf8').trim(), '0');
-  assert.equal(readFileSync(recovered, 'utf8'), 'RECOVERED-UNLINKED-KEY');
 });
 
 test('a symlinked target is refused and nothing is created through it', async (t) => {
@@ -775,10 +771,6 @@ test('the build is given the seeded key as its program key', async (t) => {
   const target = seen.find((path) => path !== link);
   assert.ok(target, 'and its private target');
   assert.equal(resolved, target);
-  assert.ok(
-    target.startsWith(`${join(realpathSync(f.project), 'target', 'deploy')}${sep}`),
-    `the private key is staged on the deploy filesystem: ${target}`,
-  );
 });
 
 test('a build that replaces the seeded program key fails verification instead of deploying another address', async (t) => {
@@ -842,13 +834,13 @@ test('a key saved during the build and a pre-existing key survive byte-for-byte 
     return build(options);
   };
   t.after(() => {
-    const recovered = join(deploy, 'prog2-keypair.json');
-    if (existsSync(recovered)) chmodSync(recovered, 0o600);
-    if (saved && existsSync(saved)) chmodSync(saved, 0o600);
+    if (!saved) return;
+    chmodSync(saved, 0o600);
+    rmSync(dirname(dirname(saved)), { recursive: true, force: true });
   });
   const result = await verifyProject(f, f.deps);
   assert.equal(result.status, 'fail');
-  chmodSync(join(deploy, 'prog2-keypair.json'), 0o600);
+  chmodSync(saved!, 0o600);
   assert.equal(readFileSync(join(deploy, 'prog2-keypair.json'), 'utf8'), 'DEV-SAVED-IN-PLACE');
   assert.equal(readFileSync(join(deploy, 'prog-keypair.json'), 'utf8'), 'DEV-EXISTING');
 });
@@ -997,3 +989,31 @@ test(
     assert.ok(artifacts.includes('fx.so'), artifacts.join());
   },
 );
+
+test('removing a throwaway link never deletes a key saved over its path', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oms-verify-unlink-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'private-key.json');
+  writeFileSync(target, 'THROWAWAY');
+  const link = join(dir, 'prog-keypair.json');
+  symlinkSync(target, link);
+  const info = lstatSync(link);
+  const key = { link, target, identity: { dev: info.dev, ino: info.ino } };
+  // A developer atomically saves a real key over the link path after cleanup checked it.
+  writeFileSync(join(dir, 'saved.tmp'), 'DEV-ATOMIC-SAVE');
+  renameSync(join(dir, 'saved.tmp'), link);
+  assert.equal(removeOwnedLink(key), false);
+  assert.equal(lstatSync(link).isFile(), true);
+  assert.equal(readFileSync(link, 'utf8'), 'DEV-ATOMIC-SAVE');
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.includes('oms-unlink')),
+    [],
+    'the saved key is put back, nothing left aside',
+  );
+  // Our own untouched link is removed.
+  const link2 = join(dir, 'prog2-keypair.json');
+  symlinkSync(target, link2);
+  const info2 = lstatSync(link2);
+  assert.equal(removeOwnedLink({ link: link2, target, identity: { dev: info2.dev, ino: info2.ino } }), true);
+  assert.equal(lstatSync(link2, { throwIfNoEntry: false }), undefined);
+});
