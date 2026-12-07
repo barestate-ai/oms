@@ -88,6 +88,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Check generated plugin assets and run plugin tests
+        run: |
+          node scripts/build-plugins.mjs --check
+          node --test plugins/claude-code/test/*.test.mjs
+          node --test plugins/codex/test/*.test.mjs
+
+      - name: Validate the Claude Code marketplace and plugin
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: |
+          npm exec --yes --package=@anthropic-ai/claude-code@2.1.332 -- claude plugin validate --strict .
+          npm exec --yes --package=@anthropic-ai/claude-code@2.1.332 -- claude plugin validate --strict plugins/claude-code
+
       - name: Install the pinned Surfpool
         run: node packages/cli/src/bin.ts doctor --install || true
 

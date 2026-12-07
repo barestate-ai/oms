@@ -1,0 +1,20 @@
+{
+  "name": "barestate",
+  "interface": {
+    "displayName": "Barestate"
+  },
+  "plugins": [
+    {
+      "name": "oh-my-sol",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

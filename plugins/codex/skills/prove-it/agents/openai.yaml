@@ -1,0 +1,5 @@
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "oms"
+      description: "Oh My Sol local Solana verification"

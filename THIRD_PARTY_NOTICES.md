@@ -12,6 +12,9 @@ OMS maps selected original palette tokens to terminal UI roles and includes a co
 - **Solana Foundation solana-dev 2.7.0** — literal upstream notice: Copyright (c) 2026. [Reference source](https://github.com/solana-foundation/solana-dev-skill/blob/a265d11fcc1b0cfbbbe9dfe9deda57fd3c210eee/skills/solana-dev/SKILL.md), [license](https://github.com/solana-foundation/solana-dev-skill/blob/a265d11fcc1b0cfbbbe9dfe9deda57fd3c210eee/LICENSE). OMS's version-1 prefix is a concise curation, not the complete original skill.
 - **Helius Labs helius 1.1.5 / svm 1.2.0** — Copyright (c) 2026 Helius Labs. [Helius reference](https://github.com/helius-labs/core-ai/blob/80bee664d1c2e32abbb1f765e7096ce162c83482/helius-skills/helius/SKILL.md), [SVM reference](https://github.com/helius-labs/core-ai/blob/80bee664d1c2e32abbb1f765e7096ce162c83482/helius-skills/svm/SKILL.md), [license](https://github.com/helius-labs/core-ai/blob/80bee664d1c2e32abbb1f765e7096ce162c83482/LICENSE). OMS excludes live MCP/account/billing/trading/setup instructions.
 
+- **Model Context Protocol TypeScript SDK 1.32.2** — Copyright (c) 2024 Anthropic, PBC. The release bundles the SDK with its MIT LICENSE.
+- **Zod 4.6.7** — Copyright (c) 2025 Colin McDonnell. The release bundles Zod with its MIT LICENSE.
+
 The following MIT permission and warranty terms are retained for the MIT/MIT-X11 sources above:
 
 ```text

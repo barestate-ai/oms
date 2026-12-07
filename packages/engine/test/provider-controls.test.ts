@@ -568,3 +568,52 @@ test('an unchecked Claude Code login stays selectable until the first native che
   assert.equal(choice().configured, true);
   assert.equal(choice().selectable, true);
 });
+
+test('selecting Claude restores its saved thinking level instead of the launcher default', async () => {
+  const f = await fixture();
+  const faux = createFauxCore({
+    api: 'anthropic-messages',
+    provider: 'claude-code',
+    models: [
+      {
+        id: 'sonnet',
+        contextWindow: 1_000,
+        maxTokens: 100,
+        cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 },
+      },
+    ],
+  });
+  f.runtime.registerNativeProvider({
+    ...f.runtime.getProvider('anthropic')!,
+    id: 'claude-code',
+    name: 'Claude Code',
+    auth: {},
+    getModels: () => faux.models,
+    getAllModels: () => faux.models.map((model) => ({ ...model, type: 'chat' as const })),
+  });
+  let thinking: string | undefined;
+  const controls = createProviderControls({
+    modelRuntime: f.runtime,
+    session: {
+      async setModel() {},
+      setThinkingLevel(level) {
+        thinking = level;
+      },
+    },
+    maxOutputTokens: 50,
+    signal: f.controller.signal,
+    checkAuthFile() {},
+    async withUserOperation(action) {
+      return action();
+    },
+    modelThinkingLevel: () => 'xhigh',
+    claudeCodeAccess: {
+      status: () => ({ installed: true, configured: true, checked: true, detail: 'Signed in' }),
+      async inspect() {
+        return { installed: true, configured: true, checked: true, detail: 'Signed in' };
+      },
+    },
+  });
+  await controls.selectModel('claude-code', 'sonnet');
+  assert.equal(thinking, 'xhigh');
+});

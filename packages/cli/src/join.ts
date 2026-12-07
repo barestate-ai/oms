@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { omsCommand, resolveChatFolder } from '@oms/engine';
+import { omsCommand, resolveChatFolder, workspaceGitIdentity } from '@oms/engine';
 import { writeJoinedSession, writeShare } from './remote/share.ts';
 
 export interface JoinDeps {
@@ -48,7 +48,13 @@ export async function joinSession(args: string[], deps: JoinDeps): Promise<strin
       response = await fetch(`${base}/api/hello`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ client: secret, code, name, kind: 'oms' }),
+        body: JSON.stringify({
+          client: secret,
+          code,
+          name,
+          kind: 'oms',
+          gitIdentity: workspaceGitIdentity(deps.folder),
+        }),
         ...(signal ? { signal } : {}),
       });
     } catch {

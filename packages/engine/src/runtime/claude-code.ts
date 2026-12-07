@@ -18,6 +18,7 @@ import {
   type AssistantMessage,
   type Model,
   type Provider,
+  type SimpleStreamOptions,
   type StreamOptions,
   type TranscriptContext,
   type TranscriptMessages,
@@ -1425,7 +1426,9 @@ export class ClaudeCodeSession implements NativeChatControls {
             !Object.hasOwn(NATIVE_MODELS, model.id)
           )
             throw new Error('Unsupported Claude Code model');
-          const effort = claudeCodeEffort(this.options.effort);
+          const effort = claudeCodeEffort(
+            (options as SimpleStreamOptions | undefined)?.reasoning ?? this.options.effort,
+          );
           const key = hash({
             model: model.id,
             effort,
@@ -1665,7 +1668,16 @@ export async function createClaudeCodeProvider(
             api: CLAUDE_CODE_PROVIDER,
             baseUrl: CLAUDE_CODE_BASE_URL,
             input: ['text'] as 'text'[],
-            reasoning: false,
+            reasoning: true,
+            thinkingLevelMap: {
+              off: null,
+              minimal: null,
+              low: 'low',
+              medium: 'medium',
+              high: 'high',
+              xhigh: 'xhigh',
+              max: 'max',
+            },
           },
         ]
       : [];

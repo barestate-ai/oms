@@ -22,6 +22,7 @@ import type { RuntimeEnvironment } from './session-environment.ts';
 import type { CommonSessionOptions } from './session-types.ts';
 import { createDiagnosisExtension } from './solana-diagnosis.ts';
 import { createWeb } from './web.ts';
+import { staticCommitAttribution, warnGitIdentityFallback, workspaceGitIdentity } from './git-identity.ts';
 
 /** The task's tools: sandbox commands, toolchain report, optional web, the knowledge source and the optional edge check. */
 export interface SessionTools {
@@ -50,6 +51,8 @@ export function createSessionTools(
   const { root } = env;
   const backend = backendFor(environment);
   const taskRoot = backend.taskRoot(root.codeRoot);
+  const gitIdentity = workspaceGitIdentity(root.codeRoot);
+  warnGitIdentityFallback(gitIdentity, root.forbidden.stateDir);
   const configuredChainRpcUrl = options.chainRpcUrl ? validateChainRpcUrl(options.chainRpcUrl) : undefined;
   const chainRpcUrl = configuredChainRpcUrl ?? backend.rpcUrl(env.surfnetPort);
   const diagnosisRpcUrl = configuredChainRpcUrl ?? `http://127.0.0.1:${env.surfnetPort}`;
@@ -69,6 +72,7 @@ export function createSessionTools(
     rpcUrl: chainRpcUrl,
     signal: life.controller.signal,
     surfpool: backend.surfpoolPath(environment),
+    commitAttribution: options.commitAttribution ?? staticCommitAttribution(gitIdentity),
     outputMode: options.outputMode,
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
