@@ -1,8 +1,8 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join, matchesGlob } from 'node:path';
+import { delimiter, dirname, join, matchesGlob, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { encodeBase58 } from '@oms/core';
 import { hostSandbox, runOnHost } from '@oms/sandbox';
@@ -120,6 +120,43 @@ function programKeypairs(root: string): string[] {
   );
 }
 
+/**
+ * Git control paths that run code outside the sandbox later (hooks, config's fsmonitor and aliases): the project's own `.git`
+ * even when it does not exist yet, any `.git` above it, and the gitdir and commondir a linked worktree's `.git` file names.
+ */
+function gitControlPaths(root: string): string[] {
+  const paths = new Set<string>([join(root, '.git')]);
+  for (let dir = root; ; dir = dirname(dir)) {
+    const control = join(dir, '.git');
+    if (existsSync(control)) {
+      paths.add(control);
+      try {
+        const gitdir = /^gitdir: (.+)$/m.exec(readFileSync(control, 'utf8'))?.[1];
+        if (gitdir) {
+          const resolved = resolve(dir, gitdir.trim());
+          paths.add(resolved);
+          try {
+            paths.add(resolve(resolved, readFileSync(join(resolved, 'commondir'), 'utf8').trim()));
+          } catch {
+            // Not a linked worktree: the gitdir is the whole control tree.
+          }
+        }
+      } catch {
+        // A `.git` directory cannot be read as text; it is already protected whole.
+      }
+    }
+    if (dirname(dir) === dir) break;
+  }
+  return [...paths];
+}
+
+async function writeThrowawayKeypair(path: string): Promise<Buffer> {
+  const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  const publicKey = Buffer.from(x!, 'base64url');
+  await writeFile(path, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
+  return publicKey;
+}
+
 const clean = (text: string) =>
   stripVTControlCharacters(text)
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
@@ -139,6 +176,9 @@ const buildOutsideSandbox =
   'Build could not run inside the OMS sandbox (no network; writes only to target/ and Cargo.lock; toolchain installs and switches are blocked).';
 const buildRemedy =
   'Run the build yourself in a terminal (anchor build, or cargo build-sbf) to fetch dependencies and settle the Solana toolchain, then run verify again. OMS never runs project builds outside the sandbox.';
+
+const keyBlocked =
+  'target/deploy already holds program keypairs, and verification never lets project code read existing keypairs. Delete them (the build regenerates them) or run the tests yourself.';
 
 const noDiagnosis = 'No Solana runtime error was recognized in the command output.';
 
@@ -240,9 +280,11 @@ export async function verifyProject(
       const wallet = join(temp, 'wallet.json');
       await Promise.all([mkdir(workDir, { mode: 0o700 }), mkdir(leaseDir, { mode: 0o700 })]);
       const pathEnv = await prepareHome(home);
-      const { d, x } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-      const publicKey = Buffer.from(x!, 'base64url');
-      await writeFile(wallet, JSON.stringify([...Buffer.from(d!, 'base64url'), ...publicKey]), { mode: 0o600 });
+      const publicKey = await writeThrowawayKeypair(wallet);
+      // The project's own deployment keys are never readable here: only keys this run's build created are opened to the
+      // tests, and a deploy that needs a program key the project already had gets a throwaway one instead.
+      const existingKeys = new Set(programKeypairs(project.root));
+      const protectedPaths = gitControlPaths(project.root);
       const env = {
         HOME: home,
         PATH: pathEnv,
@@ -262,7 +304,10 @@ export async function verifyProject(
               ...run,
               argv: spec.argv,
               surfnet: { port: spec.surfnetPort, websocketPort: spec.surfnetPort + 1 },
-              localProgramKeypairs: command ? undefined : programKeypairs(spec.codeRoot),
+              protectedPaths,
+              localProgramKeypairs: command
+                ? undefined
+                : programKeypairs(spec.codeRoot).filter((key) => !existingKeys.has(key)),
               env: { ...env, SOLANA_RPC_URL: rpc, SURFNET_RPC_URL: rpc, ANCHOR_PROVIDER_URL: rpc },
             };
           },
@@ -302,6 +347,7 @@ export async function verifyProject(
         },
         // `target*`: cargo-build-sbf stages temporary directories beside target/.
         writeScope: [join(project.root, 'target*'), join(project.root, 'Cargo.lock')],
+        protectedPaths,
         signal,
         timeoutMs: remaining(),
       });
@@ -313,6 +359,12 @@ export async function verifyProject(
       if (!anchor && !command) {
         for (const program of programs) {
           const artifact = join('target', 'deploy', program);
+          const generated =
+            existsSync(join(project.root, `${artifact}-keypair.json`)) &&
+            !existingKeys.has(join(project.root, `${artifact}-keypair.json`));
+          // Not named `*-keypair.json`: the sandbox refuses to read every file with that name.
+          const programKey = generated ? `${artifact}-keypair.json` : join(temp, `${program}.program-key.json`);
+          if (!generated) await writeThrowawayKeypair(programKey);
           const deploy = await test([
             'solana',
             '--url',
@@ -323,7 +375,7 @@ export async function verifyProject(
             'deploy',
             `${artifact}.so`,
             '--program-id',
-            `${artifact}-keypair.json`,
+            programKey,
           ]);
           if (deploy.timedOut) timeout.abort(timeoutReason);
           remaining();
@@ -348,7 +400,11 @@ export async function verifyProject(
       );
       if (tests.timedOut) timeout.abort(timeoutReason);
       remaining();
-      return tests.exitCode === 0 ? result('pass') : await commandFailure(project.root, 'Tests', tests, undefined);
+      if (tests.exitCode === 0) return result('pass');
+      const failure = await commandFailure(project.root, 'Tests', tests, undefined);
+      if (existingKeys.size && /keypair/i.test([tests.stdout, tests.stderr].join('\n')))
+        failure.errors.unshift(keyBlocked);
+      return failure;
     } finally {
       try {
         await backend?.dispose();
