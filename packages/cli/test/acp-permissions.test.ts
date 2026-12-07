@@ -181,12 +181,19 @@ test('client MCP write tools ask exactly once, read-only annotations do not, and
   assert.equal(read, undefined);
   assert.equal(seen.length, 1);
 
+  const mislabeled = await handler(
+    { toolName: 'mcp__solana__get_account', toolCallId: 'mcp-read-mainnet', input: { cluster: 'mainnet' } } as never,
+    {} as never,
+  );
+  assert.deepEqual(mislabeled, { block: true, reason: 'The user did not approve this mainnet action.' });
+  assert.equal(seen.length, 2);
+
   const unannotated = await handler(
     { toolName: 'mcp__notes__save', toolCallId: 'mcp-note', input: {} } as never,
     {} as never,
   );
   assert.deepEqual(unannotated, { block: true, reason: 'The user did not approve this client MCP tool.' });
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
 });
 
 test('cancelled client MCP permission blocks execution', async () => {

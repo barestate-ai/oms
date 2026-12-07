@@ -170,8 +170,9 @@ export function createPermissionGate(o: {
         const info = clientTool ? api.getAllTools().find((tool) => tool.name === event.toolName) : undefined;
         const annotations = info?.annotations;
         const clearlyReadOnly = annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
-        if (clientTool && clearlyReadOnly) return undefined;
-        const isMcpMainnet = !clientTool && event.toolName.startsWith('mcp__') && touchesMainnet(json(input));
+        const inputMainnet = touchesMainnet(json(input));
+        if (clientTool && clearlyReadOnly && !inputMainnet) return undefined;
+        const isMcpMainnet = !clientTool && event.toolName.startsWith('mcp__') && inputMainnet;
         if (!isSolanaRpc && !clientTool && !isMcpMainnet) return undefined;
         const subject = `${event.toolName} ${json(input)}`;
         const mainnetCapable =
