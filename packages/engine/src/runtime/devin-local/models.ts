@@ -194,10 +194,14 @@ export const FALLBACK_MODELS: ProviderModelConfig[] = [
   },
 ];
 
+function hasPricedModel(models: readonly ProviderModelConfig[]): boolean {
+  return models.some((model) => model.cost.input > 0 && model.cost.output > 0);
+}
+
 export function modelsFromCatalog(catalog: DevinCatalog | null): ProviderModelConfig[] {
   if (!catalog?.families?.length) return FALLBACK_MODELS;
   const models = catalog.families.flatMap(familyToModels);
-  return models.length > 0 ? models : FALLBACK_MODELS;
+  return hasPricedModel(models) ? models : FALLBACK_MODELS;
 }
 
 let activeModels: ProviderModelConfig[] | null = null;
@@ -220,15 +224,17 @@ export function currentDevinModels(): ProviderModelConfig[] {
 
 export async function refreshDevinModels(signal?: AbortSignal, cwd = process.cwd()): Promise<ProviderModelConfig[]> {
   const catalog = await loadCliCatalog(signal, cwd);
-  if (catalog && isUsableCatalog(catalog)) {
+  const discovered = catalog?.families?.length ? catalog.families.flatMap(familyToModels) : [];
+  if (catalog && isUsableCatalog(catalog) && hasPricedModel(discovered)) {
     try {
       writeCatalogCache(catalog);
     } catch {
       // Cache persistence is best-effort; keep the freshly discovered catalog in memory.
     }
+    activeModels = discovered;
+    return activeModels;
   }
-  activeModels = modelsFromCatalog(catalog);
-  return activeModels;
+  return currentDevinModels();
 }
 
 async function loadCliCatalog(signal: AbortSignal | undefined, cwd: string): Promise<DevinCatalog | null> {

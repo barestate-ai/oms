@@ -465,9 +465,11 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     };
     // Under `transport: 'sse'` an API provider can only be reached through the single metered
     // request below; a failure with zero issued requests provably sent nothing, so it settles
-    // `not_dispatched` and frees the reservation. Claude Code's and Devin Local's native CLI
-    // channels are not metered here, so they always count as possibly sent.
-    const reachedProvider = (): boolean => isClaudeCodeModel(model) || isDevinLocalModel(model) || httpRequests > 0;
+    // `not_dispatched` and frees the reservation. Claude Code's native channel is not metered
+    // here, so it always counts as possibly sent; Devin Local signals right before spawning.
+    let devinLaunched = false;
+    const reachedProvider = (): boolean =>
+      isClaudeCodeModel(model) || (isDevinLocalModel(model) ? devinLaunched : httpRequests > 0);
     const releaseUndispatched = (): boolean => {
       if (!dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -685,6 +687,13 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           // Leave an absent timeout to Pi's per-request settings resolver (including its
           // saved zero/disabled semantics). The independent wall deadline above always applies.
           ...(options?.timeoutMs === 0 ? { timeoutMs: remaining } : {}),
+          ...(isDevinLocalModel(model)
+            ? {
+                onDevinLaunch: () => {
+                  devinLaunched = true;
+                },
+              }
+            : {}),
           // Real provider adapters accept this fetch. It also refuses hidden SDK fallback/retry HTTP calls.
           fetch: (async (input, init) => {
             if (!payloadAccepted) throw new Error('metered transport refused before the input cap was checked');

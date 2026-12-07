@@ -173,7 +173,7 @@ export function createProviderControls(options: ProviderControlsOptions): Provid
     const supported = new Set(supportedModels().map((model) => model.provider));
     return modelRuntime
       .getProviders()
-      .filter((provider) => supported.has(provider.id))
+      .filter((provider) => supported.has(provider.id) || provider.id === DEVIN_PROVIDER)
       .map((provider) => ({
         id: provider.id,
         name: provider.name,

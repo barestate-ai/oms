@@ -162,8 +162,8 @@ test('catalog pricing makes SWE variants budget-visible', () => {
   assert.equal(listed.input.includes('image'), false);
 });
 
-test('Devin Local rejects local input caps and settles cancelled in-flight turns as uncertain', async () => {
-  const ledger = createBudgetLedger({
+test('Devin Local rejects local input caps and settles cancellations on each side of CLI launch', async () => {
+  const preLaunchLedger = createBudgetLedger({
     caps: { tokens: 1_000_000, spendMicroUsd: 50_000_000, wallClockMs: 60_000 },
     clock: Date.now,
     persist() {},
@@ -171,54 +171,87 @@ test('Devin Local rejects local input caps and settles cancelled in-flight turns
   assert.equal(requestBound(model, 8_192, 'bounded', 65_536), null);
   assert.notEqual(requestBound(model, 8_192, 'bounded'), null);
   assert.equal(measuredInputBound(model, { messages: [{ role: 'user', content: 'hi' }] }), undefined);
-  assert.equal(modelReadiness(model, ledger, 8_192, 'bounded', 65_536).ready, false);
-  assert.equal(modelReadiness(model, ledger, 8_192, 'bounded').ready, true);
+  assert.equal(modelReadiness(model, preLaunchLedger, 8_192, 'bounded', 65_536).ready, false);
+  assert.equal(modelReadiness(model, preLaunchLedger, 8_192, 'bounded').ready, true);
 
-  const controller = new AbortController();
-  const metered = createMeteredStream({
+  const makeAbortedError = () => ({
+    type: 'error' as const,
+    reason: 'aborted' as const,
+    error: {
+      role: 'assistant' as const,
+      content: [],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'aborted' as const,
+      errorMessage: 'cancelled',
+      timestamp: Date.now(),
+    },
+  });
+
+  // Cancelled before CLI launch: releases reservation as not_dispatched so bounded runs continue.
+  const preController = new AbortController();
+  const preMetered = createMeteredStream({
     streamFunction: () => {
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
-        controller.abort();
-        stream.push({
-          type: 'error',
-          reason: 'aborted',
-          error: {
-            role: 'assistant',
-            content: [],
-            api: model.api,
-            provider: model.provider,
-            model: model.id,
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-            stopReason: 'aborted',
-            errorMessage: 'cancelled',
-            timestamp: Date.now(),
-          },
-        });
+        preController.abort();
+        stream.push(makeAbortedError());
         stream.end();
       });
       return stream;
     },
-    ledger,
+    ledger: preLaunchLedger,
     maxOutputTokens: 8_192,
-    logicalTurnId: () => 'turn-1',
+    logicalTurnId: () => 'turn-pre',
     allocate: createDispatchAllocator(),
     executionMode: 'bounded',
   });
   const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 1 }] });
-  const events = [];
-  for await (const event of await metered(model, context, { signal: controller.signal })) events.push(event);
-  assert.equal(ledger.snapshot().accounting, 'unknown');
+  for await (const _event of await preMetered(model, context, { signal: preController.signal })) {
+    // drain
+  }
+  assert.equal(preLaunchLedger.snapshot().accounting, 'known');
+
+  // Cancelled after CLI launch: retains reservation as uncertain (fail-closed).
+  const postLaunchLedger = createBudgetLedger({
+    caps: { tokens: 1_000_000, spendMicroUsd: 50_000_000, wallClockMs: 60_000 },
+    clock: Date.now,
+    persist() {},
+  });
+  const postController = new AbortController();
+  const postMetered = createMeteredStream({
+    streamFunction: (_m, _c, opts) => {
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        (opts as { onDevinLaunch?: () => void } | undefined)?.onDevinLaunch?.();
+        postController.abort();
+        stream.push(makeAbortedError());
+        stream.end();
+      });
+      return stream;
+    },
+    ledger: postLaunchLedger,
+    maxOutputTokens: 8_192,
+    logicalTurnId: () => 'turn-post',
+    allocate: createDispatchAllocator(),
+    executionMode: 'bounded',
+  });
+  for await (const _event of await postMetered(model, context, { signal: postController.signal })) {
+    // drain
+  }
+  assert.equal(postLaunchLedger.snapshot().accounting, 'unknown');
 });
 
-test('discovered Devin models persist across restarts via the catalog cache', async () => {
+test('discovered Devin models persist across restarts and ignore unpriced catalogs', async () => {
   const cacheHome = mkdtempSync(join(tmpdir(), 'oms-devin-cache-'));
   const cliDir = mkdtempSync(join(tmpdir(), 'oms-devin-models-cli-'));
   const script = join(cliDir, 'devin');
@@ -241,6 +274,19 @@ console.log(JSON.stringify({families:[{family_label:'Custom Devin',family_uid:'c
     resetDevinModelsCache();
     const restored = currentDevinModels();
     assert.equal(restored[0]?.id, 'custom-devin-high');
+
+    // An unpriced discovery response must not overwrite the usable cached catalog.
+    writeFileSync(
+      script,
+      `#!${process.execPath}
+console.log(JSON.stringify({families:[{family_label:'Unpriced',family_uid:'unpriced',slug:'unpriced',variants:[{model_uid:'unpriced-high',label:'high',max_context_tokens:262000,max_output_tokens:128000}]}]}));`,
+      { mode: 0o700 },
+    );
+    chmodSync(script, 0o700);
+    const afterUnpriced = await refreshDevinModels(undefined, cliDir);
+    assert.equal(afterUnpriced[0]?.id, 'custom-devin-high');
+    resetDevinModelsCache();
+    assert.equal(currentDevinModels()[0]?.id, 'custom-devin-high');
   } finally {
     if (originalXdg === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = originalXdg;

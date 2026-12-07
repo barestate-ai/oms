@@ -121,11 +121,13 @@ export async function runDevin(
     signal?: AbortSignal;
     maxOutputBytes?: number;
     workspace?: string;
+    onLaunch?: () => void;
   },
 ): Promise<DevinRunResult> {
   if (options.signal?.aborted) throw new Error('Devin request cancelled');
   const bin = findDevinBin(options.workspace ?? process.cwd());
   if (!bin) throw new Error('Devin CLI not found. Install it and run `devin auth login`.');
+  options.onLaunch?.();
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(bin, args, {
       cwd: options.cwd,
