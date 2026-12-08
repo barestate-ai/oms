@@ -166,6 +166,27 @@ export async function createSessionModel(
   }));
   // Registration queues auth snapshot updates; finish canonical offline restoration before selection.
   await modelRuntime.refresh({ allowNetwork: false, signal: controller.signal });
+  const settingsManager = createHarnessSettings(agentRoot);
+  if (!options.model && !options.modelSelection) {
+    // Pi skips a saved or resumed model whose provider is not yet configured, and the native CLI logins are only
+    // probed on demand. Probe the one the session would pick before pi resolves it, so a new session (a client such
+    // as an ACP editor starts one with no explicit model) lands on the same model the TUI's /model saved.
+    const saved = [
+      settingsManager.getDefaultProvider(),
+      ...env.manager
+        .getBranch()
+        .filter((entry) => entry.type === 'model_change')
+        .map((entry) => entry.provider),
+    ];
+    const probed = saved.includes(CLAUDE_CODE_PROVIDER) || saved.includes(DEVIN_PROVIDER);
+    try {
+      if (saved.includes(CLAUDE_CODE_PROVIDER)) await native.verifyAccess(controller.signal);
+      if (saved.includes(DEVIN_PROVIDER)) await ensureDevinCliAuth(controller.signal);
+    } catch {
+      // An unavailable CLI leaves the provider unconfigured: the caller reports that no model is set up.
+    }
+    if (probed) await modelRuntime.refresh({ allowNetwork: false, signal: controller.signal });
+  }
   const selectedModel =
     options.model ??
     (options.modelSelection
@@ -173,7 +194,6 @@ export async function createSessionModel(
       : undefined);
   if (options.modelSelection && !selectedModel) throw new Error('The selected model is not in the installed catalog');
   if (options.modelProxy) validateManagedShellModel(selectedModel);
-  const settingsManager = createHarnessSettings(agentRoot);
   const resourceLoader = new DefaultResourceLoader({
     cwd: codeRoot,
     agentDir: agentRoot,
