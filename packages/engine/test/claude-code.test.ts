@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -1689,6 +1689,91 @@ test('a session launched on a native model verifies the ambient login on its fir
         await chat.session.prompt('say hi');
         assert.match(JSON.stringify(chat.session.messages), /"reply"/);
         assert.equal(authChecks(directory), 1, 'the first-use gate and session start share one check');
+      } finally {
+        await chat.close();
+      }
+    } finally {
+      rmSync(f.base, { recursive: true, force: true });
+    }
+  }));
+test('a new session with no explicit model opens on the saved native default, verifying the login first', async () =>
+  fixture('ok', async (directory) => {
+    const f = await createChatFixture();
+    try {
+      saveNativeDefault(f.stateRoot);
+      const chat = await createChatSession({
+        ...f.options,
+        model: undefined,
+        caps: { tokens: 10_000_000, spendMicroUsd: 1_000_000, wallClockMs: 120_000 },
+      });
+      try {
+        assert.deepEqual(
+          { provider: chat.session.model?.provider, id: chat.session.model?.id },
+          { provider: 'claude-code', id: 'haiku' },
+        );
+        assert.equal(authChecks(directory), 1, 'the saved native default was verified once at session start');
+      } finally {
+        await chat.close();
+      }
+    } finally {
+      rmSync(f.base, { recursive: true, force: true });
+    }
+  }));
+function saveNativeDefault(stateRoot: string) {
+  const agent = join(stateRoot, 'agent');
+  mkdirSync(agent, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(agent, 'settings.json'),
+    JSON.stringify({ defaultProvider: 'claude-code', defaultModel: 'haiku' }),
+    {
+      mode: 0o600,
+    },
+  );
+}
+test('the early look at a saved native default is not trusted by the first prompt', async () =>
+  fixture('ok', async (directory) => {
+    const f = await createChatFixture();
+    try {
+      saveNativeDefault(f.stateRoot);
+      const chat = await createChatSession({
+        ...f.options,
+        model: undefined,
+        caps: { tokens: 10_000_000, spendMicroUsd: 1_000_000, wallClockMs: 120_000 },
+      });
+      try {
+        assert.equal(chat.session.model?.provider, 'claude-code');
+        // The CLI switches to a billed API login between opening the session and the first message.
+        const stub = join(directory, 'claude');
+        writeFileSync(
+          stub,
+          readFileSync(stub, 'utf8').replace(`mode==='api-auth'?'api_key':'claude.ai'`, `'api_key'`),
+          {
+            mode: 0o755,
+          },
+        );
+        await assert.rejects(chat.session.prompt('say hi'), /claude auth login/);
+        assert.equal(existsSync(join(directory, 'launch')), false, 'no native turn is launched under the new login');
+      } finally {
+        await chat.close();
+      }
+    } finally {
+      rmSync(f.base, { recursive: true, force: true });
+    }
+  }));
+test('a bounded run keeps its explicit-model rule and never adopts a saved native default', async () =>
+  fixture('ok', async (directory) => {
+    const f = await createChatFixture();
+    try {
+      saveNativeDefault(f.stateRoot);
+      const chat = await createChatSession({
+        ...f.options,
+        executionMode: 'bounded',
+        model: undefined,
+        caps: { tokens: 10_000_000, spendMicroUsd: 1_000_000, wallClockMs: 120_000 },
+      });
+      try {
+        assert.notEqual(chat.session.model?.provider, 'claude-code');
+        assert.equal(authChecks(directory), 0, 'a bounded session never spawns the CLI for a saved default');
       } finally {
         await chat.close();
       }
