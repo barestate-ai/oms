@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- New `oms acp` sessions open on the model you saved in the terminal interface, including Claude Code and Devin Local, whose native logins are now checked when the session starts. Before, an editor could get "No model is set up" even though the terminal interface had one.
+
 ## 0.1.7
 
 - `oms acp` runs OMS as an Agent Client Protocol agent, so Zed, JetBrains and other ACP editors can use it. Editor terminals, file access, permission prompts (including a prompt before anything touches mainnet), client MCP servers and saved-session loading all work through the protocol.
