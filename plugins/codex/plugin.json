@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oh-my-sol",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "description": "Build, deploy and test Solana projects on a fresh local chain.",
   "author": { "name": "Barestate" },
   "repository": "https://github.com/barestate-ai/oms",
