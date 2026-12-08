@@ -17,6 +17,7 @@ import {
   CLAUDE_CODE_PROVIDER,
   claudeCodeEffort,
   createClaudeCodeProvider,
+  inspectClaudeCode,
   type NativeChatControls,
 } from './claude-code.ts';
 import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
@@ -167,10 +168,13 @@ export async function createSessionModel(
   // Registration queues auth snapshot updates; finish canonical offline restoration before selection.
   await modelRuntime.refresh({ allowNetwork: false, signal: controller.signal });
   const settingsManager = createHarnessSettings(agentRoot);
-  if (!options.model && !options.modelSelection) {
+  if (!options.model && !options.modelSelection && env.executionMode === 'interactive') {
     // Pi skips a saved or resumed model whose provider is not yet configured, and the native CLI logins are only
-    // probed on demand. Probe the one the session would pick before pi resolves it, so a new session (a client such
-    // as an ACP editor starts one with no explicit model) lands on the same model the TUI's /model saved.
+    // probed on demand. Discover the one the session would pick before pi resolves it, so a new interactive session
+    // (a client such as an ACP editor starts one with no explicit model) lands on the model the TUI's /model saved.
+    // Bounded runs keep their explicit model rule: native models cannot take their caps. The probe only updates the
+    // provider snapshot; the first prompt still verifies the login itself, so a later sign-in change is never trusted
+    // from this early look.
     const saved = [
       settingsManager.getDefaultProvider(),
       ...env.manager
@@ -178,14 +182,15 @@ export async function createSessionModel(
         .filter((entry) => entry.type === 'model_change')
         .map((entry) => entry.provider),
     ];
-    const probed = saved.includes(CLAUDE_CODE_PROVIDER) || saved.includes(DEVIN_PROVIDER);
+    const claude = saved.includes(CLAUDE_CODE_PROVIDER);
+    const devin = saved.includes(DEVIN_PROVIDER);
     try {
-      if (saved.includes(CLAUDE_CODE_PROVIDER)) await native.verifyAccess(controller.signal);
-      if (saved.includes(DEVIN_PROVIDER)) await ensureDevinCliAuth(controller.signal);
+      if (claude) await inspectClaudeCode(controller.signal);
+      if (devin) await ensureDevinCliAuth(controller.signal);
     } catch {
       // An unavailable CLI leaves the provider unconfigured: the caller reports that no model is set up.
     }
-    if (probed) await modelRuntime.refresh({ allowNetwork: false, signal: controller.signal });
+    if (claude || devin) await modelRuntime.refresh({ allowNetwork: false, signal: controller.signal });
   }
   const selectedModel =
     options.model ??
