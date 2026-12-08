@@ -1,6 +1,3 @@
-import { DEFAULT_OPTIONS, renderText, runChecks, summarize } from './doctor/checks.ts';
-import { nodeEnv } from './doctor/node-env.ts';
-import { installPinnedSurfpool } from './doctor/install.ts';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,22 +5,13 @@ import { createInterface } from 'node:readline/promises';
 import { addAbortSignal } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { configuredBackend, defaultHarnessEnvironment, omsCommand } from '@oms/engine';
-import { runHarnessCommand } from './harness.ts';
-import { toolchainCommand } from './toolchain.ts';
-import { runReviewCommand } from './review.ts';
-import { checkLocalPrerequisites, joinLocal, omsHome, startLocal } from '../../../scripts/start-local.ts';
+import { omsCommand } from '@oms/engine/cli-command';
 import { runUpdate, updateDeps, updateNotice } from './update.ts';
-import { runExec } from './exec.ts';
 import { COMMANDS, commandHelp, suggestCommand, wantsHelp } from './help.ts';
-import { runErrorCommand } from './error-command.ts';
-import { runDiagnoseCommand, runProgramCommand } from './solana-command.ts';
-import { runVerifyCommand } from './verify-command.ts';
-import { runSessionsCommand } from './sessions.ts';
-import { accountControls, runAccountCommand } from './account-command.ts';
 import { completionScript, SHELLS, type Shell } from './completion.ts';
-import { runConfigCommand } from './config-command.ts';
-import { runUninstall } from './uninstall.ts';
+import { incompleteInstallMessage } from './install-integrity.ts';
+// Every other command module loads inside its branch, so --version, help and completion skip the agent's module graph.
+const local = () => import('../../../scripts/start-local.ts');
 
 const installRoot = new URL('../../../', import.meta.url);
 // The packed archive's root package.json carries the release version.
@@ -118,6 +106,10 @@ async function doctor(args: string[]): Promise<number> {
     throw new Error('--surfpool-binary needs a path');
   }
   if (rpcIdx >= 0 && (!args[rpcIdx + 1] || args[rpcIdx + 1]!.startsWith('--'))) throw new Error('--rpc needs a URL');
+  const { configuredBackend, defaultHarnessEnvironment } = await import('@oms/engine');
+  const { DEFAULT_OPTIONS, renderText, runChecks, summarize } = await import('./doctor/checks.ts');
+  const { nodeEnv } = await import('./doctor/node-env.ts');
+  const { installPinnedSurfpool } = await import('./doctor/install.ts');
   const sandboxIdx = args.indexOf('--sandbox');
   const backend = configuredBackend(sandboxIdx >= 0 ? (args[sandboxIdx + 1] ?? '') : undefined);
   const environment = defaultHarnessEnvironment(binaryIdx >= 0 ? args[binaryIdx + 1] : undefined, backend);
@@ -169,6 +161,7 @@ try {
   } else if (cmd === 'update') {
     process.exitCode = await runUpdate(rest, updateDeps(fileURLToPath(installRoot), version()));
   } else if (cmd === undefined || cmd === 'start' || (cmd.startsWith('--') && cmd !== '--help')) {
+    const { startLocal } = await local();
     const notice = updateNotice(version());
     let newer: string | undefined;
     try {
@@ -178,6 +171,8 @@ try {
     }
     if (newer) console.log(newer);
   } else if (cmd === 'exec') {
+    const { checkLocalPrerequisites, omsHome } = await local();
+    const { runExec } = await import('./exec.ts');
     const stop = new AbortController();
     const interrupt = () => stop.abort();
     process.on('SIGINT', interrupt);
@@ -196,6 +191,8 @@ try {
       process.off('SIGINT', interrupt);
     }
   } else if (cmd === 'acp' && rest[0] === 'login') {
+    const { omsHome } = await local();
+    const { accountControls, runAccountCommand } = await import('./account-command.ts');
     const stop = new AbortController();
     process.once('SIGINT', () => stop.abort());
     const controls = accountControls(omsHome(), stop.signal);
@@ -212,6 +209,7 @@ try {
     try {
       // Loaded on demand: the protocol SDK is only needed by this command.
       const { runAcp } = await import('./acp/index.ts');
+      const { checkLocalPrerequisites, omsHome } = await local();
       process.exitCode = await runAcp({
         folder: process.cwd(),
         stateRoot: omsHome(),
@@ -224,10 +222,13 @@ try {
       process.off('SIGINT', interrupt);
     }
   } else if (cmd === 'join') {
+    const { joinLocal } = await local();
     process.exitCode = await joinLocal(rest);
   } else if (cmd === 'toolchain') {
+    const { toolchainCommand } = await import('./toolchain.ts');
     process.exitCode = await toolchainCommand(rest);
   } else if (cmd === 'verify') {
+    const { runVerifyCommand } = await import('./verify-command.ts');
     const stop = new AbortController();
     const interrupt = () => stop.abort(new Error('Verification interrupted.'));
     process.on('SIGINT', interrupt);
@@ -239,12 +240,16 @@ try {
       process.off('SIGTERM', interrupt);
     }
   } else if (cmd === 'review') {
+    const { runReviewCommand } = await import('./review.ts');
     process.exitCode = await runReviewCommand(rest);
   } else if (cmd === 'error') {
+    const { runErrorCommand } = await import('./error-command.ts');
     process.exitCode = runErrorCommand(rest, process.cwd(), log, fail);
   } else if (cmd === 'diagnose') {
+    const { runDiagnoseCommand } = await import('./solana-command.ts');
     process.exitCode = await runDiagnoseCommand(rest, process.cwd(), () => text(process.stdin), { log, error: fail });
   } else if (cmd === 'program') {
+    const { runProgramCommand } = await import('./solana-command.ts');
     process.exitCode = runProgramCommand(rest, { log, error: fail });
   } else if (cmd === 'mcp') {
     if (rest.length) {
@@ -252,15 +257,22 @@ try {
       process.exitCode = 2;
     } else {
       const { runMcp } = await import('./mcp-command.ts');
+      const { omsHome } = await local();
       await runMcp(process.cwd(), omsHome());
     }
   } else if (cmd === 'sessions') {
+    const { omsHome } = await local();
+    const { runSessionsCommand } = await import('./sessions.ts');
     process.exitCode = await runSessionsCommand(rest, omsHome(), { log, error: fail, confirm });
   } else if (cmd === 'config') {
+    const { omsHome } = await local();
+    const { runConfigCommand } = await import('./config-command.ts');
     const { install } = updateDeps(fileURLToPath(installRoot), version());
     const context = { version: version(), install, installFolder: fileURLToPath(installRoot), stateRoot: omsHome() };
     process.exitCode = runConfigCommand(rest, context, log, fail);
   } else if (cmd === 'login' || cmd === 'logout' || cmd === 'whoami') {
+    const { omsHome } = await local();
+    const { accountControls, runAccountCommand } = await import('./account-command.ts');
     const stop = new AbortController();
     process.once('SIGINT', () => stop.abort());
     const controls = accountControls(omsHome(), stop.signal);
@@ -273,16 +285,20 @@ try {
       process.exitCode = 2;
     }
   } else if (cmd === 'uninstall') {
+    const { omsHome } = await local();
+    const { runUninstall } = await import('./uninstall.ts');
     const { install, npm, exec } = updateDeps(fileURLToPath(installRoot), version());
     const deps = { install, npm, exec, home: homedir(), stateRoot: omsHome(), log, error: fail, confirm };
     process.exitCode = await runUninstall(rest, deps);
   } else if (cmd === 'doctor') {
     process.exitCode = await doctor(rest);
   } else if (cmd === 'workspace' || cmd === 'task' || cmd === 'run') {
+    const { runHarnessCommand } = await import('./harness.ts');
     process.exitCode = await runHarnessCommand(cmd, rest);
   } else if (cmd === 'help' && rest[0] === 'advanced') {
     console.log(ADVANCED_HELP);
   } else if (cmd === 'help' && rest[0] === 'review') {
+    const { runReviewCommand } = await import('./review.ts');
     process.exitCode = await runReviewCommand(['--help']);
   } else if (cmd === 'help' && rest[0] && Object.hasOwn(COMMANDS, rest[0])) {
     console.log(commandHelp(rest[0]));
@@ -295,6 +311,8 @@ try {
     process.exitCode = 2;
   }
 } catch (error) {
-  console.error(`oms: ${error instanceof Error ? error.message : 'local command failed'}`);
+  // A file missing from the install now fails here, inside a branch, so it gets the same repair hint bin.ts prints.
+  const missing = incompleteInstallMessage(error, fileURLToPath(installRoot));
+  console.error(missing ?? `oms: ${error instanceof Error ? error.message : 'local command failed'}`);
   process.exitCode = 1;
 }

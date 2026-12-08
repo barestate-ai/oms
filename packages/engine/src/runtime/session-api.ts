@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
+import { isClaudeCodeModel, isDevinLocalModel } from '@oms/core/usage';
 import { createChainControls } from './chain.ts';
 import { getClaudeCodeStatus } from './claude-code.ts';
 import { backendFor } from './execution-backend.ts';
@@ -113,6 +114,16 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     backend: backendFor(options.environment).name,
     withUserOperation: life.withUserOperation,
   });
+  // The transcript bound is model-independent outside Claude Code/Devin, so a model list measures it once per
+  // transcript change. Pi replaces state.messages on set and only pushes at message_end: identity + length suffice.
+  let measured: { messages: readonly unknown[]; length: number; bound: number | undefined } | undefined;
+  const transcriptBound = (m: Parameters<typeof measuredInputBound>[0]) => {
+    if (isClaudeCodeModel(m) || isDevinLocalModel(m)) return undefined;
+    const messages = session.agent.state.messages as readonly unknown[];
+    if (measured?.messages !== messages || measured.length !== messages.length)
+      measured = { messages, length: messages.length, bound: measuredInputBound(m, { messages }) };
+    return measured.bound;
+  };
   const providerControls = createProviderControls({
     modelRuntime: model.modelRuntime,
     session,
@@ -142,7 +153,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
         undefined,
         // A preflight bound over the raw transcript (its leading system message carries
         // the prompt and tool declarations); metered dispatch re-checks the exact body.
-        measuredInputBound(m, { messages: session.agent.state.messages as readonly unknown[] }),
+        transcriptBound(m),
       ),
   });
   const runCommand = (command: string, signal?: AbortSignal): Promise<SandboxResult> =>

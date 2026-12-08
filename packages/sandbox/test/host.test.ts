@@ -214,3 +214,64 @@ test('host launch hook receives the prepared argv and maps bounded output', asyn
     rmSync(o.mounts.projectMount.hostPath, { recursive: true, force: true });
   }
 });
+
+test('a background job in the command group is reaped, and output and exit code come back promptly', async () => {
+  const o = fixture();
+  try {
+    const started = Date.now();
+    const result = await runInSandbox({ ...o, argv: ['/bin/sh', '-c', 'sleep 30 & echo hi; exit 3'] });
+    assert.ok(Date.now() - started < 5000);
+    assert.deepEqual([result.exitCode, result.stdout, result.stderr, result.timedOut], [3, 'hi\n', '', false]);
+  } finally {
+    rmSync(o.mounts.projectMount.hostPath, { recursive: true, force: true });
+  }
+});
+
+test(
+  'an escaped descendant cannot hold the call or its timeout, and the source lease waits for it',
+  { timeout: 20_000 },
+  async () => {
+    // Prints the pid of a child in its own session that keeps the inherited stdout and stderr for 30 s.
+    const escape = `const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{detached:true,stdio:['ignore','inherit','inherit']});console.log(c.pid);c.unref()`;
+    const control = mkdtempSync(path.join(tmpdir(), 'oms-escape-control-'));
+    const o = { ...fixture(), sourceControlDir: control };
+    const escaped: number[] = [];
+    try {
+      let started = Date.now();
+      const result = await runInSandbox({ ...o, argv: [process.execPath, '-e', escape] });
+      escaped.push(Number(result.stdout));
+      assert.ok(Date.now() - started < 5000, 'settles without waiting for the escaped descendant');
+      assert.ok(escaped[0]! > 0, 'prints the escaped pid'); // process.kill(0) would kill the test runner's group.
+      assert.equal(result.exitCode, 0);
+      assert.match(result.stderr, /background process/);
+      await assert.rejects(runInSandbox(o), /source is in use/, 'ownership stays while the descendant may use it');
+      process.kill(escaped[0]!, 'SIGKILL');
+      for (let attempt = 0; ; attempt++) {
+        try {
+          assert.equal((await runInSandbox(o)).exitCode, 0, 'the lease is free once the descendant lets go');
+          break;
+        } catch (error) {
+          if (attempt > 40) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      started = Date.now();
+      const timed = await runInSandbox({
+        ...o,
+        argv: [process.execPath, '-e', `${escape};setInterval(()=>{},1000)`],
+        timeoutMs: 1000,
+      });
+      escaped.push(Number(timed.stdout));
+      assert.ok(Date.now() - started < 5000, 'the timeout still frees the call');
+      assert.deepEqual([timed.exitCode, timed.timedOut], [124, true]);
+      assert.match(timed.stderr, /background process/, 'the descendant escaped before the timeout');
+    } finally {
+      for (const pid of escaped.filter((pid) => pid > 0))
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      rmSync(o.mounts.projectMount.hostPath, { recursive: true, force: true });
+      rmSync(control, { recursive: true, force: true });
+    }
+  },
+);

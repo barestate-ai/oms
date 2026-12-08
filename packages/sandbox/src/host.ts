@@ -185,6 +185,10 @@ export function acquireHostRun(o: HostRunOptions, root: string): { home: string;
   };
 }
 
+/** After exit, how long the pipes may stay quiet, and at most how long they may stay open, before the call settles. */
+const EXIT_STDIO_GRACE_MS = 250;
+const EXIT_STDIO_LIMIT_MS = 2_000;
+
 /** Seatbelt-confined on macOS; no filesystem or network isolation on Linux. Approval belongs to the tool layer. */
 export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
   if (!Number.isInteger(o.timeoutMs) || o.timeoutMs <= 0 || o.timeoutMs > 2_147_483_647)
@@ -235,13 +239,19 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
       cleanup();
     }
   }
+  let stdioHeld: Promise<unknown> | undefined;
   return new Promise<SandboxResult>((resolve, reject) => {
     const env = hostEnvironment({ HOME: o.unsandboxed ? homedir() : home, ...o.env });
     const argv = hostArgv(o, root, home, env, o.argv);
     const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let timedOut = false,
       cancelled = false,
-      truncated = false;
+      truncated = false,
+      settled = false;
+    let exitCode: number | null = null,
+      exitedAt = 0,
+      lastOutput = 0;
+    let grace: NodeJS.Timeout | undefined;
     let failure: unknown;
     const stdout: Buffer[] = [],
       stderr: Buffer[] = [];
@@ -273,6 +283,8 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
       kill();
     }, o.timeoutMs);
     const collect = (chunk: Buffer, target: Buffer[], used: number, limit: number): number => {
+      if (settled) return used;
+      lastOutput = Date.now();
       try {
         o.onOutput?.(chunk);
       } catch (error) {
@@ -293,9 +305,11 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
     child.once('error', (error) => {
       failure = error;
     });
-    child.once('exit', kill); // Reap descendants even when the shell exits first.
-    child.once('close', (code) => {
+    const finish = (code: number | null, note = '') => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       o.signal?.removeEventListener('abort', cancel);
       if (failure) {
         reject(failure);
@@ -304,11 +318,38 @@ export async function runOnHost(o: HostRunOptions): Promise<SandboxResult> {
       resolve({
         exitCode: timedOut ? 124 : cancelled ? 130 : (code ?? 127),
         stdout: Buffer.concat(stdout).toString('utf8'),
-        stderr: Buffer.concat(stderr).toString('utf8'),
+        stderr: Buffer.concat(stderr).toString('utf8') + note,
         truncated,
         timedOut,
         cancelled,
       });
+    };
+    // A descendant in its own session or process group survives kill() and can hold the pipes open indefinitely.
+    const settleIfStdioHeld = () =>
+      // setImmediate lets the poll phase first read output that a stalled event loop has not read yet.
+      setImmediate(() => {
+        if (settled || (child.stdout.readableEnded && child.stderr.readableEnded)) return;
+        const wait = Math.min(lastOutput + EXIT_STDIO_GRACE_MS, exitedAt + EXIT_STDIO_LIMIT_MS) - Date.now();
+        if (wait > 0) {
+          grace = setTimeout(settleIfStdioHeld, wait);
+          return;
+        }
+        stdioHeld = new Promise((closed) => child.once('close', closed));
+        finish(
+          exitCode,
+          '\n[A background process outlived this command and holds its output; later output is dropped.]\n',
+        );
+      });
+    child.once('exit', (code) => {
+      kill(); // Reap descendants even when the shell exits first.
+      exitCode = code;
+      exitedAt = lastOutput = Date.now();
+      grace = setTimeout(settleIfStdioHeld, EXIT_STDIO_GRACE_MS);
     });
-  }).finally(cleanup);
+    child.once('close', (code) => finish(code));
+  }).finally(() => {
+    // Lease, dependency link and HOME stay until a process that may still use them lets go; a late failure keeps them.
+    if (stdioHeld) void stdioHeld.then(cleanup).catch(() => {});
+    else cleanup();
+  });
 }

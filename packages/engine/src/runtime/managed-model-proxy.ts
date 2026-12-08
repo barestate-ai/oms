@@ -10,6 +10,13 @@ import {
 } from '@earendil-works/pi-ai';
 
 const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
+// The gateway bounds routing at 5 s; this stops a stalled edge from waiting for undici's 300 s default.
+const REQUEST_TIMEOUT_MS = 30_000;
+
+function bounded(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 
 export interface ManagedModelProxy {
   baseUrl: string;
@@ -21,6 +28,14 @@ export interface ManagedModelProxy {
 interface RouteDecision {
   workerKey: string;
   plannerKey: string;
+}
+
+interface RoutedTurn {
+  logicalTurnId: string;
+  routeId: string;
+  workerKey: string;
+  plan: string;
+  nextAttempt: number;
 }
 
 interface UsageTotals {
@@ -133,7 +148,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       method: 'POST',
       redirect: 'error',
       credentials: 'omit',
-      signal,
+      signal: bounded(signal),
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
@@ -150,7 +165,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         method: 'GET',
         redirect: 'error',
         credentials: 'omit',
-        signal,
+        signal: bounded(signal),
         headers: { accept: 'application/json', authorization: `Bearer ${proxy.token}` },
       });
       const body = (await responseJson(response)) as { policyVersion?: unknown; profiles?: unknown };
@@ -326,94 +341,121 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     throw new Error(failure || 'Managed inference ended without a terminal event');
   }
 
+  // One route per user turn: the gateway pins the routed worker and authorizes later attempts on that route.
+  let turn: (RoutedTurn & { key: string }) | undefined;
+
   return function streamManaged(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
     const output = createAssistantMessageEventStream();
     void (async () => {
       const signal = options?.signal;
       const discovery = await managedDiscovery(signal);
       const current = await managedSession(signal, discovery.policyVersion);
-      const logicalTurnId = randomUUID();
       const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
-      const route = (await request(
-        '/api/managed/routes',
-        {
-          dispatchId: randomUUID(),
-          sessionId: current.sessionId,
-          logicalTurnId,
-          attempt: 1,
-          profile: discovery.profile as 'oms-pro' | 'oms-flash' | 'oms-auto',
-          state: { request: text(latestUser) || 'Continue the current task.' },
-          policyVersion: discovery.policyVersion,
-        },
-        signal,
-      )) as {
-        routeId: string;
-        decision: RouteDecision;
-        routerReceipt: { tokens: number; spendMicroUsd: number };
-      };
-      const additionalUsage = receiptUsage(route.routerReceipt);
-      if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
-      let attempt = 1;
-      let workerContext = context;
+      const key = latestUser && JSON.stringify([latestUser.timestamp, text(latestUser)]);
+      const cached = key && turn?.key === key ? turn : undefined;
+      // A failed or incomplete worker step blocks its route at the gateway, so only a completed step re-arms the cache.
+      turn = undefined;
+      let step: RoutedTurn | undefined = cached;
+      let additionalUsage: UsageTotals | undefined;
       const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
-      if (route.decision.plannerKey !== 'none') {
-        const planner = await dispatch(
+      if (!step) {
+        const logicalTurnId = randomUUID();
+        const route = (await request(
+          '/api/managed/routes',
           {
+            dispatchId: randomUUID(),
             sessionId: current.sessionId,
             logicalTurnId,
-            routeId: route.routeId,
-            role: 'planner',
-            modelKey: route.decision.plannerKey,
-            context: advisoryContext(context),
-            outputCap: Math.min(outputCap, 4096),
-            attempt: ++attempt,
-            ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
+            attempt: 1,
+            profile: discovery.profile as 'oms-pro' | 'oms-flash' | 'oms-auto',
+            state: { request: text(latestUser) || 'Continue the current task.' },
+            policyVersion: discovery.policyVersion,
           },
           signal,
-        );
-        const plannerUsage = planner.usage as typeof planner.usage & { exactSpendMicroUsd?: number };
-        if (typeof plannerUsage.exactSpendMicroUsd !== 'number') {
-          throw new Error('Managed planning returned untrustworthy usage');
+        )) as {
+          routeId: string;
+          decision: RouteDecision;
+          routerReceipt: { tokens: number; spendMicroUsd: number };
+        };
+        additionalUsage = receiptUsage(route.routerReceipt);
+        if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
+        let attempt = 1;
+        let plan = '';
+        if (route.decision.plannerKey !== 'none') {
+          const planner = await dispatch(
+            {
+              sessionId: current.sessionId,
+              logicalTurnId,
+              routeId: route.routeId,
+              role: 'planner',
+              modelKey: route.decision.plannerKey,
+              context: advisoryContext(context),
+              outputCap: Math.min(outputCap, 4096),
+              attempt: ++attempt,
+              ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
+            },
+            signal,
+          );
+          const plannerUsage = planner.usage as typeof planner.usage & { exactSpendMicroUsd?: number };
+          if (typeof plannerUsage.exactSpendMicroUsd !== 'number') {
+            throw new Error('Managed planning returned untrustworthy usage');
+          }
+          additionalUsage.input += planner.usage.input;
+          additionalUsage.output += planner.usage.output;
+          additionalUsage.cacheRead += planner.usage.cacheRead;
+          additionalUsage.cacheWrite += planner.usage.cacheWrite;
+          additionalUsage.tokens += planner.usage.totalTokens;
+          additionalUsage.spendMicroUsd += plannerUsage.exactSpendMicroUsd;
+          plan = planner.content
+            .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+            .join('\n')
+            .trim();
         }
-        additionalUsage.input += planner.usage.input;
-        additionalUsage.output += planner.usage.output;
-        additionalUsage.cacheRead += planner.usage.cacheRead;
-        additionalUsage.cacheWrite += planner.usage.cacheWrite;
-        additionalUsage.tokens += planner.usage.totalTokens;
-        additionalUsage.spendMicroUsd += plannerUsage.exactSpendMicroUsd;
-        const plan = planner.content
-          .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-          .join('\n')
-          .trim();
-        if (plan) {
-          workerContext = {
+        step = {
+          logicalTurnId,
+          routeId: route.routeId,
+          workerKey: route.decision.workerKey,
+          plan,
+          nextAttempt: attempt + 1,
+        };
+      }
+      const workerContext = step.plan
+        ? {
             ...context,
             messages: [
               ...context.messages,
               {
                 role: 'system' as const,
-                content: `Use this managed routing plan for the next implementation step:\n${plan}`,
+                content: cached
+                  ? `Keep following this managed routing plan from earlier in this turn:\n${step.plan}`
+                  : `Use this managed routing plan for the next implementation step:\n${step.plan}`,
                 timestamp: Date.now(),
               },
             ],
-          };
-        }
-      }
+          }
+        : context;
+      const attempt = step.nextAttempt;
+      const next = key ? { ...step, key, nextAttempt: attempt + 1 } : undefined;
       await dispatch(
         {
           sessionId: current.sessionId,
-          logicalTurnId,
-          routeId: route.routeId,
+          logicalTurnId: step.logicalTurnId,
+          routeId: step.routeId,
           role: 'worker',
-          modelKey: route.decision.workerKey,
+          modelKey: step.workerKey,
           context: workerContext,
           outputCap,
-          attempt: ++attempt,
-          additionalUsage,
+          attempt,
+          // Router and planner usage is charged once, on the turn's first worker step.
+          ...(additionalUsage ? { additionalUsage } : {}),
           ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
         },
         signal,
-        (event) => output.push(event),
+        (event) => {
+          // Re-arm before the caller sees done: the gateway settled this phase before sending it.
+          if (event.type === 'done' && (event.reason === 'stop' || event.reason === 'toolUse')) turn = next;
+          output.push(event);
+        },
       );
     })().catch((error) => {
       output.push({

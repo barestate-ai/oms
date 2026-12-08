@@ -1,4 +1,5 @@
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { type Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { privateDirectory } from '../workspace/storage.ts';
 import type { MutationLease } from '../workspace/index.ts';
 import { createOmsAccountControls } from './oms-account.ts';
@@ -10,12 +11,28 @@ import { createSessionModel } from './session-model.ts';
 import { createSessionExtensions, createSessionTools } from './session-tools.ts';
 import type { CommonSessionOptions } from './session-types.ts';
 
+let keepAliveAgent: Agent | undefined;
+
+/**
+ * Node's fetch drops idle sockets after 4 s, so a model or knowledge call after a longer tool step redoes TCP and TLS.
+ * This swaps only the default Agent for one of the same class (Node's bundled undici or npm's, whichever is installed)
+ * that keeps them 30 s; a server's Keep-Alive hint still wins. Any other dispatcher, such as the proxy agent
+ * NODE_USE_ENV_PROXY installs, is left alone.
+ */
+export function keepConnectionsAlive(): void {
+  const current = getGlobalDispatcher();
+  if (current === keepAliveAgent || current.constructor.name !== 'Agent') return;
+  keepAliveAgent = new (current.constructor as typeof Agent)({ keepAliveTimeout: 30_000 });
+  setGlobalDispatcher(keepAliveAgent);
+}
+
 /** Runs one startup under a lifecycle that releases exactly what exists if any stage fails. */
 export async function startSession<T>(
   lease: MutationLease,
   start: (life: SessionLifecycle) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  keepConnectionsAlive();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   const life = createSessionLifecycle(lease, controller);
