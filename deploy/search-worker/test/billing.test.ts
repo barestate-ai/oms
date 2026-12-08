@@ -348,7 +348,7 @@ test('a client that disconnects after the charge still gets the refund via waitU
   assert.equal(response.status, 503);
   assert.equal((await response.json<any>()).error.code, 'SEARCH_UNAVAILABLE');
   await Promise.all(waited);
-  assert.equal(waited.length, 1, 'settlement was registered with ctx.waitUntil');
+  assert.equal(waited.length, 2, 'settlement and the gate release were registered with ctx.waitUntil');
   const charged = billing.calls.find((c) => c.method === 'charge')!;
   const refunds = billing.calls.filter((c) => c.method === 'refund');
   assert.equal(refunds.length, 1, 'the charge was refunded even though the client was gone');

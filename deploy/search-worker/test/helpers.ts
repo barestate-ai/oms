@@ -11,12 +11,17 @@ export const sha = (text: string) => createHash('sha256').update(text).digest('h
 export class FakeKV {
   readonly data = new Map<string, { value: string; ttl?: number }>();
   gets = 0;
+  /** The options of every get, keyed by the key's prefix up to its last ':' (e.g. "search:v2"). */
+  readonly getOptions: { prefix: string; options?: string | { type?: string; cacheTtl?: number } }[] = [];
+  failGets = false;
   failPuts = false;
-  async get(key: string, type?: string) {
+  async get(key: string, options?: string | { type?: string; cacheTtl?: number }) {
     this.gets++;
+    this.getOptions.push({ prefix: key.slice(0, key.lastIndexOf(':')), options });
+    if (this.failGets) throw new Error('KV get failed');
     const entry = this.data.get(key);
     if (!entry) return null;
-    return type === 'json' ? JSON.parse(entry.value) : entry.value;
+    return (typeof options === 'string' ? options : options?.type) === 'json' ? JSON.parse(entry.value) : entry.value;
   }
   async put(key: string, value: string, options?: { expirationTtl?: number }) {
     if (this.failPuts) throw new Error('KV put failed');
