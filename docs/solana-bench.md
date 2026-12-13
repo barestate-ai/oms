@@ -13,7 +13,9 @@ The cells compared:
 | Cell | Harness | Model and login |
 | --- | --- | --- |
 | `oms3-web:gpt-sol` | OMS headless, web tools on the hosted search service, reference-service injection if a token is set | GPT-6.1 Sol through the Codex (ChatGPT) subscription |
-| `codex-web:gpt-sol` | Codex CLI 0.167.0, live web search, Solana MCP | GPT-6.1 Sol, Codex subscription |
+| `codex-web:gpt-sol` | Codex CLI 0.177.4, live web search, Solana MCP | GPT-6.1 Sol, Codex subscription |
+| `oms3-web:gpt-astra` | OMS headless as in the first row | GPT-6.3 Astra through the Codex (ChatGPT) subscription |
+| `codex-web:gpt-astra` | Codex CLI 0.177.4, live web search, Solana MCP | GPT-6.3 Astra, Codex subscription |
 | `claude-code-web:opus-sub` | Claude Code 2.1.319, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
 | `oms3-web:opus-sub` | OMS headless as in the first row, with `--provider claude-code --model opus`: OMS owns the tools and budgets, the installed `claude` CLI is only the model | Claude Opus 5.5 on the Claude Code subscription |
 | `oms3-web:inkling-2-mini` | OMS headless as in the first row, using the bench-only OpenAI-compatible Tinker provider | Inkling 2 Mini on the Tinker free tier |
@@ -43,6 +45,14 @@ export SOLBENCH_HARNESS_DEPS="$PWD/.tmp/solbench-harness/deps"
 docker build -t oms-bench-agents:1 bench/agents
 docker build -t oms-solbench-harness:1 bench/solbench-harness
 ```
+
+If the hosted oms-search service is unavailable to the bench account, run the local Context.dev shim in its own terminal. Use the benchmark Context.dev key, never the production key:
+
+```sh
+PORT=8790 OMS_SEARCH_TOKEN=oms-bench-local CONTEXT_DEV_BENCH_API_KEY=... node bench/src/context-search-shim.ts
+```
+
+Then set `OMS_SEARCH_URL=http://127.0.0.1:8790` and `OMS_SEARCH_TOKEN=oms-bench-local` for the run.
 
 ## Run one cell
 

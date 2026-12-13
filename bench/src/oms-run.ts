@@ -130,6 +130,33 @@ export function transcriptHitUsageLimit(path: string | null | undefined): boolea
   return false;
 }
 
+/** Register a newly released subscription model by cloning the closest shipped catalog entry; the provider receives only the requested id. */
+function ensureContenderModel(runtime: ModelRuntime, definition: ContenderModel) {
+  const existing = runtime.getModel(definition.provider, definition.id);
+  if (existing) return existing;
+  const template = runtime.getPhysicalModel(definition.provider, 'gpt-6.2-astra');
+  const registered = runtime.getRegisteredProviderConfig(definition.provider);
+  if (!template || !registered) return undefined;
+  runtime.registerProvider(definition.provider, {
+    ...registered,
+    models: [
+      ...runtime.getAllModels(definition.provider),
+      {
+        ...template,
+        id: definition.id,
+        name: definition.name,
+        reasoning: definition.reasoning,
+        ...(definition.thinkingLevelMap ? { thinkingLevelMap: definition.thinkingLevelMap } : {}),
+        ...(definition.compat ? { compat: definition.compat } : {}),
+        contextWindow: definition.contextWindow,
+        maxTokens: definition.maxTokens,
+        cost: definition.cost,
+      },
+    ],
+  });
+  return runtime.getModel(definition.provider, definition.id);
+}
+
 /** Runs one OMS cell through the production headless path, signed in to the Codex or Claude Code subscription. */
 export async function runOmsContender(o: OmsContenderRun): Promise<number> {
   const stamp = onlineStamp(o.contender, o.args);
@@ -153,7 +180,10 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
     registerOmsCatalog(runtime);
     if (inkling) registerInklingProvider(runtime);
     // The native Claude Code provider registers itself inside the OMS session, so the session resolves that model.
-    const model = claude ? o.selection : runtime.getModel(o.selection.provider, o.selection.id);
+    const model = claude
+      ? o.selection
+      : (runtime.getModel(o.selection.provider, o.selection.id) ??
+        (o.modelDefinition ? ensureContenderModel(runtime, o.modelDefinition) : undefined));
     if (!model) throw new Error(`Unknown model ${o.selection.provider}/${o.selection.id}`);
     const headlessOut = join(scratch, 'record.json');
     if (claude) process.env.OMS_CLAUDE_CODE_HOME = o.claudeHome;

@@ -99,7 +99,9 @@ const PROMPT =
 /** The three cells of the brief; each runs as shipped and online. */
 const CELLS = {
   'oms3-web:gpt-sol': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-sol']! },
+  'oms3-web:gpt-astra': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-astra']! },
   'codex-web:gpt-sol': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-sol']! },
+  'codex-web:gpt-astra': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-astra']! },
   'claude-code-web:opus-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-sub']! },
   'oms3-web:opus-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-sub']! },
   [INKLING_CELL]: { harness: 'oms3', model: INKLING_MODEL },
@@ -110,9 +112,13 @@ type Cell = keyof typeof CELLS;
 const cellDir = (cell: string) =>
   cell === 'oms3-web:opus-sub'
     ? 'oms3-web-opus-sub'
-    : cell === INKLING_CELL
-      ? 'oms3-web-inkling-2-mini'
-      : cell.split(':')[0]!;
+    : cell === 'oms3-web:gpt-astra'
+      ? 'oms3-web-gpt-astra'
+      : cell === 'codex-web:gpt-astra'
+        ? 'codex-web-gpt-astra'
+        : cell === INKLING_CELL
+          ? 'oms3-web-inkling-2-mini'
+          : cell.split(':')[0]!;
 
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));

@@ -10,13 +10,17 @@ import { HARNESSES, parseContender, SUBSCRIPTION_MODELS } from '../src/matrix.ts
 import { codexCredential } from '../src/subscription.ts';
 import { benchAgentImage, defaultHarnessEnvironment } from '@oms/engine';
 
-test('the three published cells parse; everything else is not a cell', () => {
+test('the published cells parse; everything else is not a cell', () => {
   assert.deepEqual(parseContender('oms3-web:gpt-sol'), {
     harness: 'oms3',
     modelKey: 'gpt-sol',
     online: 'web + Solana MCP',
   });
   assert.deepEqual(parseContender('codex-web:gpt-sol')?.harness, 'codex');
+  assert.deepEqual(parseContender('codex-web:gpt-astra')?.harness, 'codex');
+  assert.deepEqual(parseContender('oms3-web:gpt-astra')?.harness, 'oms3');
+  assert.equal(SUBSCRIPTION_MODELS.codex['gpt-astra']?.id, 'gpt-6.3-astra');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.deepEqual(parseContender('claude-code-web:opus-sub')?.harness, 'claude-code');
   for (const id of ['oms3:gpt-sol', 'oms-web:gpt-sol', 'codex-web:opus', 'fusion:auto', ''])
     assert.equal(parseContender(id), null);
