@@ -19,6 +19,8 @@ test('the published cells parse; everything else is not a cell', () => {
   assert.deepEqual(parseContender('codex-web:gpt-sol')?.harness, 'codex');
   assert.deepEqual(parseContender('codex-web:gpt-astra')?.harness, 'codex');
   assert.deepEqual(parseContender('oms3-web:gpt-astra')?.harness, 'oms3');
+  assert.deepEqual(parseContender('oms3-web:gpt-luna')?.harness, 'oms3');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-luna']?.id, 'gpt-6-luna');
   assert.equal(SUBSCRIPTION_MODELS.codex['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.deepEqual(parseContender('claude-code-web:opus-sub')?.harness, 'claude-code');

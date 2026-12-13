@@ -15,6 +15,7 @@ The cells compared:
 | `oms3-web:gpt-sol` | OMS headless, web tools on the hosted search service, reference-service injection if a token is set | GPT-6.1 Sol through the Codex (ChatGPT) subscription |
 | `codex-web:gpt-sol` | Codex CLI 0.177.4, live web search, Solana MCP | GPT-6.1 Sol, Codex subscription |
 | `oms3-web:gpt-astra` | OMS headless as in the first row | GPT-6.3 Astra through the Codex (ChatGPT) subscription |
+| `oms3-web:gpt-luna` | OMS headless as in the first row | GPT-6 Luna through the Codex (ChatGPT) subscription; useful for low-cost smoke runs |
 | `codex-web:gpt-astra` | Codex CLI 0.177.4, live web search, Solana MCP | GPT-6.3 Astra, Codex subscription |
 | `claude-code-web:opus-sub` | Claude Code 2.1.319, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
 | `oms3-web:opus-sub` | OMS headless as in the first row, with `--provider claude-code --model opus`: OMS owns the tools and budgets, the installed `claude` CLI is only the model | Claude Opus 5.5 on the Claude Code subscription |

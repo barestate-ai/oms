@@ -30,6 +30,7 @@ export const SUBSCRIPTION_MODELS: Record<Harness, Record<string, ContenderModel>
   // OMS signs in to the ChatGPT subscription through pi's `openai-codex` provider.
   oms3: {
     'gpt-sol': sub('openai-codex', 'gpt-6.1-sol', 272_000),
+    'gpt-luna': sub('openai-codex', 'gpt-6-luna', 272_000),
     'gpt-astra': {
       ...sub('openai-codex', 'gpt-6.3-astra', 272_000),
       ...catalogThinking('openai-codex', 'gpt-6.2-astra'),
@@ -54,6 +55,7 @@ const ONLINE: Record<string, OnlineLabel> = {
   'codex-web:gpt-sol': 'web + Solana MCP',
   'codex-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:gpt-sol': 'web + Solana MCP',
+  'oms3-web:gpt-luna': 'web + Solana MCP',
   'oms3-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:opus-sub': 'web + Solana MCP',
   'oms3-web:inkling-2-mini': 'web + Solana MCP',
