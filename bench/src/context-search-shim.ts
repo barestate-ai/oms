@@ -2,8 +2,9 @@
 import { createServer } from 'node:http';
 
 const port = Number(process.env.PORT ?? 8790);
-const token = process.env.OMS_SEARCH_TOKEN ?? 'oms-bench-local';
+const token = process.env.OMS_SEARCH_TOKEN;
 const contextKey = process.env.CONTEXT_DEV_BENCH_API_KEY;
+if (!token || token.length < 16) throw new Error('OMS_SEARCH_TOKEN must be a random token of at least 16 characters');
 if (!contextKey) throw new Error('CONTEXT_DEV_BENCH_API_KEY is required');
 
 const readJson = async (request: import('node:http').IncomingMessage) => {

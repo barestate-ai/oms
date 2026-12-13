@@ -49,10 +49,10 @@ docker build -t oms-solbench-harness:1 bench/solbench-harness
 If the hosted oms-search service is unavailable to the bench account, run the local Context.dev shim in its own terminal. Use the benchmark Context.dev key, never the production key:
 
 ```sh
-PORT=8790 OMS_SEARCH_TOKEN=oms-bench-local CONTEXT_DEV_BENCH_API_KEY=... node bench/src/context-search-shim.ts
+PORT=8790 OMS_SEARCH_TOKEN=<random-token> CONTEXT_DEV_BENCH_API_KEY=... node bench/src/context-search-shim.ts
 ```
 
-Then set `OMS_SEARCH_URL=http://127.0.0.1:8790` and `OMS_SEARCH_TOKEN=oms-bench-local` for the run.
+Then set `OMS_SEARCH_URL=http://127.0.0.1:8790` and the same random `OMS_SEARCH_TOKEN` for the run. The shim refuses tokens shorter than 16 characters because any local process can reach the loopback port.
 
 ## Run one cell
 
