@@ -149,7 +149,8 @@ export function ensureContenderModel(runtime: ModelRuntime, definition: Contende
         ...(definition.compat ? { compat: definition.compat } : {}),
         contextWindow: definition.contextWindow,
         maxTokens: definition.maxTokens,
-        cost: definition.cost,
+        // The subscription cell settles at $0 only after admission; admission itself requires the catalog's priced shape.
+        cost: template.cost,
       },
     ],
   });

@@ -100,6 +100,7 @@ test('a newly released Codex model registers over the built-in provider without 
   assert.equal(model?.provider, 'openai-codex');
   assert.equal(model?.id, 'gpt-6.3-astra');
   assert.equal(model?.api, 'openai-codex-responses');
+  assert.ok(model?.cost.input && model.cost.input > 0, 'admission requires the priced catalog shape');
 });
 
 test('the Claude Code cell launches with web on, no input cap and no key; the Codex cell keeps its input cap', () => {
