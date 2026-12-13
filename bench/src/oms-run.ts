@@ -131,14 +131,13 @@ export function transcriptHitUsageLimit(path: string | null | undefined): boolea
 }
 
 /** Register a newly released subscription model by cloning the closest shipped catalog entry; the provider receives only the requested id. */
-function ensureContenderModel(runtime: ModelRuntime, definition: ContenderModel) {
+export function ensureContenderModel(runtime: ModelRuntime, definition: ContenderModel) {
   const existing = runtime.getModel(definition.provider, definition.id);
   if (existing) return existing;
   const template = runtime.getPhysicalModel(definition.provider, 'gpt-6.2-astra');
-  const registered = runtime.getRegisteredProviderConfig(definition.provider);
-  if (!template || !registered) return undefined;
+  if (!template || !runtime.getProvider(definition.provider)) return undefined;
   runtime.registerProvider(definition.provider, {
-    ...registered,
+    ...runtime.getRegisteredProviderConfig(definition.provider),
     models: [
       ...runtime.getAllModels(definition.provider),
       {
