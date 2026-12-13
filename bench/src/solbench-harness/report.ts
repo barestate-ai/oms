@@ -106,18 +106,26 @@ export function renderSection(all: readonly RunResult[], cells: readonly string[
     }
     lines.push('');
   }
-  if (cells.length >= 2) {
-    const p = paired(runs, cells[0]!, cells[1]!);
+  const present = cells.filter((cell) => runs.some((r) => r.cell === cell));
+  const matched = cells.flatMap((left) => {
+    if (!left.startsWith('oms3-web:') || !present.includes(left)) return [];
+    const suffix = left.slice('oms3-web:'.length);
+    const right = [`codex-web:${suffix}`, `claude-code-web:${suffix}`].find((cell) => present.includes(cell));
+    return right ? [[left, right] as const] : [];
+  });
+  const comparisons = matched.length ? matched : present.length >= 2 ? [[present[0]!, present[1]!] as const] : [];
+  for (const [leftCell, rightCell] of comparisons) {
+    const p = paired(runs, leftCell, rightCell);
     lines.push(
-      `### Paired: ${cells[0]} vs ${cells[1]}`,
+      `### Paired: ${leftCell} vs ${rightCell}`,
       '',
-      `Pairs are run i of each cell in the same variant (run back to back). ${p.pairs.length} pairs: ${cells[0]} higher in ${p.aWins}, ${cells[1]} higher in ${p.bWins}, ties ${p.ties}; ` +
+      `Pairs are run i of each cell in the same variant (run back to back). ${p.pairs.length} pairs: ${leftCell} higher in ${p.aWins}, ${rightCell} higher in ${p.bWins}, ties ${p.ties}; ` +
         `median difference ${fmt(p.medianDifference)} pairs; exact two-sided sign test p = ${p.pValue.toFixed(3)}. With ${p.pairs.length} pairs this is a small sample.`,
       '',
     );
     for (const variant of ['basic', 'swap'] as const) {
-      const left = runs.filter((r) => r.cell === cells[0] && r.variant === variant).map((r) => r.score.headline);
-      const right = runs.filter((r) => r.cell === cells[1] && r.variant === variant).map((r) => r.score.headline);
+      const left = runs.filter((r) => r.cell === leftCell && r.variant === variant).map((r) => r.score.headline);
+      const right = runs.filter((r) => r.cell === rightCell && r.variant === variant).map((r) => r.score.headline);
       if (!left.length || !right.length) continue;
       const test = meanPermutation(left, right);
       lines.push(
