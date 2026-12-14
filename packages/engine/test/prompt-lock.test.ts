@@ -6,11 +6,7 @@ import { WEB_PROMPT, WEB_PROMPT_NO_KNOWLEDGE } from '../src/runtime/web.ts';
 import { KNOWLEDGE_RULE } from '../src/runtime/knowledge-service.ts';
 import { programReferenceIndex } from '../src/runtime/program-reference.ts';
 import { OMS_REFERENCE_PREFIX } from '../src/runtime/knowledge.ts';
-import {
-  CLAUDE_CAPPED_WORK,
-  CLAUDE_DEPLOYMENT_KNOWLEDGE,
-  CLAUDE_MULTIPLYING_WORK,
-} from '../src/runtime/system-prompt.ts';
+import { CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/system-prompt.ts';
 
 // The model-facing prompt text was tuned through benchmark rounds and also keeps provider prompt caches warm.
 // Any change here, including whitespace, must be a deliberate decision: re-measure, then update these hashes.
@@ -22,14 +18,9 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => CLAUDE_DEPLOYMENT_KNOWLEDGE,
   },
   claude_capped_work: {
-    bytes: 1250,
-    sha256: '4082c425a4c552cc39571837f7322166e7493ba7ace0291ae2b0e646dd75789b',
+    bytes: 1158,
+    sha256: 'f00d7b01902e2448f3a5caf40702ae2d606fd4d7a3322eef1e2624c8e97dfbf8',
     text: () => CLAUDE_CAPPED_WORK,
-  },
-  claude_multiplying_work: {
-    bytes: 623,
-    sha256: 'aad366c5540cd8bad2faa6472254a89663ffc10653b138d1d326d9a28c37ed7a',
-    text: () => CLAUDE_MULTIPLYING_WORK,
   },
   system_plain: {
     bytes: 25329,

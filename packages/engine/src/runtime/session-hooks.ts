@@ -10,7 +10,6 @@ import type { CommonSessionOptions } from './session-types.ts';
 import {
   CLAUDE_CAPPED_WORK,
   CLAUDE_DEPLOYMENT_KNOWLEDGE,
-  CLAUDE_MULTIPLYING_WORK,
   coAuthorTrailerHint,
   knowledgeHint,
   omsChatPrompt,
@@ -74,9 +73,7 @@ export function createSessionHooks(
       const additions: string[] = [];
       if (env.contract)
         additions.push(
-          ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE, CLAUDE_MULTIPLYING_WORK].filter(
-            (text) => !event.systemPrompt.includes(text),
-          ),
+          ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter((text) => !event.systemPrompt.includes(text)),
         );
       const attribution = options.commitAttribution?.();
       const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';

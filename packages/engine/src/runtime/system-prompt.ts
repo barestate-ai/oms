@@ -181,9 +181,8 @@ export const CLAUDE_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
     '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
-    'index and installed packages, including at least one family that repeats across program ids (see "Work that multiplies").',
-    'Record prerequisites, guessed useful work per action and an action budget for each; revise the ledger after observed',
-    'results.',
+    'index and installed packages. Record prerequisites, guessed useful work per action and an action budget for each; revise the',
+    'ledger after observed results.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. Any script sending more than one capped action must check the',
@@ -229,20 +228,6 @@ export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
     'When many instructions reuse the same accounts, a versioned transaction with address lookup tables can fit much more verified',
     'work than a legacy transaction. Create or extend lookup tables in uncapped setup when the task permits, simulate the compiled',
     'size and account resolution, and fall back to legacy only when lookup tables are unsupported or not profitable.',
-  ),
-);
-
-export const CLAUDE_MULTIPLYING_WORK = lines(
-  'Work that multiplies:',
-  words(
-    'One lifecycle that works on one program id often works unchanged on many others: independent deployments of the same',
-    'program (SPL Governance instances, listed with their programId in the public Realms registry) and instructions a framework',
-    'adds to every program it builds (the Anchor IDL-account instructions, kept by many deployed Anchor programs).',
-  ),
-  words(
-    'Before the first capped action, put at least one such family in the ledger, estimated as useful work per program id times',
-    'the number of ids you can reach. Test it early on two ids with simulation; drop it only after that test, as for any other',
-    'family.',
   ),
 );
 
