@@ -23,6 +23,39 @@ import { elideOldFetches } from './web.ts';
 import { omsCommand } from './cli-command.ts';
 import { createMeasuredSubmitExtension } from './benchmark-action.ts';
 
+/** Runs inside the benchmark workspace, where SOLANA_RPC_URL points at its local Surfpool fork. */
+export const SIMULATE_TRANSACTION_SCRIPT = `
+const transaction = process.argv[1];
+const rpc = process.env.SOLANA_RPC_URL || process.env.SURFNET_RPC_URL;
+if (!rpc) throw new Error('SOLANA_RPC_URL is not set');
+const response = await fetch(rpc, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'simulateTransaction',
+    params: [
+      transaction,
+      {
+        encoding: 'base64',
+        sigVerify: false,
+        replaceRecentBlockhash: true,
+        commitment: 'processed',
+      },
+    ],
+  }),
+});
+if (!response.ok) throw new Error('simulation RPC returned HTTP ' + response.status);
+const body = await response.json();
+if (body.error) {
+  console.log(JSON.stringify({ err: { rpc: body.error }, logs: [] }));
+} else {
+  if (!body.result || typeof body.result.value !== 'object') throw new Error('simulation RPC result is missing value');
+  console.log(JSON.stringify(body.result.value));
+}
+`;
+
 /** The prompt text and the per-turn context hooks of one session. */
 export interface SessionHooks {
   /** The id shared by every model call of one user request; budget accounting groups calls by it. */
@@ -135,9 +168,11 @@ export function createSessionHooks(
         },
       });
       if (options.cappedWorkRules === 'benchmark')
-        createMeasuredSubmitExtension((transaction, signal) =>
-          tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
-        )(pi);
+        createMeasuredSubmitExtension({
+          submit: (transaction, signal) => tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
+          simulate: (transaction, signal) =>
+            tools.sandboxTools.execute(['node', '-e', SIMULATE_TRANSACTION_SCRIPT, transaction], signal, 20_000),
+        })(pi);
     }
   };
   return { turn, trim, promptFor, policy };
