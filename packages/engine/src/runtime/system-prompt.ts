@@ -220,9 +220,10 @@ export const BENCH_CAPPED_WORK = lines(
     'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
   ),
   words(
-    '4. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, slow the submission',
-    'cadence enough for the cap to last and use the gap to simulate independent work. Otherwise do not slow sending. Never hold back',
-    'a verified action because a fuller or higher-value action might become available.',
+    '4. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, measured_submit_tx may',
+    'pace-gate a too-early capped call before it consumes budget. Use that gap for uncapped simulation, construction or analysis of',
+    'independent work; never run a long idle sleep. Otherwise do not slow sending. Never hold back a verified action because a fuller',
+    'or higher-value action might become available.',
   ),
   words(
     "5. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
@@ -307,7 +308,7 @@ export function omsSystemPrompt(
       ...(cappedWorkRules === 'standard'
         ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
         : [
-            'if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified; otherwise send what is verified.',
+            'if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified.',
             'Never hold back a verified action because a fuller or higher-value action might become available.',
           ]),
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',

@@ -54,6 +54,8 @@ export interface SandboxToolsOptions {
   outputMode?: 'head-tail';
   /** Trusted editor integration for task-file buffers and approved bash launches. */
   clientIo?: ClientIo;
+  /** Benchmark measured-action mode rejects commands whose only effect is a long idle sleep. */
+  benchmarkPace?: boolean;
 }
 
 const NETWORK_BLOCK =
@@ -73,6 +75,19 @@ function taskPath(path: string, root: string): string {
     throw new Error('File operations are limited to the selected task under /work');
   }
   return resolved;
+}
+
+const BENCHMARK_SLEEP_UNITS: Record<string, number> = { '': 1, s: 1, m: 60, h: 3600, d: 86_400 };
+
+/** Cheap-model benchmark control: pace may delay submissions, but it is never permission to idle away the wall clock. */
+export function assertBenchmarkPaceCommand(command: string): void {
+  const sleep = /^\s*sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd]?)\s*;?\s*$/.exec(command);
+  if (!sleep) return;
+  const seconds = Number(sleep[1]) * (BENCHMARK_SLEEP_UNITS[sleep[2]!] ?? 1);
+  if (seconds > 60)
+    throw new Error(
+      'Benchmark clock pace is not idle time: use uncapped simulation, construction or analysis instead; one pure sleep command is limited to 60 seconds.',
+    );
 }
 
 const PRIVATE_PATH_NAMES = new Set(['.git', '.oms', '.keys', '.env.agent']);

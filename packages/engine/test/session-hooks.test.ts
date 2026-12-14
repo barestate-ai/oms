@@ -153,6 +153,7 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   assert.match(text, /Probe breadth across independent ledger families early/);
   assert.match(text, /best measured scorer/);
   assert.match(text, /Pace only against the clock/);
+  assert.match(text, /never run a long idle sleep/);
   assert.match(
     text,
     /Never hold back a verified action because a fuller or higher-value action might become available\./,
@@ -160,7 +161,7 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   assert.match(text, /record it in the ledger/);
   assert.match(
     text,
-    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified; otherwise send what is verified/,
+    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified/,
   );
   assert.doesNotMatch(text, /gain falls below a floor/);
   assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);

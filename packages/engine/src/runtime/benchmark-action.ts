@@ -30,6 +30,8 @@ export interface BenchmarkScoreboard {
   actionsUsed: number;
   submissionsLeft?: number;
   secondsLeft?: number;
+  budgetReadMs?: number;
+  lastSubmissionMs?: number;
   families: Map<string, FamilyScore>;
 }
 
@@ -62,7 +64,11 @@ export function recordMeasuredSubmission(
     scoreboard.submissionsLeft = result.submissionsLeft;
     scoreboard.totalActions = scoreboard.actionsUsed + result.submissionsLeft;
   }
-  if (typeof result.secondsLeft === 'number') scoreboard.secondsLeft = result.secondsLeft;
+  if (typeof result.secondsLeft === 'number') {
+    scoreboard.secondsLeft = result.secondsLeft;
+    scoreboard.budgetReadMs = nowMs;
+  }
+  scoreboard.lastSubmissionMs = nowMs;
   const current = scoreboard.families.get(family) ?? {
     family,
     submissions: 0,
@@ -75,6 +81,44 @@ export function recordMeasuredSubmission(
   current.gained += newPairs.length;
   for (const pair of newPairs) current.programs.add(pairProgram(pair));
   scoreboard.families.set(family, current);
+}
+
+function effectiveSecondsLeft(scoreboard: BenchmarkScoreboard, nowMs: number): number | undefined {
+  if (scoreboard.secondsLeft === undefined) return undefined;
+  const readMs = scoreboard.budgetReadMs ?? scoreboard.startedMs;
+  return Math.max(0, scoreboard.secondsLeft - (nowMs - readMs) / 1000);
+}
+
+export interface BenchmarkPaceGate {
+  retryAfterSeconds: number;
+  historicalRate: number;
+  requiredRate: number;
+}
+
+/** The only brake: when measured consumption is outrunning the rate the remaining budget needs, a too-soon retry is paced before it reaches submit-tx. */
+export function benchmarkPaceGate(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): BenchmarkPaceGate | undefined {
+  const { submissionsLeft, lastSubmissionMs } = scoreboard;
+  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
+  if (
+    !scoreboard.actionsUsed ||
+    submissionsLeft === undefined ||
+    submissionsLeft <= 0 ||
+    !secondsLeft ||
+    secondsLeft <= 0
+  )
+    return undefined;
+  const elapsedMinutes = Math.max((nowMs - scoreboard.startedMs) / 60_000, 1 / 60);
+  const historicalRate = scoreboard.actionsUsed / elapsedMinutes;
+  const requiredRate = submissionsLeft / (secondsLeft / 60);
+  if (historicalRate <= requiredRate) return undefined;
+  const intervalMs = (secondsLeft / submissionsLeft) * 1000;
+  const sinceLastMs = lastSubmissionMs === undefined ? intervalMs : nowMs - lastSubmissionMs;
+  if (sinceLastMs >= intervalMs) return undefined;
+  return {
+    retryAfterSeconds: Math.max(1, Math.ceil((intervalMs - sinceLastMs) / 1000)),
+    historicalRate,
+    requiredRate,
+  };
 }
 
 const rounded = (value: number) => Math.round(value * 10) / 10;
@@ -104,9 +148,10 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
   const actionFraction = totalActions ? actionsUsed / totalActions : 0;
   const historicalRate = actionsUsed / elapsedMinutes;
   const submissionsLeft = scoreboard.submissionsLeft;
+  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
   const requiredRate =
-    submissionsLeft !== undefined && scoreboard.secondsLeft !== undefined && scoreboard.secondsLeft > 0
-      ? submissionsLeft / (scoreboard.secondsLeft / 60)
+    submissionsLeft !== undefined && secondsLeft !== undefined && secondsLeft > 0
+      ? submissionsLeft / (secondsLeft / 60)
       : undefined;
   const ahead =
     submissionsLeft !== undefined && submissionsLeft > 0 && requiredRate !== undefined && historicalRate > requiredRate;
@@ -168,6 +213,28 @@ export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): 
           throw new Error('family must be a stable lowercase label of at most 80 characters');
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
           throw new Error('transaction must be one base64 transaction');
+        const gate = benchmarkPaceGate(scoreboard);
+        if (gate) {
+          const reply = {
+            executed: false,
+            reason: 'clock-pace',
+            retryAfterSeconds: gate.retryAfterSeconds,
+            budgetConsumed: false,
+            instruction:
+              'This measured submission was not sent. Use the gap for uncapped simulation, construction or analysis of independent work; do not run a long idle sleep.',
+          };
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+              },
+            ],
+            details: undefined,
+          };
+        }
         const run = await execute(params.transaction, signal);
         const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
         let measured: MeasuredSubmitResult;

@@ -3,12 +3,14 @@ import { test } from 'node:test';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
   MEASURED_SUBMIT_TOOL,
+  benchmarkPaceGate,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
   parseMeasuredSubmitOutput,
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
+import { assertBenchmarkPaceCommand } from '../src/runtime/sandbox-tools.ts';
 import { createSessionHooks } from '../src/runtime/session-hooks.ts';
 import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
@@ -103,6 +105,28 @@ test('clock pace is the only brake and only engages when actions outrun time', (
   assert.doesNotMatch(text, /wait for a better/);
 });
 
+test('the pace gate delays only a too-soon measured submission while consumption outruns the remaining budget', () => {
+  const now = 1_000_000;
+  const board = createBenchmarkScoreboard(now - 60_000);
+  for (const submissions of [1, 2, 3])
+    recordMeasuredSubmission(board, 'compute-budget', submitResult(submissions, 50 - submissions, 1740, []), now);
+  const gate = benchmarkPaceGate(board, now + 10_000);
+  assert.ok(gate);
+  assert.equal(gate.retryAfterSeconds, 27);
+  assert.ok(gate.historicalRate > gate.requiredRate);
+
+  const calm = createBenchmarkScoreboard(now - 600_000);
+  recordMeasuredSubmission(calm, 'spl-token', submitResult(1, 49, 1200, []), now);
+  assert.equal(benchmarkPaceGate(calm, now + 1_000), undefined);
+});
+
+test('benchmark bash commands cannot be one long idle sleep', () => {
+  assert.throws(() => assertBenchmarkPaceCommand('sleep 1800'), /not idle time/);
+  assert.throws(() => assertBenchmarkPaceCommand('sleep 2m'), /not idle time/);
+  assert.doesNotThrow(() => assertBenchmarkPaceCommand('sleep 60'));
+  assert.doesNotThrow(() => assertBenchmarkPaceCommand('node probe.mjs'));
+});
+
 test('benchmark sessions register measured_submit_tx and it returns exact submit feedback plus the scoreboard', async () => {
   const measured = submitResult(1, 49, 1700, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']);
   const calls: string[] = [];
@@ -146,6 +170,49 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
   assert.match(text, /Measured-action scoreboard:/);
   assert.match(text, /governance 1\/1 new-pairs\/action/);
+});
+
+test('measured_submit_tx pace-gates a too-early retry before it consumes budget', async () => {
+  const measured = submitResult(25, 25, 1740, ['ComputeBudget111111111111111111111111111111:0']);
+  const calls: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify(measured),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get('measured_submit_tx');
+  await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
+  const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
+  assert.deepEqual(calls, ['./submit-tx AA==']);
+  assert.match(second.content[0].text, /"executed": false/);
+  assert.match(second.content[0].text, /"budgetConsumed": false/);
+  assert.match(second.content[0].text, /do not run a long idle sleep/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {

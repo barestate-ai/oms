@@ -75,6 +75,7 @@ export function createSessionTools(
     commitAttribution: options.commitAttribution ?? staticCommitAttribution(gitIdentity),
     outputMode: options.outputMode,
     clientIo: options.clientIo,
+    benchmarkPace: options.cappedWorkRules === 'benchmark',
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
   });
