@@ -160,6 +160,50 @@ async function dispatchRequest(selected: Model<Api>, options: Parameters<StreamF
   await options?.fetch?.('http://127.0.0.1:1')?.catch(() => {});
 }
 
+test('benchmark completion grace settles an in-flight final stream but admits no post-wall dispatch', async () => {
+  const events: BudgetLedgerEvent[] = [];
+  const ledger = createBudgetLedger({
+    caps: { ...caps, wallClockMs: 200 },
+    clock: Date.now,
+    persist: (event) => {
+      events.push(event);
+    },
+  });
+  let calls = 0;
+  const metered = createMeteredStream({
+    streamFunction: async (selected, _context, options) => {
+      calls++;
+      await options?.onPayload?.({ model: selected.id }, selected);
+      await options?.fetch?.(selected.baseUrl).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'done', reason: 'stop', message: message() });
+      stream.end();
+      return stream;
+    },
+    ledger,
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 50,
+    logicalTurnId: () => 'wall-grace-test',
+    wallClockCompletionGraceMs: 1_000,
+  });
+
+  const first = await consume(metered);
+  assert.equal(first.result.stopReason, 'stop', first.result.errorMessage);
+  assert.equal(calls, 1);
+  assert.equal(ledger.reservations().length, 1);
+  assert.equal(ledger.receipts().length, 1);
+  assert.equal(ledger.receipts()[0]?.outcome, 'known');
+  assert.equal(ledger.snapshot().accounting, 'known');
+
+  const second = await consume(metered);
+  assert.equal(second.result.stopReason, 'error');
+  assert.match(second.result.errorMessage ?? '', /time limit/);
+  assert.equal(calls, 1, 'the post-wall continuation never reaches the provider');
+  assert.equal(ledger.reservations().length, 1, 'the refused continuation is never reserved');
+  assert.equal(ledger.snapshot().accounting, 'known');
+});
+
 test('Codex reserves its entire catalog output capacity rather than advertising an unenforceable local cap', async () => {
   const codex = { ...model, api: 'openai-codex-responses', provider: 'openai-codex' };
   assert.deepEqual(modelReservationBound(codex, 50), { tokens: 1100, spendMicroUsd: 4600 });

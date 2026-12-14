@@ -154,6 +154,7 @@ export async function runHarnessCommand(
     | 'maxReopen'
     | 'toolCallRepetition'
     | 'cappedWorkRules'
+    | 'wallClockCompletionGraceMs'
   > & {
     useProviderContextWindow?: boolean;
   } = {},

@@ -31,6 +31,7 @@ import {
   formatMicroUsd,
   type BudgetCaps,
   type BudgetLedger,
+  type BudgetSnapshot,
   type BudgetLedgerEvent,
   type ExecutionMode,
 } from '@oms/core';
@@ -100,6 +101,13 @@ export interface MeteredStreamOptions {
   /** Called when the provider rejects a request with a bare 400 that gives no reason, before the turn is retried. */
   readonly onBareBadRequest?: () => void;
   readonly observeModelUsage?: ModelUsageObserver;
+  /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
+  readonly wallClockCompletionGraceMs?: number;
+}
+
+/** The hard teardown deadline may include a small completion grace, while admission continues to use the logical cap. */
+export function wallClockDeadlineRemainingMs(snapshot: BudgetSnapshot, completionGraceMs = 0): number {
+  return Math.max(0, snapshot.caps.wallClockMs + completionGraceMs - snapshot.used.wallClockMs);
 }
 
 function cleanMessage(message: AssistantMessage): AssistantMessage {
@@ -335,6 +343,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     throw new Error('explicit positive output cap required');
   if (config.maxInputTokens !== undefined && !count(config.maxInputTokens))
     throw new Error('explicit input cap required');
+  if (config.wallClockCompletionGraceMs !== undefined && !count(config.wallClockCompletionGraceMs))
+    throw new Error('explicit wall-clock completion grace required');
   const clock = config.clock ?? Date.now;
   const streamAttempt = (
     selectedModel: Parameters<StreamFn>[0],
@@ -647,8 +657,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         }
         dispatchId = id;
         reserved = { tokens: bound.tokens, spendMicroUsd: bound.spendMicroUsd };
-        const remaining = config.ledger.snapshot().remaining.wallClockMs;
-        if (remaining <= 0) {
+        const remaining = wallClockDeadlineRemainingMs(config.ledger.snapshot(), config.wallClockCompletionGraceMs);
+        if (config.ledger.snapshot().remaining.wallClockMs <= 0) {
           uncertain();
           failed('Wall budget exhausted before dispatch; no provider usage.', true);
           return;

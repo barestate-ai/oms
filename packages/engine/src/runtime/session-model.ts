@@ -315,6 +315,7 @@ export async function createSessionModel(
     subscribed: (provider) => modelRuntime.isUsingSubscription(provider),
     logicalTurnId: () => hooks.turn.id,
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
+    wallClockCompletionGraceMs: options.wallClockCompletionGraceMs,
   });
   session.agent.streamFunction = (model, context, streamOptions) => {
     if (options.modelProxy) rejectFreeInklingControlModel(model);

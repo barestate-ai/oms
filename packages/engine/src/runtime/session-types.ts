@@ -85,6 +85,8 @@ export interface CommonSessionOptions {
   executionMode?: ExecutionMode;
   /** Opt-in model/user command previews and session-scoped read_log; never verifier output. */
   outputMode?: 'head-tail';
+  /** Benchmark runner only: an already-admitted final provider stream may finish this far after the logical wall cap so its usage receipt can settle. New provider dispatches still stop at caps.wallClockMs. */
+  wallClockCompletionGraceMs?: number;
   /** Trusted clock injection for deterministic execution-window tests. */
   clock?: () => number;
   sessionId?: string;
