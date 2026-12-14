@@ -332,7 +332,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
   });
   const environment = defaultHarnessEnvironment(wrapper, 'docker');
   const definition = parseHarnessTaskDefinition({
-    verifierPaths: ['visible.test.ts'],
+    verifierPaths: ['visible.test.ts', 'complete.test.ts'],
     codePaths: ['GOAL.md'],
     testTimeoutMs: 120_000,
     contract: {
@@ -341,7 +341,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
         {
           id: 'goal',
           title: PROMPT,
-          done: [{ kind: 'tests', command: ['node', '--test', 'visible.test.ts'], expect: 'pass' }],
+          done: [{ kind: 'tests', command: ['node', '--test', 'complete.test.ts'], expect: 'pass' }],
           status: 'active',
           reopenCount: 0,
         },

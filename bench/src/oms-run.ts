@@ -202,7 +202,8 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       ],
       {
         modelRuntime: runtime,
-        ...(inkling ? { maxNoProgressTurns: Number.POSITIVE_INFINITY, useProviderContextWindow: true } : {}),
+        maxNoProgressTurns: Number.POSITIVE_INFINITY,
+        ...(inkling ? { useProviderContextWindow: true } : {}),
       },
     ).finally(() => {
       delete process.env.OMS_CLAUDE_CODE_HOME;
