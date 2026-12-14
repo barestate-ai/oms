@@ -404,6 +404,27 @@ function managedFailureEvent(message: string): unknown {
   };
 }
 
+test('managed measured receipt settles exactly when the stream ends before its terminal event', async () => {
+  const { result, ledger } = await runManagedWorkerFailure(() =>
+    sse([
+      {
+        version: 1,
+        type: 'receipt',
+        receipt: { outcome: 'known', tokens: 7, spendMicroUsd: 70, inputTokens: 4, outputTokens: 3 },
+      },
+    ]),
+  );
+
+  assert.equal(
+    result.errorMessage,
+    'Managed worker dispatch outcome: known. Managed inference ended without a terminal event',
+  );
+  assert.equal((result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome, 'known');
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 10);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 100);
+});
+
 test('managed unknown worker outcome is recorded, preserved and retained as unknown usage', async () => {
   const gatewayError =
     'Managed usage is unknown; reconcile this dispatch before continuing. No tool completion is authorized.';

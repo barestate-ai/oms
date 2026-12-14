@@ -510,6 +510,10 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       }
     }
     if (terminal && receipt) return terminal;
+    if (!failureObservedUsage && (receiptOutcome === 'known' || receiptOutcome === 'not_dispatched') && receiptTotals) {
+      const prior = input.additionalUsage ?? input.failureUsage ?? zeroUsageTotals();
+      failureObservedUsage = usageForTotals(addUsageTotals(prior, receiptTotals));
+    }
     throw new ManagedDispatchError(
       failure || 'Managed inference ended without a terminal event',
       failureObservedUsage,
