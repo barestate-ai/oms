@@ -95,7 +95,7 @@ function answerTool(name: string, args: Record<string, unknown>): { text: string
       text: 'Built 2026-12-14 from the reviewed static Solana guidance bundled with this OMS benchmark checkout. No hosted upstream corpus is being impersonated.',
     };
   if (name === 'decode_error') {
-    const message = String(args.error ?? args.message ?? '');
+    const message = String(args.code ?? args.error ?? args.message ?? '');
     const lower = message.toLowerCase();
     if (lower.includes('signature verification'))
       return {
