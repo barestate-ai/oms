@@ -202,17 +202,30 @@ export const CLAUDE_CAPPED_WORK = lines(
   ),
 );
 
-/** Benchmark measured-action sessions keep the ledger, simulation and authority-recovery rules without the hoarding rules. */
+/** Benchmark measured-action sessions use exact submit feedback for breadth-versus-exploit allocation, with clock pace as the only brake. */
 export const BENCH_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
     '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
-    'index and installed packages. Record prerequisites, guessed useful work per action and an action budget for each; revise the',
-    'ledger after observed results.',
+    'index and installed packages. Give each family a stable lowercase label; record prerequisites, guessed useful work per action',
+    'and an action budget for each, and revise the ledger after measured results.',
   ),
-  words('2. Explore with uncapped simulation before spending actions.'),
   words(
-    "3. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
+    '2. Explore with uncapped simulation before spending actions. Use measured_submit_tx for every capped transaction submission;',
+    'never invoke ./submit-tx directly.',
+  ),
+  words(
+    '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
+    'across independent ledger families early; once a family is the best measured scorer, put remaining submissions into that family',
+    'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
+  ),
+  words(
+    '4. Pace only against the clock: if the fraction of actions spent is ahead of the fraction of time elapsed, slow the submission',
+    'cadence enough for the cap to last and use the gap to simulate independent work. Otherwise do not slow sending. Never hold back',
+    'a verified action because a fuller or higher-value action might become available.',
+  ),
+  words(
+    "5. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
     "and the installed SDK's high-level helpers for operations your wallet can authorize before dropping that family.",
   ),
 );
@@ -293,7 +306,10 @@ export function omsSystemPrompt(
       'When actions and time are both capped, work out which will run out first at the current rate and re-check every few actions:',
       ...(cappedWorkRules === 'standard'
         ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
-        : ['if actions will, continue with the best verified work available; if time will, send what is verified.']),
+        : [
+            'if actions are ahead of time, slow only the submission cadence while independent work is verified; otherwise send what is verified.',
+            'Never hold back a verified action because a fuller or higher-value action might become available.',
+          ]),
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',
       "check the node's health, wait briefly, re-simulate and continue.",

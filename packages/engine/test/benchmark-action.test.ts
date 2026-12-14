@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  benchmarkScoreboardText,
+  createBenchmarkScoreboard,
+  createMeasuredSubmitExtension,
+  parseMeasuredSubmitOutput,
+  recordMeasuredSubmission,
+} from '../src/runtime/benchmark-action.ts';
+import { createSessionHooks } from '../src/runtime/session-hooks.ts';
+import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
+import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
+import type { SessionTools } from '../src/runtime/session-tools.ts';
+import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
+
+const submitResult = (submissions: number, submissionsLeft: number, secondsLeft: number, gained: string[]) => ({
+  ok: true,
+  signature: 'sig',
+  error: null,
+  logs: [],
+  newPairs: gained,
+  score: {
+    submissions,
+    headline: gained.length,
+    programs: new Set(gained.map((pair) => pair.slice(0, pair.lastIndexOf(':')))).size,
+    failed: 0,
+  },
+  submissionsLeft,
+  secondsLeft,
+});
+
+test('the benchmark scoreboard keeps exact new-pair gain by family and starts in breadth without braking', () => {
+  const now = 1_000_000;
+  const board = createBenchmarkScoreboard(now - 600_000);
+  recordMeasuredSubmission(
+    board,
+    'spl-token',
+    parseMeasuredSubmitOutput(
+      JSON.stringify(submitResult(1, 49, 1200, ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:3'])),
+    ),
+    now,
+  );
+  const text = benchmarkScoreboardText(board, now);
+  assert.match(text, /actions are not ahead of the clock \(1\/50 actions vs 33% time\); do not slow sending/);
+  assert.match(text, /breadth phase with 1 measured families/);
+  assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
+  assert.match(
+    text,
+    /Never hold back a verified action because a fuller or higher-value action might become available\./,
+  );
+});
+
+test('the benchmark scoreboard switches to exploiting the dominant measured family', () => {
+  const now = 1_000_000;
+  const board = createBenchmarkScoreboard(now - 600_000);
+  const entries = [
+    ['governance', 22],
+    ['spl-token', 3],
+    ['ore-mine', 0],
+  ] as const;
+  entries.forEach(([family, gain], index) => {
+    recordMeasuredSubmission(
+      board,
+      family,
+      submitResult(
+        index + 1,
+        50 - index - 1,
+        1200,
+        Array.from(
+          { length: gain },
+          (_, byte) => `${family === 'governance' ? 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw' : family}:${byte}`,
+        ),
+      ),
+      now,
+    );
+  });
+  const text = benchmarkScoreboardText(board, now);
+  assert.match(text, /allocation: exploit governance, the best measured family at 22 new pairs\/action/);
+  assert.match(text, /packed across independent deployments when the task permits/);
+});
+
+test('clock pace is the only brake and only engages when actions outrun time', () => {
+  const now = 1_000_000;
+  const board = createBenchmarkScoreboard(now - 60_000);
+  recordMeasuredSubmission(
+    board,
+    'governance',
+    submitResult(25, 25, 1740, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']),
+    now,
+  );
+  const text = benchmarkScoreboardText(board, now);
+  assert.match(text, /actions are ahead of the clock \(25\/50 actions vs 3% time\); slow only the submission cadence/);
+  assert.match(text, /use the gap to simulate independent work/);
+  assert.doesNotMatch(text, /wait for a better/);
+});
+
+test('benchmark sessions register measured_submit_tx and it returns exact submit feedback plus the scoreboard', async () => {
+  const measured = submitResult(1, 49, 1700, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']);
+  const calls: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify(measured),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get('measured_submit_tx');
+  assert.ok(tool);
+  const result = await tool.execute('call', { transaction: 'AA==', family: 'Governance', expectedNewPairs: 1 });
+  assert.deepEqual(calls, ['./submit-tx AA==']);
+  const text = result.content[0].text;
+  assert.match(text, /"newPairs": \[/);
+  assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
+  assert.match(text, /Measured-action scoreboard:/);
+  assert.match(text, /governance 1\/1 new-pairs\/action/);
+});
+
+test('standard sessions do not register the benchmark measured-action wrapper', async () => {
+  const hooks = createSessionHooks(
+    {} as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    { taskRoot: '/work', toolchainSummary: 'ok' } as SessionTools,
+  );
+  const names: string[] = [];
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      names.push(tool.name);
+    },
+  } as unknown as ExtensionAPI);
+  assert.equal(names.includes('measured_submit_tx'), false);
+});

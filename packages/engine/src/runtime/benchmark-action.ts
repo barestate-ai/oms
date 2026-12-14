@@ -1,0 +1,211 @@
+import { Type } from 'typebox';
+import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import type { SandboxResult } from '@oms/sandbox';
+
+/** Exact measured-action reply shape emitted by the benchmark workspace's submit-tx helper. */
+export interface MeasuredSubmitResult {
+  ok: boolean;
+  signature?: string | null;
+  error?: string | null;
+  logs?: string[];
+  newPairs?: string[];
+  score?: { submissions?: number; headline?: number; programs?: number; failed?: number };
+  submissionsLeft?: number;
+  secondsLeft?: number;
+}
+
+interface FamilyScore {
+  family: string;
+  submissions: number;
+  successful: number;
+  gained: number;
+  programs: Set<string>;
+}
+
+export interface BenchmarkScoreboard {
+  startedMs: number;
+  totalSeconds?: number;
+  totalActions?: number;
+  actionsUsed: number;
+  families: Map<string, FamilyScore>;
+}
+
+export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScoreboard => ({
+  startedMs,
+  actionsUsed: 0,
+  families: new Map(),
+});
+
+const pairProgram = (pair: string) => pair.slice(0, pair.lastIndexOf(':'));
+
+export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
+  const parsed = JSON.parse(stdout) as MeasuredSubmitResult;
+  if (typeof parsed !== 'object' || parsed === null || typeof parsed.ok !== 'boolean')
+    throw new Error('submit-tx did not return its measured-action JSON');
+  return parsed;
+}
+
+/** Fold one exact submit-tx reply into the benchmark scoreboard. */
+export function recordMeasuredSubmission(
+  scoreboard: BenchmarkScoreboard,
+  family: string,
+  result: MeasuredSubmitResult,
+  nowMs = Date.now(),
+): void {
+  const newPairs = Array.isArray(result.newPairs) ? result.newPairs.filter((pair) => typeof pair === 'string') : [];
+  const actionsUsed = result.score?.submissions;
+  scoreboard.actionsUsed = typeof actionsUsed === 'number' ? actionsUsed : scoreboard.actionsUsed + 1;
+  if (typeof result.submissionsLeft === 'number')
+    scoreboard.totalActions = scoreboard.actionsUsed + result.submissionsLeft;
+  if (typeof result.secondsLeft === 'number' && scoreboard.totalSeconds === undefined) {
+    const elapsed = Math.max(0, (nowMs - scoreboard.startedMs) / 1000);
+    scoreboard.totalSeconds = Math.max(1, elapsed + result.secondsLeft);
+  }
+  const current = scoreboard.families.get(family) ?? {
+    family,
+    submissions: 0,
+    successful: 0,
+    gained: 0,
+    programs: new Set<string>(),
+  };
+  current.submissions += 1;
+  if (result.ok) current.successful += 1;
+  current.gained += newPairs.length;
+  for (const pair of newPairs) current.programs.add(pairProgram(pair));
+  scoreboard.families.set(family, current);
+}
+
+const rounded = (value: number) => Math.round(value * 10) / 10;
+
+function rankedFamilies(scoreboard: BenchmarkScoreboard) {
+  return [...scoreboard.families.values()]
+    .map((family) => ({
+      family: family.family,
+      submissions: family.submissions,
+      successful: family.successful,
+      gained: family.gained,
+      programs: family.programs.size,
+      gainPerSubmission: family.submissions ? family.gained / family.submissions : 0,
+    }))
+    .sort(
+      (a, b) => b.gainPerSubmission - a.gainPerSubmission || b.gained - a.gained || a.family.localeCompare(b.family),
+    );
+}
+
+/** The benchmark-only adaptive allocation and clock-pace reading of the current scoreboard. */
+export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
+  const ranked = rankedFamilies(scoreboard);
+  const best = ranked[0];
+  const totalActions = scoreboard.totalActions ?? 0;
+  const actionsUsed = scoreboard.actionsUsed;
+  const elapsed = Math.max(0, (nowMs - scoreboard.startedMs) / 1000);
+  const actionFraction = totalActions ? actionsUsed / totalActions : 0;
+  const timeFraction = scoreboard.totalSeconds ? Math.min(1, elapsed / scoreboard.totalSeconds) : 0;
+  const ahead = totalActions > 0 && scoreboard.totalSeconds !== undefined && actionFraction > timeFraction;
+  const pace = ahead
+    ? `pace: actions are ahead of the clock (${actionsUsed}/${totalActions} actions vs ${Math.round(timeFraction * 100)}% time); slow only the submission cadence and use the gap to simulate independent work`
+    : totalActions && scoreboard.totalSeconds !== undefined
+      ? `pace: actions are not ahead of the clock (${actionsUsed}/${totalActions} actions vs ${Math.round(timeFraction * 100)}% time); do not slow sending`
+      : 'pace: waiting for the first measured action budget reading';
+  const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
+  const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
+  const allocation = !best
+    ? 'allocation: no family measured yet; probe the best independent ledger family first'
+    : exploit
+      ? `allocation: exploit ${best.family}, the best measured family at ${rounded(best.gainPerSubmission)} new pairs/action; put remaining work there while it keeps scoring, packed across independent deployments when the task permits`
+      : breadth
+        ? `allocation: breadth phase with ${ranked.length} measured families; prefer the best untried independent ledger family for the next probe instead of repeating a zero-gain family`
+        : `allocation: exploit ${best.family}, the best measured family at ${rounded(best.gainPerSubmission)} new pairs/action, unless it is exhausted or blocked`;
+  const families = ranked.length
+    ? `families: ${ranked
+        .map(
+          (family) =>
+            `${family.family} ${family.gained}/${family.submissions} new-pairs/action, ${family.programs} programs, ${family.successful} ok`,
+        )
+        .join('; ')}`
+    : 'families: none measured';
+  return [
+    'Measured-action scoreboard:',
+    pace,
+    allocation,
+    families,
+    'Never hold back a verified action because a fuller or higher-value action might become available.',
+  ].join('\n');
+}
+
+/** The trusted executor is the session sandbox, so Docker benches execute the same ./submit-tx inside the task container. */
+export type MeasuredSubmitExecutor = (transaction: string, signal?: AbortSignal) => Promise<SandboxResult>;
+
+export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): ExtensionFactory {
+  const scoreboard = createBenchmarkScoreboard();
+  return (pi) => {
+    pi.registerTool({
+      name: 'measured_submit_tx',
+      label: 'Measured transaction submit',
+      description:
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it executes the same helper, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
+      parameters: Type.Object({
+        transaction: Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' }),
+        family: Type.String({
+          description:
+            'Stable lowercase ledger family label for this work, such as spl-token, governance, ore-mine, or precompile; reuse the exact label across submissions',
+        }),
+        expectedNewPairs: Type.Optional(
+          Type.Integer({ minimum: 0, description: 'The new headline pairs this transaction is expected to add' }),
+        ),
+      }),
+      async execute(_id, params, signal) {
+        const family = params.family.trim().toLowerCase();
+        if (!/^[a-z0-9][a-z0-9._/-]{0,79}$/.test(family))
+          throw new Error('family must be a stable lowercase label of at most 80 characters');
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
+          throw new Error('transaction must be one base64 transaction');
+        const run = await execute(params.transaction, signal);
+        const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
+        let measured: MeasuredSubmitResult;
+        try {
+          measured = parseMeasuredSubmitOutput(run.stdout);
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `submit-tx output was not measurable JSON: ${(error as Error).message}\n${output}`,
+              },
+            ],
+            details: undefined,
+            isError: true,
+          };
+        }
+        recordMeasuredSubmission(scoreboard, family, measured);
+        const expectation =
+          params.expectedNewPairs === undefined
+            ? undefined
+            : {
+                expectedNewPairs: params.expectedNewPairs,
+                actualNewPairs: measured.newPairs?.length ?? 0,
+              };
+        const reply = {
+          ok: measured.ok,
+          signature: measured.signature ?? null,
+          error: measured.error ?? null,
+          logs: measured.logs ?? [],
+          newPairs: measured.newPairs ?? [],
+          score: measured.score,
+          submissionsLeft: measured.submissionsLeft,
+          secondsLeft: measured.secondsLeft,
+          ...(expectation ? { expectation } : {}),
+        };
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
+            },
+          ],
+          details: undefined,
+        };
+      },
+    });
+  };
+}

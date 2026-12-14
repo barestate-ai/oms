@@ -21,6 +21,7 @@ import {
 } from './system-prompt.ts';
 import { elideOldFetches } from './web.ts';
 import { omsCommand } from './cli-command.ts';
+import { createMeasuredSubmitExtension } from './benchmark-action.ts';
 
 /** The prompt text and the per-turn context hooks of one session. */
 export interface SessionHooks {
@@ -133,6 +134,10 @@ export function createSessionHooks(
           return { content: [{ type: 'text', text: JSON.stringify(state.value, null, 2) }], details: undefined };
         },
       });
+      if (options.cappedWorkRules === 'benchmark')
+        createMeasuredSubmitExtension((transaction, signal) =>
+          tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
+        )(pi);
     }
   };
   return { turn, trim, promptFor, policy };

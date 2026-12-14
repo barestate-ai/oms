@@ -139,15 +139,29 @@ test('each Claude guidance block is appended when only the other block is alread
   }
 });
 
-test('benchmark capped-work rules keep the ledger and deployment knowledge without the hoarding rules', async () => {
+test('benchmark capped-work rules use exact measured-action allocation with clock pace as the only brake', async () => {
   const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
   const text = await start('openai');
   assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
   assert.equal(text.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.match(text, /write a ledger file with at least five candidate families/);
-  assert.match(text, /Explore with uncapped simulation before spending actions\./);
+  assert.match(text, /stable lowercase label/);
+  assert.match(
+    text,
+    /Use measured_submit_tx for every capped transaction submission; never invoke \.\/submit-tx directly\./,
+  );
+  assert.match(text, /Probe breadth across independent ledger families early/);
+  assert.match(text, /best measured scorer/);
+  assert.match(text, /Pace only against the clock/);
+  assert.match(
+    text,
+    /Never hold back a verified action because a fuller or higher-value action might become available\./,
+  );
   assert.match(text, /record it in the ledger/);
-  assert.match(text, /continue with the best verified work available/);
+  assert.match(
+    text,
+    /slow only the submission cadence while independent work is verified; otherwise send what is verified/,
+  );
   assert.doesNotMatch(text, /gain falls below a floor/);
   assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);
   assert.doesNotMatch(text, /one or two items waits for more/);
