@@ -11,6 +11,15 @@ import {
 
 const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
 
+class ManagedDispatchError extends Error {
+  readonly observedUsage?: AssistantMessage['usage'];
+
+  constructor(message: string, observedUsage?: AssistantMessage['usage']) {
+    super(message);
+    this.observedUsage = observedUsage;
+  }
+}
+
 export interface ManagedModelProxy {
   baseUrl: string;
   token: string;
@@ -296,6 +305,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     let receipt: { tokens: number; spendMicroUsd: number } | undefined;
     let receiptTotals: UsageTotals | undefined;
     let receiptOutcome: string | undefined;
+    let failureObservedUsage: AssistantMessage['usage'] | undefined;
     for await (const envelope of envelopes(response)) {
       if (envelope.type === 'receipt') {
         const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown; outcome?: unknown };
@@ -363,10 +373,14 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       }
       emit?.(event);
       if (event.type === 'done') terminal = event.message;
-      if (event.type === 'error') failure = event.error.errorMessage || 'Managed inference failed';
+      if (event.type === 'error') {
+        failure = event.error.errorMessage || 'Managed inference failed';
+        failureObservedUsage = (event.error as AssistantMessage & { observedUsage?: AssistantMessage['usage'] })
+          .observedUsage;
+      }
     }
     if (terminal && receipt) return terminal;
-    throw new Error(failure || 'Managed inference ended without a terminal event');
+    throw new ManagedDispatchError(failure || 'Managed inference ended without a terminal event', failureObservedUsage);
   }
 
   return function streamManaged(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
@@ -460,10 +474,15 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         (event) => output.push(event),
       );
     })().catch((error) => {
+      const terminal = errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed');
+      if (error instanceof ManagedDispatchError && error.observedUsage) {
+        (terminal as AssistantMessage & { observedUsage?: AssistantMessage['usage'] }).observedUsage =
+          error.observedUsage;
+      }
       output.push({
         type: 'error',
         reason: signalReason(options?.signal),
-        error: errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed'),
+        error: terminal,
       });
     });
     return output;
