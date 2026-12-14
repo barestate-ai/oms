@@ -32,6 +32,11 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     sha256: 'ac13e74c2a77a64ea20b71794168e9f9b6622026e601c58b66e00f667de04c68',
     text: () => omsSystemPrompt('/work', 'ok'),
   },
+  system_bench: {
+    bytes: 25170,
+    sha256: '641daa5a310716f6a1b2c070921cf54f0a0d889f23b56ff7ee6231952c330a6e',
+    text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
+  },
   system_tail: {
     bytes: 25361,
     sha256: '63b56b40ba0508871eabbe423af2fb10bae3c628b5cae117573738f71a375919',

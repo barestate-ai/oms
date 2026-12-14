@@ -141,12 +141,17 @@ test('each Claude guidance block is appended when only the other block is alread
 
 test('benchmark capped-work rules keep the ledger and deployment knowledge without the hoarding rules', async () => {
   const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
-  const text = await start('openai', 'Trusted prompt');
+  const text = await start('openai');
   assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
   assert.equal(text.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.match(text, /write a ledger file with at least five candidate families/);
   assert.match(text, /Explore with uncapped simulation before spending actions\./);
+  assert.match(text, /record it in the ledger/);
+  assert.match(text, /continue with the best verified work available/);
   assert.doesNotMatch(text, /gain falls below a floor/);
+  assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);
+  assert.doesNotMatch(text, /one or two items waits for more/);
+  assert.doesNotMatch(text, /spend time preparing fuller actions/);
   assert.doesNotMatch(text, /Sweeping one input dimension/);
   assert.doesNotMatch(text, /more than a quarter of the time left/);
 });

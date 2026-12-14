@@ -60,12 +60,12 @@ export function createSessionHooks(
     // model re-issue the call and stubs the next result too. Read per call so an in-flight batch is seen.
     () => life.nativeSession?.pendingCallIds(),
   );
-  const promptFor = (config: KnowledgeConfig | undefined) =>
-    (env.contract ? omsSystemPrompt : omsChatPrompt)(
-      taskRoot,
-      tools.toolchainSummary,
-      `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`,
-    );
+  const promptFor = (config: KnowledgeConfig | undefined) => {
+    const tail = `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`;
+    return env.contract
+      ? omsSystemPrompt(taskRoot, tools.toolchainSummary, tail, options.cappedWorkRules)
+      : omsChatPrompt(taskRoot, tools.toolchainSummary, tail);
+  };
   const policy: ExtensionFactory = (pi) => {
     pi.on('before_agent_start', (event, ctx) => {
       event.systemPromptOptions.cwd = taskRoot;

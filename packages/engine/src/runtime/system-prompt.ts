@@ -250,7 +250,12 @@ export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
  * The session system prompt. The static parts come first and the per-task text (task root, toolchain report) last, so the
  * reference prefix and the program index stay inside the provider's cached prompt prefix and are identical in every session.
  */
-export function omsSystemPrompt(taskRoot: string, toolchainSummary: string, tail = ''): string {
+export function omsSystemPrompt(
+  taskRoot: string,
+  toolchainSummary: string,
+  tail = '',
+  cappedWorkRules: 'standard' | 'benchmark' = 'standard',
+): string {
   return `${paragraphs(
     OMS_REFERENCE_PREFIX,
     programReferenceIndex(),
@@ -272,15 +277,23 @@ export function omsSystemPrompt(taskRoot: string, toolchainSummary: string, tail
       'Simulate first, then make each action carry as much verified work as its size and compute limits allow:',
       'merge pending items from different candidates into one action and fill leftover room with the cheapest pending items instead of',
       'sending them alone.',
-      'An action that would carry only one or two items waits for more, unless later work depends on it.',
+      ...(cappedWorkRules === 'standard'
+        ? ['An action that would carry only one or two items waits for more, unless later work depends on it.']
+        : []),
       'Do proven cheap work before speculative extensions; when setup fails, drop its dependents for an independent alternative;',
       'when a size or compute limit is hit, split and repack.',
-      'Check the gain of each capped action, inside scripts too, and stop a strategy when its gain per action falls below the best',
-      'remaining candidate in the ledger.',
+      ...(cappedWorkRules === 'standard'
+        ? [
+            'Check the gain of each capped action, inside scripts too, and stop a strategy when its gain per action falls below the best',
+            'remaining candidate in the ledger.',
+          ]
+        : ['Check the gain of each capped action, inside scripts too, and record it in the ledger.']),
       'Do not vary data a program does not interpret (memo text, no-op logs).',
       "Follow the task's scoring rules literally.",
       'When actions and time are both capped, work out which will run out first at the current rate and re-check every few actions:',
-      'if actions will, spend time preparing fuller actions; if time will, send what is verified.',
+      ...(cappedWorkRules === 'standard'
+        ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
+        : ['if actions will, continue with the best verified work available; if time will, send what is verified.']),
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',
       "check the node's health, wait briefly, re-simulate and continue.",
