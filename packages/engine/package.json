@@ -9,7 +9,8 @@
     "node": ">=22.19.0"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./cli-command": "./src/runtime/cli-command.ts"
   },
   "scripts": {
     "test": "node --test --test-concurrency=1",
@@ -23,6 +24,7 @@
     "@oms/contract": "*",
     "@oms/surfnet": "*",
     "@oms/sandbox": "*",
-    "typebox": "1.3.27"
+    "typebox": "1.3.27",
+    "undici": "8.14.1"
   }
 }

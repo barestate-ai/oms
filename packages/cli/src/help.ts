@@ -1,4 +1,4 @@
-import { omsCommand } from '@oms/engine';
+import { omsCommand } from '@oms/engine/cli-command';
 
 /** Every command oms accepts: the usage lines and notes that `oms <command> --help` prints. */
 export const COMMANDS: Record<string, { usage: string[]; about: string }> = {

@@ -61,6 +61,19 @@ test('KV write failures do not fail search, fetch, or signed-in search responses
   assert.equal((await userCall('/v1/search', { query: 'signed-in' })).status, 200);
 });
 
+test('KV read failures are cache misses: search, fetch, and signed-in search still answer', async () => {
+  const { call, userCall, kv, billing } = setup(routes);
+  kv.failGets = true;
+  assert.equal((await call('/search', { query: 'bench' })).status, 200);
+  assert.equal((await call('/fetch', { url: 'https://docs.example.com/p' })).status, 200);
+  assert.equal((await userCall('/v1/search', { query: 'signed-in' })).status, 200);
+  assert.deepEqual(
+    billing.calls.map((c) => c.method),
+    ['charge'],
+    'charged once, not refunded',
+  );
+});
+
 test('a missing or malformed token is 401 UNAUTHENTICATED and never reaches the gateway', async () => {
   const { userCall, gateway, upstream } = setup(routes);
   for (const authorization of [

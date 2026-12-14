@@ -39,6 +39,12 @@ export interface Deps {
 
 export const SEARCH_TTL_S = 24 * 60 * 60;
 export const FETCH_TTL_S = 7 * 24 * 60 * 60;
+/**
+ * Edge cache time for search and page reads. Entries are written once and never edited, so KV's 60 s default only
+ * costs cold reads; an hour stays far under the 24 h / 7 d entry TTLs, and also bounds how long a colo can keep
+ * serving a cached "not found" for a key another colo has since written (at worst one extra upstream call).
+ */
+export const CACHE_READ_TTL_S = 60 * 60;
 export const MAX_RESULTS = 20;
 const PREFIX = '/oms-search-api';
 const USER_PREFIX = '/oms/search';
@@ -78,6 +84,13 @@ const describe = (error: unknown) =>
       : 'failed';
 const coolingDown = (ms: number) => `cooling down ${Math.ceil(ms / 1000)} s`;
 
+/** Bookkeeping that cannot change the answer, failures ignored: deferred with waitUntil when there is a ctx, else awaited. */
+async function later(ctx: ExecutionContext | undefined, task: () => Promise<unknown>): Promise<void> {
+  const settled = (async () => task())().catch(() => {});
+  if (ctx) ctx.waitUntil(settled);
+  else await settled;
+}
+
 function gate(env: Env) {
   const stub = env.GATE.get(env.GATE.idFromName('context.dev'));
   const post = (path: string, body: unknown) =>
@@ -98,9 +111,11 @@ async function throughGate<T>(
   route: UsageEvent['route'],
   caller: Caller,
   call: () => Promise<Outcome<T>>,
+  ctx?: ExecutionContext,
 ): Promise<{ grant: Grant; outcome?: Outcome<T> }> {
   const slots = gate(env);
-  const grant = await slots.acquire();
+  // An unreachable gate is the busy refusal: no lease, so no context.dev call.
+  const grant = await slots.acquire().catch((): Grant => ({ retryAfterMs: 2_000, reason: 'busy' }));
   if (!('lease' in grant)) return { grant };
   let outcome: Outcome<T> | undefined;
   try {
@@ -109,8 +124,9 @@ async function throughGate<T>(
   } finally {
     const credits = outcome?.credits ?? 0;
     const { token, user } = caller;
-    if (outcome && !outcome.ok && outcome.pauseMs !== undefined) await slots.pause(outcome.pauseMs);
-    await slots.release(grant.lease, { route, token, ...(user ? { user } : {}), credits });
+    // The pause stays awaited: it must land before the release, whose drain() hands the slot to a queued waiter.
+    if (outcome && !outcome.ok && outcome.pauseMs !== undefined) await slots.pause(outcome.pauseMs).catch(() => {});
+    await later(ctx, () => slots.release(grant.lease, { route, token, ...(user ? { user } : {}), credits }));
     env.USAGE_EVENTS?.writeDataPoint({
       indexes: [user ?? token],
       blobs: [route, token, outcome?.ok ? 'ok' : 'error', user ?? ''],
@@ -132,10 +148,11 @@ async function search(
   query: string,
   count: number,
   signal?: AbortSignal,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   // The key is a digest, so KV never holds query text.
   const key = `search:v2:${await sha256Hex(query.toLowerCase())}`;
-  const hit = await env.CACHE.get<SearchAnswer>(key, 'json');
+  const hit = await env.CACHE.get<SearchAnswer>(key, { type: 'json', cacheTtl: CACHE_READ_TTL_S }).catch(() => null);
   if (hit)
     return json(200, {
       query,
@@ -148,7 +165,13 @@ async function search(
   const config = contextDev(env, deps);
   if (!config)
     return json(503, { error: 'no search backend is configured', backends, answered: [] }, retryAfter(60_000));
-  const { grant, outcome } = await throughGate(env, 'search', caller, () => contextDevSearch(config, query, signal));
+  const { grant, outcome } = await throughGate(
+    env,
+    'search',
+    caller,
+    () => contextDevSearch(config, query, signal),
+    ctx,
+  );
   if (!('lease' in grant)) {
     backends[CONTEXT_DEV] = coolingDown(grant.retryAfterMs);
     return json(
@@ -170,13 +193,12 @@ async function search(
   backends[CONTEXT_DEV] = `ok (${outcome.value.length})`;
   const results = fuse([{ source: CONTEXT_DEV, hits: outcome.value }], MAX_RESULTS).map(({ score: _score, ...r }) => r);
   const answered = [CONTEXT_DEV];
-  if (results.length) {
-    try {
-      await env.CACHE.put(key, JSON.stringify({ results, backends, answered } satisfies SearchAnswer), {
+  if (results.length)
+    await later(ctx, () =>
+      env.CACHE.put(key, JSON.stringify({ results, backends, answered } satisfies SearchAnswer), {
         expirationTtl: SEARCH_TTL_S,
-      });
-    } catch {}
-  }
+      }),
+    );
   return json(200, { query, results: results.slice(0, count), backends, answered, cached: false });
 }
 
@@ -199,9 +221,16 @@ async function validateFetch(raw: string, deps: Deps): Promise<URL | Response> {
   return url;
 }
 
-async function fetchPage(env: Env, deps: Deps, caller: Caller, url: URL, signal?: AbortSignal): Promise<Response> {
+async function fetchPage(
+  env: Env,
+  deps: Deps,
+  caller: Caller,
+  url: URL,
+  signal?: AbortSignal,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const key = `page:v2:${await sha256Hex(canonicalUrl(url.href) ?? url.href)}`;
-  const hit = await env.CACHE.get<PageAnswer>(key, 'json');
+  const hit = await env.CACHE.get<PageAnswer>(key, { type: 'json', cacheTtl: CACHE_READ_TTL_S }).catch(() => null);
   if (hit) return json(200, { ...hit, cached: true });
 
   const attempts: Record<string, string> = {};
@@ -216,16 +245,18 @@ async function fetchPage(env: Env, deps: Deps, caller: Caller, url: URL, signal?
       backend,
       answered: [backend],
     };
-    try {
-      await env.CACHE.put(key, JSON.stringify(value), { expirationTtl: FETCH_TTL_S });
-    } catch {}
+    await later(ctx, () => env.CACHE.put(key, JSON.stringify(value), { expirationTtl: FETCH_TTL_S }));
     return json(200, { ...value, attempts, cached: false });
   };
 
   const config = contextDev(env, deps);
   if (config) {
-    const { grant, outcome } = await throughGate(env, 'fetch', caller, () =>
-      contextDevScrape(config, url.href, signal),
+    const { grant, outcome } = await throughGate(
+      env,
+      'fetch',
+      caller,
+      () => contextDevScrape(config, url.href, signal),
+      ctx,
     );
     if (!('lease' in grant)) attempts[CONTEXT_DEV] = coolingDown(grant.retryAfterMs);
     else if (outcome?.ok) return answer(CONTEXT_DEV, outcome.value);
@@ -286,21 +317,35 @@ async function readInput(pathname: '/search' | '/fetch', request: Request, deps:
 }
 
 /** Runs a validated input; an internal failure is a bare 500, like the pre-charge refusals above. */
-async function dispatch(input: Input, env: Env, deps: Deps, caller: Caller, signal?: AbortSignal): Promise<Response> {
+async function dispatch(
+  input: Input,
+  env: Env,
+  deps: Deps,
+  caller: Caller,
+  signal?: AbortSignal,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   try {
     return input.kind === 'search'
-      ? await search(env, deps, caller, input.query, input.count, signal)
-      : await fetchPage(env, deps, caller, input.url, signal);
+      ? await search(env, deps, caller, input.query, input.count, signal, ctx)
+      : await fetchPage(env, deps, caller, input.url, signal, ctx);
   } catch {
     return json(500, { error: 'internal error' });
   }
 }
 
 /** Parses the body and runs /search or /fetch; the answers are the oms-search shapes. */
-async function serve(pathname: '/search' | '/fetch', request: Request, env: Env, deps: Deps, caller: Caller) {
+async function serve(
+  pathname: '/search' | '/fetch',
+  request: Request,
+  env: Env,
+  deps: Deps,
+  caller: Caller,
+  ctx?: ExecutionContext,
+) {
   const input = await readInput(pathname, request, deps).catch(() => json(500, { error: 'internal error' }));
   if (input instanceof Response) return input;
-  return dispatch(input, env, deps, caller, request.signal);
+  return dispatch(input, env, deps, caller, request.signal, ctx);
 }
 
 const gatewayError = (status: number, code: string, message: string, headers: Record<string, string> = {}) =>
@@ -329,7 +374,8 @@ async function sessionUser(request: Request, env: Env, deps: Deps): Promise<stri
   const token = /^Bearer ([A-Za-z0-9_-]{16,512})$/.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!token || !env.GATEWAY) return undefined;
   const key = `session:${await sha256Hex(token)}`;
-  const cached = await env.CACHE.get<{ userId?: string; until: number }>(key, 'json');
+  // An unreadable KV only skips the refusal cache; approvals are checked live below either way.
+  const cached = await env.CACHE.get<{ userId?: string; until: number }>(key, 'json').catch(() => null);
   if (cached && !cached.userId && cached.until > deps.now()) return undefined;
   let userId: string | undefined;
   let settled = false;
@@ -370,7 +416,11 @@ async function userRoute(
   if (request.method !== 'POST') return gatewayError(405, 'METHOD_NOT_ALLOWED', 'use POST', { allow: 'POST' });
   const user = await sessionUser(request, env, deps);
   if (!user) return UNAUTHENTICATED();
-  const wait = await gate(env).limit(`user:${user}`, USER_RATE_PER_MIN);
+  const wait = await gate(env)
+    .limit(`user:${user}`, USER_RATE_PER_MIN)
+    .catch(() => -1);
+  // An unreachable limiter fails closed, before any charge.
+  if (wait < 0) return gatewayError(503, 'SEARCH_UNAVAILABLE', 'search is unavailable', retryAfter(5_000));
   if (wait) return gatewayError(429, 'RATE_LIMITED', 'Too many search calls; slow down.', retryAfter(wait));
   // The request is validated before it is charged, so a malformed call is refused with no charge+refund pair.
   const input = await readInput(pathname, request, deps).catch(() => json(500, { error: 'internal error' }));
@@ -386,7 +436,7 @@ async function userRoute(
   const settled = (async (): Promise<Response> => {
     let response: Response;
     try {
-      response = await dispatch(input, env, deps, { token: 'session', user }, request.signal);
+      response = await dispatch(input, env, deps, { token: 'session', user }, request.signal, ctx);
     } catch {
       await refundSearch(env, user, requestId, input.kind);
       return gatewayError(500, 'SEARCH_UNAVAILABLE', 'internal error');
@@ -417,6 +467,6 @@ export function createApp(deps: Deps) {
     if (request.method !== 'POST') return json(405, { error: 'use POST' }, { allow: 'POST' });
     const wait = limit(digest, Number(env.RATE_PER_MIN) || 60);
     if (wait) return json(429, { error: 'rate limit exceeded' }, retryAfter(wait));
-    return serve(pathname, request, env, deps, { token: digest.slice(0, 16) });
+    return serve(pathname, request, env, deps, { token: digest.slice(0, 16) }, ctx);
   };
 }

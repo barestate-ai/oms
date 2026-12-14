@@ -262,6 +262,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     capture: boolean,
     useClientLaunch = false,
     user = false,
+    onOutput?: (chunk: Buffer) => void,
   ) =>
     enqueue(async () => {
       const operationSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
@@ -272,11 +273,12 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       if (currentLane() !== mainLane && (terminal || terminalStarting))
         throw new Error('The interactive terminal is open; helpers cannot run commands until it is closed');
       const log = capture ? logs.start() : undefined;
+      const sink = log ? (chunk: Buffer) => (log.push(chunk), onOutput?.(chunk)) : onOutput;
       try {
         const result = terminal
-          ? await terminal.execute(argv, operationSignal, timeout, log?.push)
+          ? await terminal.execute(argv, operationSignal, timeout, sink)
           : session
-            ? await session.exec(argv, { signal: operationSignal, timeoutMs: timeout, onOutput: log?.push })
+            ? await session.exec(argv, { signal: operationSignal, timeoutMs: timeout, onOutput: sink })
             : await runInSandbox({
                 ...runOptions(argv, operationSignal, timeout, user),
                 ...(useClientLaunch && backend.name === 'host' && !terminal && options.clientIo?.launch
@@ -292,7 +294,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
                       }) => options.clientIo!.launch!({ ...launched, toolCallId: toolCallId.getStore() }),
                     }
                   : {}),
-                onOutput: log?.push,
+                onOutput: sink,
               });
         if (!log) return result;
         const preview = log.finish();
@@ -315,10 +317,16 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       requester: currentLane().label,
     });
   };
-  const execute = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout, useClientLaunch = false) =>
+  const execute = (
+    argv: string[],
+    signal?: AbortSignal,
+    timeoutMs = defaultTimeout,
+    useClientLaunch = false,
+    onOutput?: (chunk: Buffer) => void,
+  ) =>
     (async () => {
       await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
-      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', useClientLaunch);
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', useClientLaunch, false, onOutput);
     })();
   const executeUser = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout) =>
     (async () => {
@@ -414,11 +422,30 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       await guardCommand(command, request.signal);
       const timeout = request.timeout === undefined ? defaultTimeout : request.timeout * 1000;
       if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Command timeout must be positive');
-      const result = await execute(['/bin/sh', '-c', command], request.signal, timeout, true);
-      request.onData(Buffer.from(result.stdout + result.stderr));
+      // The result keeps each stream's head; the model needs the end, where build errors and summaries are.
+      const tail: Buffer[] = [];
+      let tailBytes = 0;
+      const keepTail = (chunk: Buffer) => {
+        tail.push(chunk);
+        tailBytes += chunk.length;
+        while (tailBytes - tail[0]!.length >= MAX_TASK_FILE_BYTES) tailBytes -= tail.shift()!.length;
+      };
+      // A head-tail preview already ends with the real tail and names its read_log id; keep it.
+      const sink = options.outputMode === 'head-tail' ? undefined : keepTail;
+      const result = await execute(['/bin/sh', '-c', command], request.signal, timeout, true, sink);
+      // A client launch that never streams leaves no tail; its own output is all there is.
+      const end = result.truncated && tailBytes ? Buffer.concat(tail).subarray(-MAX_TASK_FILE_BYTES) : undefined;
+      request.onData(end ?? Buffer.from(result.stdout + result.stderr));
       const blocked = result.exitCode === 0 || !sandboxed() ? undefined : sandboxBlock(result.stdout + result.stderr);
       if (blocked) request.onData(Buffer.from(`\nBlocked by the sandbox (${blocked}). /yolo allows it.\n`));
-      if (result.truncated) request.onData(Buffer.from('\n[output truncated at the task limit]\n'));
+      if (result.truncated)
+        request.onData(
+          Buffer.from(
+            end
+              ? '\n[output truncated at the task limit; earlier output omitted, the end is shown]\n'
+              : '\n[output truncated at the task limit]\n',
+          ),
+        );
       return { exitCode: result.exitCode };
     },
   };
@@ -428,7 +455,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     autoResizeImages: false,
     operations: {
       readFile: async (path) => readFileBytes(path, toolSignal.getStore()),
-      access: (path) => files.access(path, toolSignal.getStore()),
+      // files.read (and clientReadFile's own access) runs the same path checks and stricter file checks; a pre-check is one more helper spawn.
+      access: async () => {},
       detectImageMimeType: async () => null,
     },
   });
@@ -471,7 +499,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
           edits.delete(key);
         }
       },
-      access: (path) => files.access(path, toolSignal.getStore()),
+      // As for read: the edit's own read does every access check.
+      access: async () => {},
     },
   });
   edit.description =
