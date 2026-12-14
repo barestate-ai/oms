@@ -8,6 +8,7 @@ import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionTools } from './session-tools.ts';
 import type { CommonSessionOptions } from './session-types.ts';
 import {
+  BENCH_CAPPED_WORK,
   CLAUDE_CAPPED_WORK,
   CLAUDE_DEPLOYMENT_KNOWLEDGE,
   coAuthorTrailerHint,
@@ -73,7 +74,10 @@ export function createSessionHooks(
       const additions: string[] = [];
       if (env.contract)
         additions.push(
-          ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter((text) => !event.systemPrompt.includes(text)),
+          ...[
+            options.cappedWorkRules === 'benchmark' ? BENCH_CAPPED_WORK : CLAUDE_CAPPED_WORK,
+            CLAUDE_DEPLOYMENT_KNOWLEDGE,
+          ].filter((text) => !event.systemPrompt.includes(text)),
         );
       const attribution = options.commitAttribution?.();
       const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';

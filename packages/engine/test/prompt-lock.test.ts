@@ -6,7 +6,7 @@ import { WEB_PROMPT, WEB_PROMPT_NO_KNOWLEDGE } from '../src/runtime/web.ts';
 import { KNOWLEDGE_RULE } from '../src/runtime/knowledge-service.ts';
 import { programReferenceIndex } from '../src/runtime/program-reference.ts';
 import { OMS_REFERENCE_PREFIX } from '../src/runtime/knowledge.ts';
-import { CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/system-prompt.ts';
+import { BENCH_CAPPED_WORK, CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/system-prompt.ts';
 
 // The model-facing prompt text was tuned through benchmark rounds and also keeps provider prompt caches warm.
 // Any change here, including whitespace, must be a deliberate decision: re-measure, then update these hashes.
@@ -21,6 +21,11 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     bytes: 1158,
     sha256: 'f00d7b01902e2448f3a5caf40702ae2d606fd4d7a3322eef1e2624c8e97dfbf8',
     text: () => CLAUDE_CAPPED_WORK,
+  },
+  bench_capped_work: {
+    bytes: 612,
+    sha256: '6776817ab4815f860a9a617ab4278c3013ea650c55c559233f91b58853de9083',
+    text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {
     bytes: 25329,

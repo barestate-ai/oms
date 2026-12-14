@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { hostAllowed, publicAddress, startEgressProxy } from '../src/egress.ts';
-import { buildSubscriptionLaunch, parseCliUsage } from '../src/harnesses.ts';
+import { benchInputTokens, buildSubscriptionLaunch, parseCliUsage } from '../src/harnesses.ts';
 import { HARNESSES, parseContender, SUBSCRIPTION_MODELS } from '../src/matrix.ts';
 import { codexCredential } from '../src/subscription.ts';
 import { benchAgentImage, defaultHarnessEnvironment } from '@oms/engine';
@@ -32,6 +32,13 @@ test('the published cells parse; everything else is not a cell', () => {
   for (const models of Object.values(SUBSCRIPTION_MODELS))
     for (const model of Object.values(models))
       assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test('the subscription input reserve covers the full model window at the runtime byte conversion', () => {
+  const astra = SUBSCRIPTION_MODELS.oms3['gpt-astra']!;
+  assert.equal(astra.contextWindow, 272_000);
+  assert.equal(benchInputTokens({ modelDefinition: astra, funding: 'subscription' }), 816_000);
+  assert.equal(benchInputTokens({ modelDefinition: astra, funding: 'api' }), 131_072);
 });
 
 test('hostnames match exactly or by wildcard subdomain, and only public addresses pass', () => {

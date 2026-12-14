@@ -14,9 +14,9 @@ export interface Launch {
 const BENCH_OUTPUT_TOKENS = 32_768;
 export const benchOutputTokens = (model: ContenderModel) => Math.min(model.maxTokens, BENCH_OUTPUT_TOKENS);
 
-/** Input bound OMS reserves per call. Subscription routes cost $0 per token and use the model's real context window. */
+/** Serialized bytes OMS reserves per call. The local input cap is byte-provable, so the model window is converted at the runtime's conservative three bytes per token. */
 export const benchInputTokens = (r: { modelDefinition: ContenderModel; funding: Funding }) =>
-  Math.min(r.modelDefinition.contextWindow, r.funding === 'api' ? 131_072 : 1_000_000);
+  Math.min(r.modelDefinition.contextWindow * 3, r.funding === 'api' ? 131_072 : 1_000_000);
 
 const toml = (value: string) => JSON.stringify(value);
 

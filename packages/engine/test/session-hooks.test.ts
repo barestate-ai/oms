@@ -12,11 +12,16 @@ import { createSessionHooks } from '../src/runtime/session-hooks.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import type { SessionTools } from '../src/runtime/session-tools.ts';
 import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
-import { CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE, CO_AUTHOR_TRAILER } from '../src/runtime/system-prompt.ts';
+import {
+  BENCH_CAPPED_WORK,
+  CLAUDE_CAPPED_WORK,
+  CLAUDE_DEPLOYMENT_KNOWLEDGE,
+  CO_AUTHOR_TRAILER,
+} from '../src/runtime/system-prompt.ts';
 
-async function beforeStart(contract: boolean) {
+async function beforeStart(contract: boolean, options: CommonSessionOptions = {} as CommonSessionOptions) {
   const hooks = createSessionHooks(
-    {} as CommonSessionOptions,
+    options,
     {} as SessionLifecycle,
     { executionMode: 'bounded', ...(contract ? { contract: {} } : {}) } as RuntimeEnvironment,
     { taskRoot: '/work', toolchainSummary: 'ok' } as SessionTools,
@@ -132,4 +137,16 @@ test('each Claude guidance block is appended when only the other block is alread
       assert.equal(text.split(block).length - 1, 1);
     assert.equal(await start('claude-code', text), text);
   }
+});
+
+test('benchmark capped-work rules keep the ledger and deployment knowledge without the hoarding rules', async () => {
+  const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
+  const text = await start('openai', 'Trusted prompt');
+  assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
+  assert.equal(text.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
+  assert.match(text, /write a ledger file with at least five candidate families/);
+  assert.match(text, /Explore with uncapped simulation before spending actions\./);
+  assert.doesNotMatch(text, /gain falls below a floor/);
+  assert.doesNotMatch(text, /Sweeping one input dimension/);
+  assert.doesNotMatch(text, /more than a quarter of the time left/);
 });

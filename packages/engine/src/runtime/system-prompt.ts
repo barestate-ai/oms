@@ -202,6 +202,21 @@ export const CLAUDE_CAPPED_WORK = lines(
   ),
 );
 
+/** Benchmark measured-action sessions keep the ledger, simulation and authority-recovery rules without the hoarding rules. */
+export const BENCH_CAPPED_WORK = lines(
+  'Capped Solana work procedure:',
+  words(
+    '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
+    'index and installed packages. Record prerequisites, guessed useful work per action and an action budget for each; revise the',
+    'ledger after observed results.',
+  ),
+  words('2. Explore with uncapped simulation before spending actions.'),
+  words(
+    "3. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
+    "and the installed SDK's high-level helpers for operations your wallet can authorize before dropping that family.",
+  ),
+);
+
 // Verified in oms-bench-report-work/sdk-deps/node_modules/@anchor-lang/core (1.2.2):
 // dist/cjs/error.js (IdlInstructionStub) and dist/cjs/program/index.js (fetchIdl).
 export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
