@@ -100,6 +100,8 @@ export function buildSubscriptionLaunch(o: SubscriptionLaunchInput): Launch {
 export interface ParsedUsage {
   inputTokens: number;
   outputTokens: number;
+  /** Subset of outputTokens spent on provider-reported reasoning; zero when the CLI does not separate it. */
+  reasoningTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   turns: number | null;
@@ -128,6 +130,7 @@ export function parseCliUsage(harness: SubscriptionLaunchInput['harness'], stdou
     return {
       inputTokens: n(u.input_tokens),
       outputTokens: n(u.output_tokens),
+      reasoningTokens: n(u.reasoning_output_tokens),
       cacheReadTokens: n(u.cache_read_input_tokens),
       cacheWriteTokens: n(u.cache_creation_input_tokens),
       turns: typeof result.num_turns === 'number' ? n(result.num_turns) : null,
@@ -141,6 +144,7 @@ export function parseCliUsage(harness: SubscriptionLaunchInput['harness'], stdou
     return {
       inputTokens: Math.max(0, sum('input_tokens') - cached),
       outputTokens: sum('output_tokens'),
+      reasoningTokens: sum('reasoning_output_tokens'),
       cacheReadTokens: cached,
       cacheWriteTokens: 0,
       turns: done.length,

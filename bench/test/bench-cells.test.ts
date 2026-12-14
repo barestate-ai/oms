@@ -106,12 +106,13 @@ test('subscription launches use the tunnel, never a provider URL, key or token',
 test('token usage is read from each CLI output and never guessed', () => {
   assert.equal(parseCliUsage('codex', 'no events here'), null);
   const codex = [
-    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5}}',
+    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5,"reasoning_output_tokens":3}}',
     '{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":10,"output_tokens":7}}',
   ].join('\n');
   assert.deepEqual(parseCliUsage('codex', codex), {
     inputTokens: 80,
     outputTokens: 12,
+    reasoningTokens: 3,
     cacheReadTokens: 70,
     cacheWriteTokens: 0,
     turns: 2,
@@ -124,6 +125,7 @@ test('token usage is read from each CLI output and never guessed', () => {
   assert.deepEqual(parseCliUsage('claude-code', claude), {
     inputTokens: 4,
     outputTokens: 9,
+    reasoningTokens: 0,
     cacheReadTokens: 20,
     cacheWriteTokens: 6,
     turns: 3,

@@ -191,7 +191,9 @@ async function startFork(dir: string): Promise<{ url: string; child: ChildProces
 
 interface Tokens {
   inputTokens: number;
+  /** Total output tokens; reasoningTokens are a subset of these, not extra usage. */
   outputTokens: number;
+  reasoningTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
 }
@@ -309,6 +311,7 @@ async function runVendor(
     tokens: usage && {
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens,
       cacheReadTokens: usage.cacheReadTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
     },
@@ -401,6 +404,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
     tokens: {
       inputTokens: sum('inputTokens'),
       outputTokens: sum('outputTokens'),
+      reasoningTokens: sum('reasoningTokens'),
       cacheReadTokens: sum('cacheReadTokens'),
       cacheWriteTokens: sum('cacheWriteTokens'),
     },

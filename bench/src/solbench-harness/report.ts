@@ -10,7 +10,13 @@ export interface RunResult {
   reason: string | null;
   forkSlot: number;
   score: Score;
-  tokens: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | null;
+  tokens: {
+    inputTokens: number;
+    outputTokens: number;
+    reasoningTokens?: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  } | null;
   /** False when some model call's usage is unknown (a cut stream), so `tokens` is a lower bound. */
   tokensComplete: boolean;
   identities: { commit: string; image: string; goal: string };

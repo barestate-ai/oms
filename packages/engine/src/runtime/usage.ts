@@ -929,6 +929,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               usage: {
                 inputTokens: event.message.usage.input,
                 outputTokens: event.message.usage.output,
+                ...(event.message.usage.reasoning === undefined
+                  ? {}
+                  : { reasoningTokens: event.message.usage.reasoning }),
                 cacheReadTokens: event.message.usage.cacheRead,
                 cacheWriteTokens: event.message.usage.cacheWrite,
               },
