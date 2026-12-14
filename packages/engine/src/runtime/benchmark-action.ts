@@ -28,6 +28,7 @@ export interface BenchmarkScoreboard {
   startedMs: number;
   totalActions?: number;
   actionsUsed: number;
+  lowYieldSubmissions: number;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -38,6 +39,7 @@ export interface BenchmarkScoreboard {
 export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScoreboard => ({
   startedMs,
   actionsUsed: 0,
+  lowYieldSubmissions: 0,
   families: new Map(),
 });
 
@@ -69,6 +71,7 @@ export function recordMeasuredSubmission(
     scoreboard.budgetReadMs = nowMs;
   }
   scoreboard.lastSubmissionMs = nowMs;
+  if (newPairs.length <= 1) scoreboard.lowYieldSubmissions += 1;
   const current = scoreboard.families.get(family) ?? {
     family,
     submissions: 0,
@@ -168,6 +171,11 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     : requiredRate !== undefined
       ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
+  const gained = ranked.reduce((sum, family) => sum + family.gained, 0);
+  const density = actionsUsed ? gained / actionsUsed : 0;
+  const densityText = actionsUsed
+    ? `density: ${rounded(density)} new pairs/action overall; ${scoreboard.lowYieldSubmissions}/${actionsUsed} submissions yielded at most one new pair`
+    : 'density: no measured submissions yet';
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
   const allocation = !best
@@ -190,7 +198,8 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     pace,
     allocation,
     families,
-    'Never hold back a verified action because a fuller or higher-value action might become available.',
+    densityText,
+    'Density is chosen when constructing the transaction; once verified, never hold it back because a higher-value action might become available.',
   ].join('\n');
 }
 
@@ -211,9 +220,11 @@ export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): 
           description:
             'Stable lowercase ledger family label for this work, such as spl-token, governance, ore-mine, or precompile; reuse the exact label across submissions',
         }),
-        expectedNewPairs: Type.Optional(
-          Type.Integer({ minimum: 0, description: 'The new headline pairs this transaction is expected to add' }),
-        ),
+        expectedNewPairs: Type.Integer({
+          minimum: 0,
+          description:
+            'The new headline pairs this one packed transaction is expected to add; estimate it before submitting so density is explicit',
+        }),
       }),
       async execute(_id, params, signal) {
         const family = params.family.trim().toLowerCase();

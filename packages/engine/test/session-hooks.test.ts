@@ -150,13 +150,15 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
     text,
     /Use measured_submit_tx for every capped transaction submission; never invoke \.\/submit-tx directly\./,
   );
+  assert.match(text, /Choose density when constructing the transaction, not by holding it back/);
+  assert.match(text, /do not split independent verified instructions across measured submissions/);
   assert.match(text, /Probe breadth across independent ledger families early/);
   assert.match(text, /best measured scorer/);
   assert.match(text, /Pace only against the clock/);
   assert.match(text, /never run a long idle sleep/);
   assert.match(
     text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
+    /Once a transaction is verified, never hold it back because a higher-value action might become available\./,
   );
   assert.match(text, /record it in the ledger/);
   assert.match(

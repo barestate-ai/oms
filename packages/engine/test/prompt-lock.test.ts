@@ -23,8 +23,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => CLAUDE_CAPPED_WORK,
   },
   bench_capped_work: {
-    bytes: 1543,
-    sha256: 'e0f58010b0b8120687718059369529b24c00cbde391484e882abb82109792bd2',
+    bytes: 1926,
+    sha256: 'fe369a4d7eada0026fd479e608468e78b747f78f17eaa3067d9f6b91d8f00ca2',
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {
@@ -33,8 +33,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => omsSystemPrompt('/work', 'ok'),
   },
   system_bench: {
-    bytes: 25357,
-    sha256: 'a4cc08e6e8106ac5887570e6944d9120ec3ce4353c885653f40a0512b0137760',
+    bytes: 25364,
+    sha256: '6faab2ea4c78fadd56d71428b17975747df0619083cedcdd03a5dd45a91732b8',
     text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
   },
   system_tail: {

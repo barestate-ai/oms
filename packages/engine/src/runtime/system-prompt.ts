@@ -215,18 +215,23 @@ export const BENCH_CAPPED_WORK = lines(
     'never invoke ./submit-tx directly.',
   ),
   words(
-    '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
+    '3. Choose density when constructing the transaction, not by holding it back: do not split independent verified instructions across',
+    'measured submissions when they fit in one transaction. Combine them before simulation and fill leftover size or compute room with',
+    'the cheapest pending items. Once a transaction is verified, send it rather than waiting for a better one.',
+  ),
+  words(
+    '4. After each measured submission, use its exact newPairs, score, submissionsLeft, secondsLeft and density scoreboard. Probe breadth',
     'across independent ledger families early; once a family is the best measured scorer, put remaining submissions into that family',
     'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
   ),
   words(
-    '4. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, measured_submit_tx may',
+    '5. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, measured_submit_tx may',
     'pace-gate a too-early capped call before it consumes budget. Use that gap for uncapped simulation, construction or analysis of',
-    'independent work; never run a long idle sleep. Otherwise do not slow sending. Never hold back a verified action because a fuller',
-    'or higher-value action might become available.',
+    'independent work; never run a long idle sleep. Otherwise do not slow sending. Once a transaction is verified, never hold it back',
+    'because a higher-value action might become available.',
   ),
   words(
-    "5. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
+    "6. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
     "and the installed SDK's high-level helpers for operations your wallet can authorize before dropping that family.",
   ),
 );
@@ -309,7 +314,7 @@ export function omsSystemPrompt(
         ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
         : [
             'if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified.',
-            'Never hold back a verified action because a fuller or higher-value action might become available.',
+            'Once a transaction is verified, never hold it back because a higher-value action might become available.',
           ]),
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',

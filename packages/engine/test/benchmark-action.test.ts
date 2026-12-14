@@ -56,10 +56,8 @@ test('the benchmark scoreboard keeps exact new-pair gain by family and starts in
   );
   assert.match(text, /breadth phase with 1 measured families/);
   assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
-  assert.match(
-    text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
-  );
+  assert.match(text, /density: 1 new pairs\/action overall; 1\/1 submissions yielded at most one new pair/);
+  assert.match(text, /once verified, never hold it back because a higher-value action might become available\./);
 });
 
 test('the benchmark scoreboard switches to exploiting the dominant measured family', () => {
@@ -89,6 +87,7 @@ test('the benchmark scoreboard switches to exploiting the dominant measured fami
   const text = benchmarkScoreboardText(board, now);
   assert.match(text, /allocation: exploit governance, the best measured family at 22 new pairs\/action/);
   assert.match(text, /packed across independent deployments when the task permits/);
+  assert.match(text, /density: 8.3 new pairs\/action overall; 1\/3 submissions yielded at most one new pair/);
 });
 
 test('clock pace is the only brake and only engages when actions outrun time', () => {
@@ -218,7 +217,7 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   } as unknown as ExtensionAPI);
   const tool = registered.get('measured_submit_tx');
   assert.ok(tool);
-  const result = await tool.execute('call', { transaction: 'AA==', family: 'Governance', expectedNewPairs: 1 });
+  const result = await tool.execute('call', { transaction: 'AA==', family: 'Governance', expectedNewPairs: 2 });
   assert.deepEqual(calls, ['./submit-tx AA==']);
   const text = result.content[0].text;
   assert.match(text, /"newPairs": \[/);
@@ -262,8 +261,8 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
     },
   } as unknown as ExtensionAPI);
   const tool = registered.get('measured_submit_tx');
-  await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
-  const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
+  await tool.execute('first', { transaction: 'AA==', family: 'compute-budget', expectedNewPairs: 1 });
+  const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget', expectedNewPairs: 1 });
   assert.deepEqual(calls, ['./submit-tx AA==']);
   assert.match(second.content[0].text, /"executed": false/);
   assert.match(second.content[0].text, /"budgetConsumed": false/);
