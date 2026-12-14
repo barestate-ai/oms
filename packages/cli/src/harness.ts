@@ -147,7 +147,7 @@ export async function runHarnessCommand(
     ...runtime
   }: Pick<
     HarnessSessionOptions,
-    'modelRuntime' | 'clock' | 'maxNoProgressTurns' | 'disableVerifierCache' | 'maxReopen'
+    'modelRuntime' | 'clock' | 'maxNoProgressTurns' | 'disableVerifierCache' | 'maxReopen' | 'toolCallRepetition'
   > & {
     useProviderContextWindow?: boolean;
   } = {},

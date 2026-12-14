@@ -109,6 +109,8 @@ export interface CommonSessionOptions {
   modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
+  /** Optional repetition-guard override; benchmark contenders may intentionally repeat one measured action script. */
+  toolCallRepetition?: { threshold?: number; window?: number };
   /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
   clientIo?: ClientIo;
 }

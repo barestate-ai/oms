@@ -165,7 +165,10 @@ export function createSessionExtensions(
     ...injected,
   ];
   const shared = {
-    guards: { approveHostCommands: tools.backend.approvesCommands },
+    guards: {
+      approveHostCommands: tools.backend.approvesCommands,
+      ...(options.toolCallRepetition ? { repetition: options.toolCallRepetition } : {}),
+    },
     cwd: taskRoot,
     trace: life.trace!,
     protectedPaths: env.protectedFiles.map((file) => join(taskRoot, file)),

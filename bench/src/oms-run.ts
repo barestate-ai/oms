@@ -205,6 +205,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         maxNoProgressTurns: Number.POSITIVE_INFINITY,
         disableVerifierCache: true,
         maxReopen: 100,
+        toolCallRepetition: { threshold: Number.MAX_SAFE_INTEGER },
         ...(inkling ? { useProviderContextWindow: true } : {}),
       },
     ).finally(() => {
