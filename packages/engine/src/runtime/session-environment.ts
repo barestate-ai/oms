@@ -283,7 +283,14 @@ export async function startTaskEnvironment(
     ...context.roots,
     pinFile: task.pinFile,
     runner,
-    cache: createVerifierCache({ path: join(context.stateDir, 'verifier-cache.json'), projectRoot: workspace.root }),
+    ...(options.disableVerifierCache
+      ? {}
+      : {
+          cache: createVerifierCache({
+            path: join(context.stateDir, 'verifier-cache.json'),
+            projectRoot: workspace.root,
+          }),
+        }),
   });
   const evaluator: Evaluator = {
     ...baseEvaluator,

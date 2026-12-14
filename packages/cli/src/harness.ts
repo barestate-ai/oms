@@ -145,7 +145,7 @@ export async function runHarnessCommand(
   {
     useProviderContextWindow,
     ...runtime
-  }: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock' | 'maxNoProgressTurns'> & {
+  }: Pick<HarnessSessionOptions, 'modelRuntime' | 'clock' | 'maxNoProgressTurns' | 'disableVerifierCache'> & {
     useProviderContextWindow?: boolean;
   } = {},
 ): Promise<number> {

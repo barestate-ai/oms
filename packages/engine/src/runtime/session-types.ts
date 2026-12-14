@@ -121,6 +121,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   edgeCheck?: boolean;
   /** Headless no-progress continuations before stopping; Infinity disables that benchmark-hostile guard. */
   maxNoProgressTurns?: number;
+  /** Benchmark-only mutable external state: do not reuse verifier evidence keyed only by immutable workspace bytes. */
+  disableVerifierCache?: boolean;
 }
 export interface HarnessVerification {
   itemId: string;

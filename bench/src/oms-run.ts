@@ -203,6 +203,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
       {
         modelRuntime: runtime,
         maxNoProgressTurns: Number.POSITIVE_INFINITY,
+        disableVerifierCache: true,
         ...(inkling ? { useProviderContextWindow: true } : {}),
       },
     ).finally(() => {
