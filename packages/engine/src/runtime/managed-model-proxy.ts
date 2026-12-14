@@ -11,12 +11,24 @@ import {
 
 const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
 
-class ManagedDispatchError extends Error {
-  readonly observedUsage?: AssistantMessage['usage'];
+export type ManagedDispatchOutcome = 'no_reservation' | 'not_dispatched' | 'known' | 'known_zero' | 'unknown';
+export type ManagedDispatchRole = 'planner' | 'worker';
 
-  constructor(message: string, observedUsage?: AssistantMessage['usage']) {
+class ManagedDispatchError extends Error {
+  observedUsage?: AssistantMessage['usage'];
+  outcome?: ManagedDispatchOutcome;
+  role?: ManagedDispatchRole;
+
+  constructor(
+    message: string,
+    observedUsage?: AssistantMessage['usage'],
+    outcome?: ManagedDispatchOutcome,
+    role?: ManagedDispatchRole,
+  ) {
     super(message);
     this.observedUsage = observedUsage;
+    this.outcome = outcome;
+    this.role = role;
   }
 }
 
@@ -39,6 +51,66 @@ interface UsageTotals {
   cacheWrite: number;
   tokens: number;
   spendMicroUsd: number;
+}
+
+type ManagedErrorMessage = AssistantMessage & {
+  managedDispatchOutcome?: ManagedDispatchOutcome;
+  managedDispatchRole?: ManagedDispatchRole;
+};
+
+function markManagedError(error: AssistantMessage, outcome: ManagedDispatchOutcome, role: ManagedDispatchRole): void {
+  (error as ManagedErrorMessage).managedDispatchOutcome = outcome;
+  (error as ManagedErrorMessage).managedDispatchRole = role;
+}
+
+function usageForTotals(totals: UsageTotals): AssistantMessage['usage'] {
+  return {
+    input: totals.input,
+    output: totals.output,
+    cacheRead: totals.cacheRead,
+    cacheWrite: totals.cacheWrite,
+    totalTokens: totals.tokens,
+    exactTokens: totals.tokens,
+    exactSpendMicroUsd: totals.spendMicroUsd,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  } as AssistantMessage['usage'];
+}
+
+function dispatchOutcome(
+  receiptOutcome: string | undefined,
+  receiptTotals: UsageTotals | undefined,
+): ManagedDispatchOutcome {
+  if (receiptOutcome === 'not_dispatched') return 'not_dispatched';
+  if (receiptOutcome === 'known') {
+    return receiptTotals &&
+      receiptTotals.input + receiptTotals.output + receiptTotals.cacheRead + receiptTotals.cacheWrite === 0 &&
+      receiptTotals.tokens === 0 &&
+      receiptTotals.spendMicroUsd === 0
+      ? 'known_zero'
+      : 'known';
+  }
+  return 'unknown';
+}
+
+function withDispatchContext(
+  error: unknown,
+  role: ManagedDispatchRole,
+  priorUsage: UsageTotals | undefined,
+): ManagedDispatchError {
+  if (error instanceof ManagedDispatchError) {
+    error.role ??= role;
+    error.outcome ??= 'unknown';
+    if ((error.outcome === 'no_reservation' || error.outcome === 'not_dispatched') && !error.observedUsage) {
+      error.observedUsage = usageForTotals(priorUsage ?? zeroUsageTotals());
+    }
+    return error;
+  }
+  return new ManagedDispatchError(
+    error instanceof Error ? error.message : 'Managed inference failed',
+    undefined,
+    'unknown',
+    role,
+  );
 }
 
 function zeroUsageTotals(): UsageTotals {
@@ -218,23 +290,50 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
   }
 
   async function openSse(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
-    const response = await transport(root + path, {
-      method: 'POST',
-      redirect: 'error',
-      credentials: 'omit',
-      signal,
-      headers: {
-        accept: 'text/event-stream',
-        'content-type': 'application/json',
-        authorization: `Bearer ${proxy.token}`,
-      },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok || !response.body) {
-      await responseJson(response).catch((error) => {
-        throw error;
+    let response: Response;
+    try {
+      response = await transport(root + path, {
+        method: 'POST',
+        redirect: 'error',
+        credentials: 'omit',
+        signal,
+        headers: {
+          accept: 'text/event-stream',
+          'content-type': 'application/json',
+          authorization: `Bearer ${proxy.token}`,
+        },
+        body: JSON.stringify(body),
       });
-      throw new Error(`Managed inference failed: HTTP ${response.status}`);
+    } catch (error) {
+      throw new ManagedDispatchError(
+        error instanceof Error ? error.message : 'Managed inference request failed',
+        undefined,
+        'unknown',
+      );
+    }
+    if (!response.ok) {
+      // Only a gateway-shaped JSON rejection is authoritative pre-reservation evidence. Edge/HTML
+      // failures are ambiguous: the request may already have reached the worker, so they stay unknown.
+      const text = await response.text();
+      let body: unknown = {};
+      try {
+        body = text ? JSON.parse(text) : {};
+      } catch {
+        body = {};
+      }
+      const detail =
+        body &&
+        typeof body === 'object' &&
+        typeof (body as { error?: { message?: unknown } }).error?.message === 'string'
+          ? (body as { error: { message: string } }).error.message
+          : undefined;
+      if (detail !== undefined) {
+        throw new ManagedDispatchError(`Managed inference failed: ${detail}`, undefined, 'no_reservation');
+      }
+      throw new ManagedDispatchError(`Managed inference failed: HTTP ${response.status}`, undefined, 'unknown');
+    }
+    if (!response.body) {
+      throw new ManagedDispatchError('Managed inference returned no event stream', undefined, 'unknown');
     }
     return response;
   }
@@ -302,21 +401,42 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     );
     let terminal: AssistantMessage | undefined;
     let failure = '';
-    let receipt: { tokens: number; spendMicroUsd: number } | undefined;
+    let receipt: { tokens: number | null; spendMicroUsd: number | null } | undefined;
     let receiptTotals: UsageTotals | undefined;
     let receiptOutcome: string | undefined;
     let failureObservedUsage: AssistantMessage['usage'] | undefined;
     for await (const envelope of envelopes(response)) {
       if (envelope.type === 'receipt') {
         const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown; outcome?: unknown };
+        const outcome = typeof value.outcome === 'string' ? value.outcome : undefined;
+        if (outcome === 'unknown') {
+          const measuredKeys = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const;
+          if (
+            value.tokens !== null ||
+            value.spendMicroUsd !== null ||
+            measuredKeys.some((key) => (value as Record<string, unknown>)[key] !== undefined)
+          ) {
+            failure = 'Managed inference returned untrustworthy usage';
+            continue;
+          }
+          receipt = { tokens: null, spendMicroUsd: null };
+          receiptTotals = undefined;
+          receiptOutcome = outcome;
+          continue;
+        }
         const usage = receiptUsage(envelope.receipt);
-        if (!integer(value.tokens) || !integer(value.spendMicroUsd) || !usage) {
+        if (
+          !integer(value.tokens) ||
+          !integer(value.spendMicroUsd) ||
+          !usage ||
+          (outcome === 'not_dispatched' && (value.tokens !== 0 || value.spendMicroUsd !== 0))
+        ) {
           failure = 'Managed inference returned untrustworthy usage';
           continue;
         }
         receipt = { tokens: value.tokens, spendMicroUsd: value.spendMicroUsd };
         receiptTotals = usage;
-        receiptOutcome = typeof value.outcome === 'string' ? value.outcome : undefined;
+        receiptOutcome = outcome;
         continue;
       }
       if (envelope.type !== 'event') continue;
@@ -326,7 +446,13 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         continue;
       }
       if (event.type === 'done' && receipt) {
-        if (receipt.tokens !== event.message.usage.totalTokens) {
+        const receiptTokens = receipt.tokens;
+        const receiptSpend = receipt.spendMicroUsd;
+        if (receiptTokens === null || receiptSpend === null) {
+          failure = 'Managed inference returned untrustworthy usage';
+          continue;
+        }
+        if (receiptTokens !== event.message.usage.totalTokens) {
           failure = 'Managed inference usage does not partition its receipt';
           continue;
         }
@@ -350,26 +476,30 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
               cacheWrite: event.message.usage.cacheWrite + additional.cacheWrite,
               totalTokens: event.message.usage.totalTokens + additional.tokens,
               exactTokens: event.message.usage.totalTokens + additional.tokens,
-              exactSpendMicroUsd: additional.spendMicroUsd + receipt.spendMicroUsd,
+              exactSpendMicroUsd: additional.spendMicroUsd + receiptSpend,
             } as typeof event.message.usage,
           },
         };
       }
-      if (event.type === 'error' && receiptOutcome === 'known' && receiptTotals) {
-        const prior = input.additionalUsage ?? input.failureUsage ?? zeroUsageTotals();
-        const combined = addUsageTotals(prior, receiptTotals);
-        const usage = {
-          ...event.error.usage,
-          input: combined.input,
-          output: combined.output,
-          cacheRead: combined.cacheRead,
-          cacheWrite: combined.cacheWrite,
-          totalTokens: combined.tokens,
-          exactTokens: combined.tokens,
-          exactSpendMicroUsd: combined.spendMicroUsd,
-        } as typeof event.error.usage & { exactTokens: number; exactSpendMicroUsd: number };
-        event = { ...event, error: { ...event.error, usage } };
-        (event.error as AssistantMessage & { observedUsage?: typeof usage }).observedUsage = usage;
+      if (event.type === 'error') {
+        const outcome = dispatchOutcome(receiptOutcome, receiptTotals);
+        markManagedError(event.error, outcome, input.role);
+        if ((receiptOutcome === 'known' || receiptOutcome === 'not_dispatched') && receiptTotals) {
+          const prior = input.additionalUsage ?? input.failureUsage ?? zeroUsageTotals();
+          const combined = addUsageTotals(prior, receiptTotals);
+          const usage = {
+            ...event.error.usage,
+            input: combined.input,
+            output: combined.output,
+            cacheRead: combined.cacheRead,
+            cacheWrite: combined.cacheWrite,
+            totalTokens: combined.tokens,
+            exactTokens: combined.tokens,
+            exactSpendMicroUsd: combined.spendMicroUsd,
+          } as typeof event.error.usage & { exactTokens: number; exactSpendMicroUsd: number };
+          event = { ...event, error: { ...event.error, usage } };
+          (event.error as AssistantMessage & { observedUsage?: typeof usage }).observedUsage = usage;
+        }
       }
       emit?.(event);
       if (event.type === 'done') terminal = event.message;
@@ -380,7 +510,12 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       }
     }
     if (terminal && receipt) return terminal;
-    throw new ManagedDispatchError(failure || 'Managed inference ended without a terminal event', failureObservedUsage);
+    throw new ManagedDispatchError(
+      failure || 'Managed inference ended without a terminal event',
+      failureObservedUsage,
+      dispatchOutcome(receiptOutcome, receiptTotals),
+      input.role,
+    );
   }
 
   return function streamManaged(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
@@ -428,7 +563,9 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
             ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
           },
           signal,
-        );
+        ).catch((error) => {
+          throw withDispatchContext(error, 'planner', { ...additionalUsage });
+        });
         const plannerUsage = planner.usage as typeof planner.usage & { exactSpendMicroUsd?: number };
         if (typeof plannerUsage.exactSpendMicroUsd !== 'number') {
           throw new Error('Managed planning returned untrustworthy usage');
@@ -472,12 +609,17 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         },
         signal,
         (event) => output.push(event),
-      );
+      ).catch((error) => {
+        throw withDispatchContext(error, 'worker', additionalUsage);
+      });
     })().catch((error) => {
       const terminal = errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed');
-      if (error instanceof ManagedDispatchError && error.observedUsage) {
-        (terminal as AssistantMessage & { observedUsage?: AssistantMessage['usage'] }).observedUsage =
-          error.observedUsage;
+      if (error instanceof ManagedDispatchError) {
+        if (error.observedUsage) {
+          (terminal as AssistantMessage & { observedUsage?: AssistantMessage['usage'] }).observedUsage =
+            error.observedUsage;
+        }
+        if (error.outcome && error.role) markManagedError(terminal, error.outcome, error.role);
       }
       output.push({
         type: 'error',

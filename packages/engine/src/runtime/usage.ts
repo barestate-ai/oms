@@ -68,9 +68,28 @@ import {
   type ObservedUsage,
 } from './claude-code.ts';
 export { CLAUDE_CODE_CONTEXT_OVERFLOW } from './claude-code.ts';
+import type { ManagedDispatchOutcome, ManagedDispatchRole } from './managed-model-proxy.ts';
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function managedFailureMetadata(
+  error: AssistantMessage,
+): { outcome: ManagedDispatchOutcome; role: ManagedDispatchRole } | undefined {
+  const value = error as AssistantMessage & {
+    managedDispatchOutcome?: unknown;
+    managedDispatchRole?: unknown;
+  };
+  if (
+    !['no_reservation', 'not_dispatched', 'known', 'known_zero', 'unknown'].includes(
+      String(value.managedDispatchOutcome),
+    ) ||
+    (value.managedDispatchRole !== 'planner' && value.managedDispatchRole !== 'worker')
+  ) {
+    return undefined;
+  }
+  return { outcome: value.managedDispatchOutcome as ManagedDispatchOutcome, role: value.managedDispatchRole };
 }
 export type ModelUsageObserver = (model: Model<Api>) => ((outcome: 'ok' | 'error') => void) | undefined;
 
@@ -356,19 +375,20 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     let timer: NodeJS.Timeout | undefined;
     const controller = new AbortController();
     const onCallerAbort = () => controller.abort();
-    const failed = (text: string, aborted = false, rawStopReason?: string): void => {
+    const failed = (text: string, aborted = false, rawStopReason?: string, preserve?: AssistantMessage): void => {
       if (!aborted) reportOutcome('error');
       const message: AssistantMessage = {
+        ...(preserve ?? {}),
         role: 'assistant',
-        content: [],
-        api: model.api,
-        model: model.id,
-        provider: model.provider,
+        content: preserve?.content ?? [],
+        api: preserve?.api ?? model.api,
+        model: preserve?.model ?? model.id,
+        provider: preserve?.provider ?? model.provider,
         timestamp: clock(),
         stopReason: aborted ? 'aborted' : 'error',
         ...(rawStopReason ? { rawStopReason } : {}),
         errorMessage: text,
-        usage: {
+        usage: preserve?.usage ?? {
           input: 0,
           output: 0,
           cacheRead: 0,
@@ -480,6 +500,19 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         spendMicroUsd: 0,
       });
       if (!released.ok) return false;
+      settled = true;
+      return true;
+    };
+    const retainUncertain = (): boolean => {
+      if (!dispatchId || settled) return false;
+      const retained = config.ledger.settle({
+        dispatchId,
+        receiptId: randomUUID(),
+        outcome: 'uncertain',
+        tokens: null,
+        spendMicroUsd: null,
+      });
+      if (!retained.ok) return false;
       settled = true;
       return true;
     };
@@ -807,6 +840,27 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             if (releaseUnsent() || releaseRejected()) return;
             // A failed attempt that carries provider-reported usage settles at that usage.
             const observedSettled = settleObserved(event.error);
+            const managed = managedFailureMetadata(event.error);
+            if (managed) {
+              const settledManaged = observedSettled || (managed.outcome === 'unknown' ? retainUncertain() : false);
+              if (!settledManaged) {
+                failed(
+                  'Managed dispatch usage could not be durably recorded; usage is unknown. Reopen and reconcile the journal.',
+                  event.reason === 'aborted',
+                  undefined,
+                  event.error,
+                );
+                return;
+              }
+              const detail = errorMessage ?? 'Managed inference failed';
+              failed(
+                `Managed ${managed.role} dispatch outcome: ${managed.outcome}. ${detail}`,
+                event.reason === 'aborted',
+                undefined,
+                event.error,
+              );
+              return;
+            }
             if (
               isClaudeCodeModel(model) &&
               event.error.rawStopReason === CLAUDE_CODE_CONTEXT_OVERFLOW &&
