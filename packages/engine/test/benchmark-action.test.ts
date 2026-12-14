@@ -13,7 +13,9 @@ import {
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
+  extractTransactionPairs,
   parseMeasuredSubmitOutput,
+  provablyCoveredTransaction,
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
 import { hostBackend } from '../src/runtime/execution-backend.ts';
@@ -400,6 +402,112 @@ test('simulation checks the transaction with its exact blockhash and disabled si
   assert.equal(transaction, raw);
   assert.equal(options.sigVerify, false);
   assert.equal(options.replaceRecentBlockhash, false);
+});
+
+test('transaction pair extraction resolves exact scoring pairs and stays conservative for lookup-table programs', () => {
+  const valid =
+    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  assert.deepEqual(extractTransactionPairs(valid), {
+    complete: true,
+    pairs: [
+      '11111111111111111111111111111111:2',
+      'ComputeBudget111111111111111111111111111111:2',
+      'ComputeBudget111111111111111111111111111111:3',
+    ],
+    unresolvedInstructions: 0,
+  });
+  const alt = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.alloc(64),
+    Buffer.from([0x80, 1, 0, 0, 1]),
+    Buffer.alloc(32),
+    Buffer.alloc(32),
+    Buffer.from([1, 1, 0, 1, 7]),
+    Buffer.from([1]),
+    Buffer.alloc(32),
+    Buffer.from([0, 0]),
+  ]).toString('base64');
+  assert.deepEqual(extractTransactionPairs(alt), { complete: false, pairs: [], unresolvedInstructions: 1 });
+});
+
+test('covered-pair detection blocks only after every pair is confirmed covered', () => {
+  const valid =
+    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const scoreboard = createBenchmarkScoreboard();
+  assert.equal(provablyCoveredTransaction(scoreboard, valid), undefined);
+  recordMeasuredSubmission(scoreboard, 'compute-budget', {
+    ok: true,
+    newPairs: ['ComputeBudget111111111111111111111111111111:2', 'ComputeBudget111111111111111111111111111111:3'],
+  });
+  assert.equal(provablyCoveredTransaction(scoreboard, valid), undefined);
+  recordMeasuredSubmission(scoreboard, 'system', { ok: true, newPairs: ['11111111111111111111111111111111:2'] });
+  const block = provablyCoveredTransaction(scoreboard, valid);
+  assert.deepEqual(block?.coveredPairs, [
+    '11111111111111111111111111111111:2',
+    'ComputeBudget111111111111111111111111111111:2',
+    'ComputeBudget111111111111111111111111111111:3',
+  ]);
+  assert.deepEqual(block?.excludedPairs, []);
+  assert.ok(block?.untriedFamilyHints.includes('spl-token'));
+  assert.ok(block?.untriedFamilyHints.includes('stake'));
+});
+
+test('measured_submit_tx blocks a different-byte transaction whose pairs are already covered', async () => {
+  const valid =
+    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const mutatedRaw = Buffer.from(valid, 'base64');
+  mutatedRaw[1] = mutatedRaw[1]! ^ 1;
+  const mutated = mutatedRaw.toString('base64');
+  assert.notEqual(mutated, valid);
+  assert.deepEqual(extractTransactionPairs(mutated)?.pairs, extractTransactionPairs(valid)?.pairs);
+  const pairs = extractTransactionPairs(valid)!.pairs;
+  const calls: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify({ ...submitResult(1, 49, 1700, pairs), ok: true }),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get('measured_submit_tx');
+  const first = await tool.execute('first', { transaction: valid, family: 'compute-budget' });
+  assert.equal(JSON.parse(first.content[0].text.split('\n\nMeasured-action scoreboard:')[0]).ok, true);
+  assert.equal(calls.length, 2);
+  const second = await tool.execute('second', { transaction: mutated, family: 'compute-budget' });
+  assert.equal(calls.length, 2);
+  const reply = JSON.parse(second.content[0].text.split('\n\nMeasured-action scoreboard:')[0]);
+  assert.equal(reply.reason, 'already-covered-pairs');
+  assert.equal(reply.budgetConsumed, false);
+  assert.deepEqual(reply.coveredPairs, pairs);
+  assert.ok(reply.untriedFamilyHints.includes('spl-token'));
+  assert.match(second.content[0].text, /1 already-covered transactions blocked without budget/);
 });
 
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {

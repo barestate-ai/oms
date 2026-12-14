@@ -30,6 +30,8 @@ export interface BenchmarkScoreboard {
   actionsUsed: number;
   simulationFailures: number;
   duplicateTransactions: number;
+  coveredPairBlocks: number;
+  coveredPairs: Set<string>;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -42,10 +44,138 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   actionsUsed: 0,
   simulationFailures: 0,
   duplicateTransactions: 0,
+  coveredPairBlocks: 0,
+  coveredPairs: new Set(),
   families: new Map(),
 });
 
 const pairProgram = (pair: string) => pair.slice(0, pair.lastIndexOf(':'));
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+export function encodeBase58(bytes: Uint8Array): string {
+  let zeroes = 0;
+  while (zeroes < bytes.length && bytes[zeroes] === 0) zeroes += 1;
+  const digits: number[] = [];
+  for (let byteIndex = zeroes; byteIndex < bytes.length; byteIndex += 1) {
+    let carry = bytes[byteIndex]!;
+    for (let index = 0; index < digits.length; index += 1) {
+      carry += digits[index]! << 8;
+      digits[index] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  return '1'.repeat(zeroes) + digits.reverse().map((digit) => BASE58_ALPHABET[digit]).join('');
+}
+
+export interface TransactionPairExtraction {
+  /** False when any program id is loaded through an address lookup table and therefore cannot be resolved statically. */
+  complete: boolean;
+  /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
+  pairs: string[];
+  unresolvedInstructions: number;
+}
+
+/** Conservative wire-format pair extraction used only for zero-score duplicate detection; malformed or unresolved transactions are never blocked. */
+export function extractTransactionPairs(transaction: string): TransactionPairExtraction | undefined {
+  try {
+    const raw = Buffer.from(transaction, 'base64');
+    if (!raw.length) return undefined;
+    let offset = 0;
+    const readByte = () => {
+      if (offset >= raw.length) throw new Error('truncated');
+      return raw[offset++]!;
+    };
+    const skip = (count: number) => {
+      if (offset + count > raw.length) throw new Error('truncated');
+      offset += count;
+    };
+    const readShortvec = () => {
+      let value = 0;
+      let shift = 0;
+      for (;;) {
+        const byte = readByte();
+        value |= (byte & 0x7f) << shift;
+        if ((byte & 0x80) === 0) return value;
+        shift += 7;
+        if (shift > 28) throw new Error('invalid shortvec');
+      }
+    };
+    skip(readShortvec() * 64);
+    const firstMessageByte = readByte();
+    if (firstMessageByte & 0x80) {
+      if ((firstMessageByte & 0x7f) !== 0) return undefined;
+      skip(3);
+    } else {
+      skip(2);
+    }
+    const accountCount = readShortvec();
+    if (accountCount > raw.length / 32) return undefined;
+    const accountKeys: Uint8Array[] = [];
+    for (let index = 0; index < accountCount; index += 1) {
+      accountKeys.push(raw.subarray(offset, offset + 32));
+      skip(32);
+    }
+    skip(32);
+    const instructionCount = readShortvec();
+    const pairs = new Set<string>();
+    let unresolvedInstructions = 0;
+    for (let instructionIndex = 0; instructionIndex < instructionCount; instructionIndex += 1) {
+      const programIndex = readByte();
+      skip(readShortvec());
+      const dataLength = readShortvec();
+      if (offset + dataLength > raw.length) return undefined;
+      const firstByte = dataLength ? raw[offset] : undefined;
+      skip(dataLength);
+      if (firstByte === undefined) continue;
+      if (programIndex < accountKeys.length) {
+        pairs.add(`${encodeBase58(accountKeys[programIndex]!)}:${firstByte}`);
+      } else {
+        unresolvedInstructions += 1;
+      }
+    }
+    return { complete: unresolvedInstructions === 0, pairs: [...pairs].sort(), unresolvedInstructions };
+  } catch {
+    return undefined;
+  }
+}
+
+const EXCLUDED_PROGRAMS = new Set([
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+  'noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV',
+  'mnoopTCrg4p8ry25e4bcWA9XZjbNjMTfgYVGGEdRsf3',
+]);
+
+const FAMILY_HINTS = ['spl-token', 'token-2022', 'stake', 'vote', 'address-lookup-table', 'associated-token', 'precompile'];
+
+export interface CoveredPairBlock {
+  coveredPairs: string[];
+  excludedPairs: string[];
+  untriedFamilyHints: string[];
+}
+
+/** Return a block only when static resolution proves every potentially scoring pair is already confirmed covered or excluded. */
+export function provablyCoveredTransaction(scoreboard: BenchmarkScoreboard, transaction: string): CoveredPairBlock | undefined {
+  const extraction = extractTransactionPairs(transaction);
+  if (!extraction?.complete || !extraction.pairs.length) return undefined;
+  const coveredPairs: string[] = [];
+  const excludedPairs: string[] = [];
+  for (const pair of extraction.pairs) {
+    if (EXCLUDED_PROGRAMS.has(pairProgram(pair))) excludedPairs.push(pair);
+    else if (scoreboard.coveredPairs.has(pair)) coveredPairs.push(pair);
+    else return undefined;
+  }
+  return {
+    coveredPairs,
+    excludedPairs,
+    untriedFamilyHints: FAMILY_HINTS.filter((family) => !scoreboard.families.has(family)),
+  };
+}
 
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
   const parsed = JSON.parse(stdout) as MeasuredSubmitResult;
@@ -83,7 +213,10 @@ export function recordMeasuredSubmission(
   current.submissions += 1;
   if (result.ok) current.successful += 1;
   current.gained += newPairs.length;
-  for (const pair of newPairs) current.programs.add(pairProgram(pair));
+  for (const pair of newPairs) {
+    current.programs.add(pairProgram(pair));
+    scoreboard.coveredPairs.add(pair);
+  }
   scoreboard.families.set(family, current);
 }
 
@@ -172,7 +305,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     : requiredRate !== undefined
       ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
   const allocation = !best
@@ -271,6 +404,31 @@ export function createMeasuredSubmitExtension(
             budgetConsumed: false,
             instruction:
               'These exact transaction bytes were already submitted, are already in flight, or already failed simulation, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
+          };
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+              },
+            ],
+            details: undefined,
+          };
+        }
+        const coveredBlock = provablyCoveredTransaction(scoreboard, params.transaction);
+        if (coveredBlock) {
+          scoreboard.coveredPairBlocks += 1;
+          const reply = {
+            executed: false,
+            reason: 'already-covered-pairs',
+            budgetConsumed: false,
+            coveredPairs: coveredBlock.coveredPairs,
+            excludedPairs: coveredBlock.excludedPairs,
+            untriedFamilyHints: coveredBlock.untriedFamilyHints,
+            instruction:
+              'Every statically resolvable scoring instruction in this transaction is already confirmed covered or excluded, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent ledger family or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
           };
           return {
             content: [
