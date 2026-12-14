@@ -23,36 +23,124 @@ import { elideOldFetches } from './web.ts';
 import { omsCommand } from './cli-command.ts';
 import { createMeasuredSubmitExtension } from './benchmark-action.ts';
 
+/** Dependency-free wire-format validation for the transaction bytes inside the benchmark workspace. */
+export const VALIDATE_TRANSACTION_WIRE_SCRIPT = `
+function validateTransactionWire(raw) {
+  if (!raw.length) return 'empty transaction';
+  let offset = 0;
+  const readByte = (what) => {
+    if (offset >= raw.length) throw new Error('truncated transaction while reading ' + what);
+    return raw[offset++];
+  };
+  const readBytes = (count, what) => {
+    if (offset + count > raw.length) throw new Error('truncated transaction while reading ' + what);
+    offset += count;
+  };
+  const readShortvec = (what) => {
+    let value = 0;
+    let shift = 0;
+    for (;;) {
+      const byte = readByte(what);
+      value |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return value;
+      shift += 7;
+      if (shift > 28) throw new Error('invalid shortvec while reading ' + what);
+    }
+  };
+  try {
+    const signatureCount = readShortvec('signature count');
+    readBytes(signatureCount * 64, 'signatures');
+    if (offset >= raw.length) throw new Error('truncated transaction while reading message');
+    const versioned = (raw[offset] & 0x80) !== 0;
+    if (versioned) {
+      const version = readByte('transaction version') & 0x7f;
+      if (version !== 0) throw new Error('unsupported transaction version ' + version);
+    }
+    readBytes(3, 'message header');
+    const staticKeys = readShortvec('static account key count');
+    readBytes(staticKeys * 32, 'static account keys');
+    readBytes(32, 'recent blockhash');
+    const instructionCount = readShortvec('instruction count');
+    const instructions = [];
+    for (let index = 0; index < instructionCount; index++) {
+      const programIdIndex = readByte('instruction ' + index + ' program id index');
+      const accountCount = readShortvec('instruction ' + index + ' account count');
+      const accountStart = offset;
+      readBytes(accountCount, 'instruction ' + index + ' account indexes');
+      const accountIndexes = Array.from(raw.subarray(accountStart, accountStart + accountCount));
+      const dataLength = readShortvec('instruction ' + index + ' data length');
+      readBytes(dataLength, 'instruction ' + index + ' data');
+      instructions.push({ programIdIndex, accountIndexes });
+    }
+    let lookupKeys = 0;
+    if (versioned) {
+      const lookupCount = readShortvec('address table lookup count');
+      for (let index = 0; index < lookupCount; index++) {
+        readBytes(32, 'address table lookup ' + index + ' key');
+        const writable = readShortvec('address table lookup ' + index + ' writable index count');
+        readBytes(writable, 'address table lookup ' + index + ' writable indexes');
+        const readonly = readShortvec('address table lookup ' + index + ' readonly index count');
+        readBytes(readonly, 'address table lookup ' + index + ' readonly indexes');
+        lookupKeys += writable + readonly;
+      }
+    }
+    const totalKeys = staticKeys + lookupKeys;
+    for (const [index, instruction] of instructions.entries()) {
+      if (instruction.programIdIndex >= totalKeys)
+        throw new Error(
+          'instruction ' + index + ' program id index ' + instruction.programIdIndex + ' is out of range for ' + totalKeys + ' account keys',
+        );
+      for (const accountIndex of instruction.accountIndexes)
+        if (accountIndex >= totalKeys)
+          throw new Error(
+            'instruction ' + index + ' account index ' + accountIndex + ' is out of range for ' + totalKeys + ' account keys',
+          );
+    }
+    if (offset !== raw.length) return 'trailing bytes after the transaction';
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+`;
+
 /** Runs inside the benchmark workspace, where SOLANA_RPC_URL points at its local Surfpool fork. */
 export const SIMULATE_TRANSACTION_SCRIPT = `
+${VALIDATE_TRANSACTION_WIRE_SCRIPT}
 const transaction = process.argv[1];
 const rpc = process.env.SOLANA_RPC_URL || process.env.SURFNET_RPC_URL;
 if (!rpc) throw new Error('SOLANA_RPC_URL is not set');
-const response = await fetch(rpc, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'simulateTransaction',
-    params: [
-      transaction,
-      {
-        encoding: 'base64',
-        sigVerify: false,
-        replaceRecentBlockhash: true,
-        commitment: 'processed',
-      },
-    ],
-  }),
-});
-if (!response.ok) throw new Error('simulation RPC returned HTTP ' + response.status);
-const body = await response.json();
-if (body.error) {
-  console.log(JSON.stringify({ err: { rpc: body.error }, logs: [] }));
+const raw = Buffer.from(transaction, 'base64');
+const wireError = validateTransactionWire(raw);
+if (wireError) {
+  console.log(JSON.stringify({ err: { local: wireError }, logs: ['transaction rejected by strict wire validation before RPC simulation'] }));
 } else {
-  if (!body.result || typeof body.result.value !== 'object') throw new Error('simulation RPC result is missing value');
-  console.log(JSON.stringify(body.result.value));
+  const response = await fetch(rpc, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'simulateTransaction',
+      params: [
+        transaction,
+        {
+          encoding: 'base64',
+          sigVerify: false,
+          replaceRecentBlockhash: true,
+          commitment: 'processed',
+        },
+      ],
+    }),
+  });
+  if (!response.ok) throw new Error('simulation RPC returned HTTP ' + response.status);
+  const body = await response.json();
+  if (body.error) {
+    console.log(JSON.stringify({ err: { rpc: body.error }, logs: [] }));
+  } else {
+    if (!body.result || typeof body.result.value !== 'object') throw new Error('simulation RPC result is missing value');
+    console.log(JSON.stringify(body.result.value));
+  }
 }
 `;
 

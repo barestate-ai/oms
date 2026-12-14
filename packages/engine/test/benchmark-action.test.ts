@@ -15,7 +15,7 @@ import {
 } from '../src/runtime/benchmark-action.ts';
 import { hostBackend } from '../src/runtime/execution-backend.ts';
 import { assertBenchmarkPaceCommand, createSandboxTools } from '../src/runtime/sandbox-tools.ts';
-import { createSessionHooks } from '../src/runtime/session-hooks.ts';
+import { VALIDATE_TRANSACTION_WIRE_SCRIPT, createSessionHooks } from '../src/runtime/session-hooks.ts';
 import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
@@ -279,6 +279,18 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
   assert.match(second.content[0].text, /"executed": false/);
   assert.match(second.content[0].text, /"budgetConsumed": false/);
   assert.match(second.content[0].text, /do not run a long idle sleep/);
+});
+
+test('strict transaction wire validation accepts valid bytes and rejects malformed bytes', () => {
+  const validate = new Function(`${VALIDATE_TRANSACTION_WIRE_SCRIPT}; return validateTransactionWire;`)() as (
+    raw: Buffer,
+  ) => string | null;
+  const valid =
+    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const raw = Buffer.from(valid, 'base64');
+  assert.equal(validate(raw), null);
+  assert.equal(validate(Buffer.concat([raw, Buffer.alloc(1)])), 'trailing bytes after the transaction');
+  assert.match(validate(raw.subarray(0, raw.length - 1))!, /truncated transaction/);
 });
 
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
