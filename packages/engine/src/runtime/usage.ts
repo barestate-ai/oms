@@ -483,9 +483,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       settled = true;
       return true;
     };
-    const interrupted = (cause: string | undefined): boolean => {
+    const interrupted = (cause: string | undefined, usageSettled = false): boolean => {
       if (!transient(cause)) return false;
-      if (!(reachedProvider() ? settleAtBound() : releaseUndispatched())) return false;
+      if (!(usageSettled || (reachedProvider() ? settleAtBound() : releaseUndispatched()))) return false;
       failed(describeTransient(model.provider, cause));
       return true;
     };
@@ -887,7 +887,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 return;
               }
             }
-            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
+            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage, observedSettled))
+              return;
             const released = !observedSettled && uncertain();
             if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
               failed('Tinker usage limit was reached. Try again after the limit resets.');
