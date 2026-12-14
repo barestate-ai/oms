@@ -119,6 +119,14 @@ test('the pace gate delays only a too-soon measured submission while consumption
   assert.equal(gate.retryAfterSeconds, 27);
   assert.ok(gate.historicalRate > gate.requiredRate);
 
+  const barelyAhead = createBenchmarkScoreboard(now - 600_000);
+  recordMeasuredSubmission(barelyAhead, 'spl-token', submitResult(20, 30, 948, []), now);
+  const barely = benchmarkPaceGate(barelyAhead, now);
+  assert.ok(barely);
+  assert.equal(barely.retryAfterSeconds, 20);
+  assert.ok(benchmarkPaceGate(barelyAhead, now + 19_000));
+  assert.equal(benchmarkPaceGate(barelyAhead, now + 20_000), undefined);
+
   const calm = createBenchmarkScoreboard(now - 600_000);
   recordMeasuredSubmission(calm, 'spl-token', submitResult(1, 49, 1200, []), now);
   assert.equal(benchmarkPaceGate(calm, now + 1_000), undefined);

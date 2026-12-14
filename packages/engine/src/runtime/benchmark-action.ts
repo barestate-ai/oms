@@ -114,8 +114,16 @@ export function benchmarkPaceGate(scoreboard: BenchmarkScoreboard, nowMs = Date.
   const intervalMs = (secondsLeft / submissionsLeft) * 1000;
   const sinceLastMs = lastSubmissionMs === undefined ? intervalMs : nowMs - lastSubmissionMs;
   if (sinceLastMs >= intervalMs) return undefined;
+  const elapsedMs = Math.max(nowMs - scoreboard.startedMs, 1000);
+  const rateDelayMs =
+    (1000 * scoreboard.actionsUsed * secondsLeft - submissionsLeft * elapsedMs) /
+    (scoreboard.actionsUsed + submissionsLeft);
+  // Remaining seconds keep decaying while the agent prepares. Both acceptance clocks therefore move sooner than
+  // the naive current interval: spacing shortens with the shrinking budget, and the historical rate settles with elapsed time.
+  const spacingDelayMs = (intervalMs - sinceLastMs) / (1 + 1 / submissionsLeft);
+  const delayMs = Math.max(0, Math.min(rateDelayMs, spacingDelayMs));
   return {
-    retryAfterSeconds: Math.max(1, Math.ceil((intervalMs - sinceLastMs) / 1000)),
+    retryAfterSeconds: Math.max(1, Math.ceil(delayMs / 1000)),
     historicalRate,
     requiredRate,
   };
