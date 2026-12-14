@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   MEASURED_SUBMIT_TOOL,
   benchmarkPaceGate,
@@ -10,7 +13,8 @@ import {
   parseMeasuredSubmitOutput,
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
-import { assertBenchmarkPaceCommand } from '../src/runtime/sandbox-tools.ts';
+import { hostBackend } from '../src/runtime/execution-backend.ts';
+import { assertBenchmarkPaceCommand, createSandboxTools } from '../src/runtime/sandbox-tools.ts';
 import { createSessionHooks } from '../src/runtime/session-hooks.ts';
 import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
@@ -125,6 +129,49 @@ test('benchmark bash commands cannot be one long idle sleep', () => {
   assert.throws(() => assertBenchmarkPaceCommand('sleep 2m'), /not idle time/);
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('sleep 60'));
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('node probe.mjs'));
+});
+
+test('the benchmark bash tool rejects a long idle sleep before execution', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'oms-bench-pace-')));
+  const root = join(base, 'project');
+  const control = join(base, 'control');
+  mkdirSync(root);
+  mkdirSync(control, { mode: 0o700 });
+  const tools = createSandboxTools({
+    backend: hostBackend(),
+    approvalPolicy: 'allow',
+    benchmarkPace: true,
+    taskName: 'bench-pace',
+    mounts: {
+      projectMount: { hostPath: root, containerPath: '/work', mode: 'rw' },
+      extraMounts: [],
+      readOnlyMounts: [],
+      volumes: [],
+      shadowMounts: [],
+    },
+    leaseDir: join(base, 'leases'),
+    sourceControlDir: control,
+    surfnetPort: 8899,
+    signal: new AbortController().signal,
+  });
+  t.after(async () => (await tools.dispose(), rmSync(base, { recursive: true, force: true })));
+  const registered = new Map<string, any>();
+  tools.extension({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const bash = registered.get('bash');
+  assert.ok(bash);
+  const started = Date.now();
+  await assert.rejects(
+    bash.execute('sleep-call', { command: 'sleep 61', timeout: 1 }, undefined, undefined, {}),
+    /not idle time/,
+  );
+  assert.ok(Date.now() - started < 1000);
 });
 
 test('benchmark sessions register measured_submit_tx and it returns exact submit feedback plus the scoreboard', async () => {

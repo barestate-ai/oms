@@ -414,6 +414,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     currentLane().onWrite?.(relative(root, absolute));
   };
   const guardCommand = async (command: string, signal?: AbortSignal): Promise<void> => {
+    if (options.benchmarkPace) assertBenchmarkPaceCommand(command);
     const guard = options.clientIo?.guardCommand;
     if (!guard) return;
     let allowed = false;
