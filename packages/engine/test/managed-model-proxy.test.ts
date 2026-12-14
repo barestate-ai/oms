@@ -316,7 +316,16 @@ test('planner rejection preserves prior router and planner usage for local accou
   assert.equal(observed?.exactSpendMicroUsd, 50);
 });
 
-async function runManagedWorkerFailure(dispatch: (body: any) => Promise<Response> | Response) {
+async function runManagedWorkerFailure(
+  dispatch: (body: any) => Promise<Response> | Response,
+  routerReceipt: Record<string, unknown> = {
+    role: 'router',
+    tokens: 0,
+    spendMicroUsd: 30,
+    inputTokens: 3,
+    outputTokens: 0,
+  },
+) {
   const meteredModel = {
     ...model,
     name: 'GPT-6.1 Sol',
@@ -349,7 +358,7 @@ async function runManagedWorkerFailure(dispatch: (body: any) => Promise<Response
           confidence: 1,
           provisional: false,
         },
-        routerReceipt: { role: 'router', tokens: 0, spendMicroUsd: 30, inputTokens: 3, outputTokens: 0 },
+        routerReceipt,
       });
     }
     if (url.endsWith('/api/managed/dispatches')) return dispatch(body);
@@ -423,6 +432,24 @@ test('managed measured receipt settles exactly when the stream ends before its t
   assert.equal(ledger.snapshot().accounting, 'known');
   assert.equal(ledger.snapshot().used.tokens, 10);
   assert.equal(ledger.snapshot().used.spendMicroUsd, 100);
+});
+
+test('managed zero-token exact spend is not dropped on a pre-dispatch rejection', async () => {
+  const gatewayError = 'Managed request stopped before provider dispatch. No tool completion is authorized.';
+  const { result, ledger } = await runManagedWorkerFailure(
+    () =>
+      sse([
+        { version: 1, type: 'receipt', receipt: { outcome: 'not_dispatched', tokens: 0, spendMicroUsd: 0 } },
+        managedFailureEvent(gatewayError),
+        { version: 1, type: 'done' },
+      ]),
+    { role: 'router', tokens: 0, spendMicroUsd: 30, inputTokens: 0, outputTokens: 0 },
+  );
+
+  assert.equal(result.errorMessage, `Managed worker dispatch outcome: not_dispatched. ${gatewayError}`);
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 0);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
 });
 
 test('managed unknown worker outcome is recorded, preserved and retained as unknown usage', async () => {

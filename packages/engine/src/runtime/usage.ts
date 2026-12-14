@@ -446,6 +446,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       if (!dispatchId || settled || !reserved) return false;
       const observed = (error as AssistantMessage & ObservedUsage).observedUsage;
       const usage = observed === undefined ? null : normalizePiUsage(model, observed);
+      const trusted = observed as
+        (AssistantMessage['usage'] & { exactTokens?: unknown; exactSpendMicroUsd?: unknown }) | undefined;
+      const exactTokens = trusted && count(trusted.exactTokens) ? trusted.exactTokens : undefined;
+      const exactSpend = trusted && count(trusted.exactSpendMicroUsd) ? trusted.exactSpendMicroUsd : undefined;
       const zero =
         observed !== undefined &&
         count(observed.input) &&
@@ -453,7 +457,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         count(observed.cacheRead) &&
         count(observed.cacheWrite) &&
         observed.totalTokens === 0 &&
-        observed.input + observed.output + observed.cacheRead + observed.cacheWrite === 0;
+        observed.input + observed.output + observed.cacheRead + observed.cacheWrite === 0 &&
+        (exactTokens === undefined || exactTokens === 0);
       if (usage === null && !zero) return false;
       const receipt = config.ledger.settle({
         dispatchId,
@@ -467,8 +472,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           config.subscribed?.(model.provider) ?? false,
         )
           ? 0
-          : (usage?.spendMicroUsd ?? 0),
-        ...(usage && observed
+          : (usage?.spendMicroUsd ?? exactSpend ?? 0),
+        ...((usage || zero) && observed
           ? {
               usage: {
                 inputTokens: observed.input,
