@@ -28,6 +28,7 @@ export interface BenchmarkScoreboard {
   startedMs: number;
   totalActions?: number;
   actionsUsed: number;
+  simulationFailures: number;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -38,6 +39,7 @@ export interface BenchmarkScoreboard {
 export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScoreboard => ({
   startedMs,
   actionsUsed: 0,
+  simulationFailures: 0,
   families: new Map(),
 });
 
@@ -168,6 +170,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     : requiredRate !== undefined
       ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget`;
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
   const allocation = !best
@@ -190,21 +193,51 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     pace,
     allocation,
     families,
+    preflightText,
     'Never hold back a verified action because a fuller or higher-value action might become available.',
   ].join('\n');
 }
 
-/** The trusted executor is the session sandbox, so Docker benches execute the same ./submit-tx inside the task container. */
+/** The trusted executor is the session sandbox, so Docker benches execute inside the task container. */
 export type MeasuredSubmitExecutor = (transaction: string, signal?: AbortSignal) => Promise<SandboxResult>;
 
-export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): ExtensionFactory {
+export interface MeasuredSubmitExecutors {
+  submit: MeasuredSubmitExecutor;
+  /** Uncapped local simulation of the exact transaction; a failing simulation must never consume a measured action. */
+  simulate?: MeasuredSubmitExecutor;
+}
+
+export interface TransactionSimulationResult {
+  err?: unknown;
+  logs?: string[] | null;
+  unitsConsumed?: number;
+}
+
+export function parseTransactionSimulationOutput(stdout: string): TransactionSimulationResult {
+  const parsed = JSON.parse(stdout) as TransactionSimulationResult;
+  if (typeof parsed !== 'object' || parsed === null || !('err' in parsed))
+    throw new Error('simulation did not return the RPC value JSON');
+  return parsed;
+}
+
+const simulationFailureText = (value: TransactionSimulationResult): string => {
+  const error =
+    value.err === undefined || value.err === null ? 'unknown simulation failure' : JSON.stringify(value.err);
+  const logs = Array.isArray(value.logs) && value.logs.length ? `\nlogs:\n${value.logs.join('\n')}` : '';
+  return `${error}${logs}`;
+};
+
+export function createMeasuredSubmitExtension(
+  executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
+): ExtensionFactory {
+  const execute = typeof executors === 'function' ? { submit: executors } : executors;
   const scoreboard = createBenchmarkScoreboard();
   return (pi) => {
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it executes the same helper, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
       parameters: Type.Object({
         transaction: Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' }),
         family: Type.String({
@@ -221,6 +254,57 @@ export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): 
           throw new Error('family must be a stable lowercase label of at most 80 characters');
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
           throw new Error('transaction must be one base64 transaction');
+        if (execute.simulate) {
+          const simulationRun = await execute.simulate(params.transaction, signal);
+          let simulation: TransactionSimulationResult;
+          try {
+            simulation = parseTransactionSimulationOutput(simulationRun.stdout);
+          } catch (error) {
+            const reply = {
+              executed: false,
+              reason: 'simulation-unavailable',
+              budgetConsumed: false,
+              error: (error as Error).message,
+              output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
+              instruction:
+                'The exact transaction could not be simulated, so it was not submitted and no measured budget was consumed. Inspect the local RPC or construction path before retrying.',
+            };
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+          if (simulation.err !== null && simulation.err !== undefined) {
+            scoreboard.simulationFailures += 1;
+            const reply = {
+              executed: false,
+              reason: 'simulation-failed',
+              budgetConsumed: false,
+              error: simulationFailureText(simulation),
+              instruction:
+                'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
+            };
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+                },
+              ],
+              details: undefined,
+            };
+          }
+        }
         const gate = benchmarkPaceGate(scoreboard);
         if (gate) {
           const reply = {
@@ -243,7 +327,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
             details: undefined,
           };
         }
-        const run = await execute(params.transaction, signal);
+        const run = await execute.submit(params.transaction, signal);
         const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
         let measured: MeasuredSubmitResult;
         try {

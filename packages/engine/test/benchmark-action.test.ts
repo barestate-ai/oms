@@ -197,7 +197,10 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
           calls.push(argv.join(' '));
           return {
             exitCode: 0,
-            stdout: JSON.stringify(measured),
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(measured),
             stderr: '',
             truncated: false,
             timedOut: false,
@@ -219,7 +222,9 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   const tool = registered.get('measured_submit_tx');
   assert.ok(tool);
   const result = await tool.execute('call', { transaction: 'AA==', family: 'Governance', expectedNewPairs: 1 });
-  assert.deepEqual(calls, ['./submit-tx AA==']);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0]!, /^node -e /);
+  assert.equal(calls[1], './submit-tx AA==');
   const text = result.content[0].text;
   assert.match(text, /"newPairs": \[/);
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
@@ -242,7 +247,10 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
           calls.push(argv.join(' '));
           return {
             exitCode: 0,
-            stdout: JSON.stringify(measured),
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(measured),
             stderr: '',
             truncated: false,
             timedOut: false,
@@ -264,10 +272,62 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
   const tool = registered.get('measured_submit_tx');
   await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
   const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
-  assert.deepEqual(calls, ['./submit-tx AA==']);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0]!, /^node -e /);
+  assert.equal(calls[1], './submit-tx AA==');
+  assert.match(calls[2]!, /^node -e /);
   assert.match(second.content[0].text, /"executed": false/);
   assert.match(second.content[0].text, /"budgetConsumed": false/);
   assert.match(second.content[0].text, /do not run a long idle sleep/);
+});
+
+test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
+  const calls: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: { InstructionError: [0, 'InvalidInstructionData'] }, logs: ['bad ix'] })
+                : JSON.stringify(submitResult(1, 49, 1700, [])),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const result = await registered.get('measured_submit_tx').execute('call', {
+    transaction: 'AA==',
+    family: 'spl-token',
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!, /^node -e /);
+  const text = result.content[0].text;
+  assert.match(text, /"reason": "simulation-failed"/);
+  assert.match(text, /"budgetConsumed": false/);
+  assert.match(text, /InvalidInstructionData/);
+  assert.match(text, /preflight: 1 failing simulations blocked without budget/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {
