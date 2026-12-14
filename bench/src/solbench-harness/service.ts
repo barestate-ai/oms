@@ -112,6 +112,7 @@ export function createEnv(o: EnvOptions) {
     wallet: o.wallet.publicKey,
     submissionsLeft: Math.max(0, max - used),
     secondsLeft: Math.max(0, Math.floor((o.deadlineMs - now()) / 1000)),
+    deadlineReached: now() >= o.deadlineMs,
     score: score(),
   });
 
