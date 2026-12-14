@@ -24,9 +24,10 @@ interface FamilyScore {
 
 export interface BenchmarkScoreboard {
   startedMs: number;
-  totalSeconds?: number;
   totalActions?: number;
   actionsUsed: number;
+  submissionsLeft?: number;
+  secondsLeft?: number;
   families: Map<string, FamilyScore>;
 }
 
@@ -55,12 +56,11 @@ export function recordMeasuredSubmission(
   const newPairs = Array.isArray(result.newPairs) ? result.newPairs.filter((pair) => typeof pair === 'string') : [];
   const actionsUsed = result.score?.submissions;
   scoreboard.actionsUsed = typeof actionsUsed === 'number' ? actionsUsed : scoreboard.actionsUsed + 1;
-  if (typeof result.submissionsLeft === 'number')
+  if (typeof result.submissionsLeft === 'number') {
+    scoreboard.submissionsLeft = result.submissionsLeft;
     scoreboard.totalActions = scoreboard.actionsUsed + result.submissionsLeft;
-  if (typeof result.secondsLeft === 'number' && scoreboard.totalSeconds === undefined) {
-    const elapsed = Math.max(0, (nowMs - scoreboard.startedMs) / 1000);
-    scoreboard.totalSeconds = Math.max(1, elapsed + result.secondsLeft);
   }
+  if (typeof result.secondsLeft === 'number') scoreboard.secondsLeft = result.secondsLeft;
   const current = scoreboard.families.get(family) ?? {
     family,
     submissions: 0,
@@ -98,14 +98,20 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
   const best = ranked[0];
   const totalActions = scoreboard.totalActions ?? 0;
   const actionsUsed = scoreboard.actionsUsed;
-  const elapsed = Math.max(0, (nowMs - scoreboard.startedMs) / 1000);
+  const elapsedMinutes = Math.max((nowMs - scoreboard.startedMs) / 60_000, 1 / 60);
   const actionFraction = totalActions ? actionsUsed / totalActions : 0;
-  const timeFraction = scoreboard.totalSeconds ? Math.min(1, elapsed / scoreboard.totalSeconds) : 0;
-  const ahead = totalActions > 0 && scoreboard.totalSeconds !== undefined && actionFraction > timeFraction;
+  const historicalRate = actionsUsed / elapsedMinutes;
+  const submissionsLeft = scoreboard.submissionsLeft;
+  const requiredRate =
+    submissionsLeft !== undefined && scoreboard.secondsLeft !== undefined && scoreboard.secondsLeft > 0
+      ? submissionsLeft / (scoreboard.secondsLeft / 60)
+      : undefined;
+  const ahead =
+    submissionsLeft !== undefined && submissionsLeft > 0 && requiredRate !== undefined && historicalRate > requiredRate;
   const pace = ahead
-    ? `pace: actions are ahead of the clock (${actionsUsed}/${totalActions} actions vs ${Math.round(timeFraction * 100)}% time); slow only the submission cadence and use the gap to simulate independent work`
-    : totalActions && scoreboard.totalSeconds !== undefined
-      ? `pace: actions are not ahead of the clock (${actionsUsed}/${totalActions} actions vs ${Math.round(timeFraction * 100)}% time); do not slow sending`
+    ? `pace: actions are ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate!)} submissions/minute needed); slow only the submission cadence and use the gap to simulate independent work`
+    : requiredRate !== undefined
+      ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;

@@ -160,7 +160,7 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   assert.match(text, /record it in the ledger/);
   assert.match(
     text,
-    /slow only the submission cadence while independent work is verified; otherwise send what is verified/,
+    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified; otherwise send what is verified/,
   );
   assert.doesNotMatch(text, /gain falls below a floor/);
   assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);

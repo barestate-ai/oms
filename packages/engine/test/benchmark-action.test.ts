@@ -42,7 +42,10 @@ test('the benchmark scoreboard keeps exact new-pair gain by family and starts in
     now,
   );
   const text = benchmarkScoreboardText(board, now);
-  assert.match(text, /actions are not ahead of the clock \(1\/50 actions vs 33% time\); do not slow sending/);
+  assert.match(
+    text,
+    /actions are not ahead of the clock \(0.1 vs 2.5 submissions\/minute needed\); do not slow sending/,
+  );
   assert.match(text, /breadth phase with 1 measured families/);
   assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
   assert.match(
@@ -90,7 +93,10 @@ test('clock pace is the only brake and only engages when actions outrun time', (
     now,
   );
   const text = benchmarkScoreboardText(board, now);
-  assert.match(text, /actions are ahead of the clock \(25\/50 actions vs 3% time\); slow only the submission cadence/);
+  assert.match(
+    text,
+    /actions are ahead of the clock \(25 vs 0.9 submissions\/minute needed\); slow only the submission cadence/,
+  );
   assert.match(text, /use the gap to simulate independent work/);
   assert.doesNotMatch(text, /wait for a better/);
 });
