@@ -888,6 +888,18 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               }
             }
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
+            if (
+              model.provider === 'openai-codex' &&
+              /(?:hit (?:your )?usage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
+                errorMessage ?? '',
+              )
+            ) {
+              uncertain();
+              failed(
+                `${providerName(model.provider)}'s usage limit was reached. It is counted at its maximum cost. Send your message again after the limit resets.`,
+              );
+              return;
+            }
             const released = !observedSettled && uncertain();
             if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
               failed('Tinker usage limit was reached. Try again after the limit resets.');

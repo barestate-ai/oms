@@ -198,6 +198,31 @@ test('Codex unknown outcomes retain full output reservation and prevent another 
   assert.equal(calls, 1);
 });
 
+test('a Codex subscription quota failure is named as a usage limit, not a generic broken stream', async () => {
+  const codex = { ...model, api: 'openai-codex-responses', provider: 'openai-codex' };
+  const f = fixture(async (selected, _context, options) => {
+    await dispatchRequest(selected, options);
+    const stream = createAssistantMessageEventStream();
+    const partial = { ...message(), api: selected.api, provider: selected.provider };
+    stream.push({
+      type: 'error',
+      reason: 'error',
+      error: {
+        ...partial,
+        stopReason: 'error',
+        errorMessage: 'You’ve hit your usage limit. Upgrade to Pro or try again at 1:22 PM.',
+      },
+    });
+    stream.end();
+    return stream;
+  });
+  const { result } = await consume(f.stream, codex);
+  assert.match(result.errorMessage!, /Codex's usage limit was reached/);
+  assert.match(result.errorMessage!, /counted at its maximum cost/);
+  assert.ok(!/broke off/.test(result.errorMessage!));
+  assert.equal(f.ledger.snapshot().accounting, 'unknown');
+});
+
 const nativeClaude: Model<Api> = {
   ...model,
   provider: 'claude-code',
