@@ -141,6 +141,7 @@ export function openConversation(
         outcome: 'uncertain',
         tokens: null,
         spendMicroUsd: null,
+        cause: { classification: 'usage-unknown', errorClass: 'process-interrupted' },
       });
       if (!result.ok) throw new Error(result.message);
     }

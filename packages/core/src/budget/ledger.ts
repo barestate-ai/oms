@@ -27,6 +27,14 @@ export interface WorkerUsage {
   readonly cacheWriteTokens: number;
 }
 
+export interface UsageReceiptCause {
+  readonly classification: 'usage-limit' | 'usage-unknown';
+  readonly httpStatus?: number;
+  readonly errorClass?: string;
+  /** Provider/control-plane cause after secret/control-character scrubbing, capped at 200 characters. */
+  readonly excerpt?: string;
+}
+
 /** Only a trusted provider adapter/reconciler may issue these receipts. */
 export interface UsageReceipt {
   readonly dispatchId: string;
@@ -35,6 +43,7 @@ export interface UsageReceipt {
   readonly tokens: number | null;
   readonly spendMicroUsd: number | null;
   readonly usage?: WorkerUsage;
+  readonly cause?: UsageReceiptCause;
 }
 
 export type BudgetLedgerEvent =
@@ -189,6 +198,7 @@ function copyReceipt(input: UsageReceipt): UsageReceipt {
   return Object.freeze({
     ...input,
     ...(input?.usage === undefined ? {} : { usage: Object.freeze({ ...input.usage }) }),
+    ...(input?.cause === undefined ? {} : { cause: Object.freeze({ ...input.cause }) }),
   });
 }
 
@@ -201,7 +211,14 @@ function sameReceipt(a: UsageReceipt, b: UsageReceipt): boolean {
     a.spendMicroUsd === b.spendMicroUsd &&
     (a.usage === undefined
       ? b.usage === undefined
-      : b.usage !== undefined && usageFields.every((field) => a.usage![field] === b.usage![field]))
+      : b.usage !== undefined && usageFields.every((field) => a.usage![field] === b.usage![field])) &&
+    (a.cause === undefined
+      ? b.cause === undefined
+      : b.cause !== undefined &&
+        a.cause.classification === b.cause.classification &&
+        a.cause.httpStatus === b.cause.httpStatus &&
+        a.cause.errorClass === b.cause.errorClass &&
+        a.cause.excerpt === b.cause.excerpt)
   );
 }
 
@@ -359,7 +376,14 @@ export function createBudgetLedger(options: BudgetLedgerOptions): BudgetLedger {
       !identity(input.receiptId) ||
       !['known', 'uncertain', 'not_dispatched'].includes(input.outcome) ||
       (input.tokens !== null && !count(input.tokens)) ||
-      (input.spendMicroUsd !== null && !count(input.spendMicroUsd))
+      (input.spendMicroUsd !== null && !count(input.spendMicroUsd)) ||
+      (input.cause !== undefined &&
+        (!['usage-limit', 'usage-unknown'].includes(input.cause.classification) ||
+          (input.cause.httpStatus !== undefined && !count(input.cause.httpStatus)) ||
+          (input.cause.errorClass !== undefined &&
+            (typeof input.cause.errorClass !== 'string' || input.cause.errorClass.length > 80)) ||
+          (input.cause.excerpt !== undefined &&
+            (typeof input.cause.excerpt !== 'string' || input.cause.excerpt.length > 200))))
     ) {
       return failure('E_INVALID', 'invalid usage receipt');
     }

@@ -42,6 +42,8 @@ export function describeTransient(provider: string, cause: string | undefined): 
 }
 
 const KEY_LIKE = /\b(?:sk|xai|gsk|key)[-_][A-Za-z0-9_-]{8,}/g;
+const CREDENTIAL_SHAPED =
+  /\b(?=[A-Za-z0-9_-]*(?:secret|token|password|credential|api[-_]?key))[A-Za-z0-9_-]{8,}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gi;
 
 function messageFrom(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
@@ -117,10 +119,17 @@ function plain(text: string | undefined): string {
   return (
     (text ?? '')
       .replace(KEY_LIKE, '[key]')
+      .replace(CREDENTIAL_SHAPED, '[redacted]')
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f\u007f]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 240)
   );
+}
+
+/** Scrubbed provider/control-plane cause excerpt safe to persist in usage receipts. */
+export function scrubProviderCause(text: string | undefined): string | undefined {
+  const clean = plain(text).slice(0, 200);
+  return clean || undefined;
 }

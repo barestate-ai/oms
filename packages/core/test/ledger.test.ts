@@ -475,6 +475,47 @@ test('worker receipt token partitions survive replay and reject conflicting or m
   assert.equal(replay.receipts()[0]?.usage?.cacheWriteTokens, 2);
 });
 
+test('uncertain receipt causes survive replay and reject mutation or conflicting duplicates', () => {
+  const { ledger, events } = fixture();
+  assert.equal(ledger.reserve(reservation).ok, true);
+  const cause = {
+    classification: 'usage-limit' as const,
+    httpStatus: 429,
+    errorClass: 'provider-usage-limit',
+    excerpt: 'usage limit reached',
+  };
+  const receipt = {
+    dispatchId: reservation.dispatchId,
+    receiptId: 'cause-1',
+    outcome: 'uncertain' as const,
+    tokens: null,
+    spendMicroUsd: null,
+    cause,
+  };
+  assert.equal(ledger.settle({ ...receipt, cause: { ...cause, excerpt: 'x'.repeat(201) } }).ok, false);
+  assert.equal(ledger.settle(receipt).ok, true);
+  cause.excerpt = 'tampered';
+  assert.equal(ledger.receipts()[0]?.cause?.excerpt, 'usage limit reached');
+  assert.equal(
+    ledger
+      .settle({
+        ...receipt,
+        cause: { ...cause, excerpt: 'usage limit reached' },
+      })
+      .ok,
+    true,
+    'same duplicate receipt is idempotent',
+  );
+  assert.equal(
+    ledger.settle({ ...receipt, cause: { ...cause, classification: 'usage-unknown' as const } }).ok,
+    false,
+  );
+  const replay = createBudgetLedger({ caps, clock: () => 100, events, persist() {} });
+  assert.equal(replay.receipts()[0]?.cause?.classification, 'usage-limit');
+  assert.equal(replay.receipts()[0]?.cause?.httpStatus, 429);
+  assert.equal(replay.receipts()[0]?.cause?.errorClass, 'provider-usage-limit');
+});
+
 test('an interactive chat keeps going after an uncertain dispatch, charged at its reservation', () => {
   const ledger = createBudgetLedger({ caps, executionMode: 'interactive', clock: () => 0, persist() {} });
   assert.equal(ledger.beginOperation('turn-1').ok, true);

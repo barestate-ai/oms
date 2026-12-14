@@ -34,6 +34,7 @@ import {
   type BudgetLedgerSnapshot,
   type BudgetLedgerEvent,
   type ExecutionMode,
+  type UsageReceipt,
 } from '@oms/core';
 
 import {
@@ -46,6 +47,7 @@ import {
   describeRejection,
   describeTransient,
   isRejectionStatus,
+  scrubProviderCause,
   providerName,
 } from './provider-rejection.ts';
 import {
@@ -390,7 +392,17 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       output.push({ type: 'error', reason: aborted ? 'aborted' : 'error', error: message });
       output.end();
     };
-    const uncertain = (): boolean => {
+    const receiptCause = (
+      classification: 'usage-limit' | 'usage-unknown',
+      errorClass: string,
+      text?: string,
+    ): UsageReceipt['cause'] => ({
+      classification,
+      ...(responseStatus === undefined ? {} : { httpStatus: responseStatus }),
+      errorClass: errorClass.slice(0, 80),
+      ...(scrubProviderCause(text) ? { excerpt: scrubProviderCause(text) } : {}),
+    });
+    const uncertain = (cause?: UsageReceipt['cause']): boolean => {
       if (!dispatchId || settled) return false;
       settled = true;
       // A failure before the single metered request proves nothing reached an API provider,
@@ -403,6 +415,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         outcome: sent ? 'uncertain' : 'not_dispatched',
         tokens: sent ? null : 0,
         spendMicroUsd: sent ? null : 0,
+        ...(sent ? { cause: cause ?? receiptCause('usage-unknown', 'unspecified') } : {}),
       });
       return !sent;
     };
@@ -422,6 +435,17 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       !controller.signal.aborted &&
       !!cause &&
       (isRetryableAssistantError({ stopReason: 'error', errorMessage: cause } as AssistantMessage) || bare(cause));
+    const quotaError = (cause: string | undefined): boolean =>
+      !!cause &&
+      /(?:usage.?limit|hit\b[^.\n]*\blimit|quota|insufficient_quota|out of budget|billing|payment|credit)/i.test(
+        cause,
+      );
+    const quotaOrAuth = (cause: string | undefined): boolean =>
+      quotaError(cause) ||
+      (!!cause &&
+        /(?:auth|unauthorized|forbidden|invalid[^\n]*(?:api.?key|token|sign.?in)|(?:api.?key|token|sign.?in)[^\n]*invalid|\b(?:401|403)\b)/i.test(
+          cause,
+        ));
     const settleAtBound = (): boolean => {
       if (!dispatchId || settled || !reserved) return false;
       const receipt = config.ledger.settle({ dispatchId, receiptId: randomUUID(), outcome: 'known', ...reserved });
@@ -493,12 +517,13 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       settled = true;
       return true;
     };
-    const interrupted = (cause: string | undefined): boolean => {
-      if (!transient(cause)) return false;
+    const interrupted = (cause: string | undefined, retryable = true): boolean => {
+      if (!transient(cause) || quotaOrAuth(cause)) return false;
       if (!(reachedProvider() ? settleAtBound() : releaseUndispatched())) return false;
-      failed(describeTransient(model.provider, cause));
+      failed(retryable ? describeTransient(model.provider, cause) : describeFailure(model.provider));
       return true;
     };
+    let producedOutput = false;
     let capRefused = false;
     // The provider answered 4xx before streaming anything: it did no work, so nothing was charged.
     let rejection: string | undefined;
@@ -551,6 +576,21 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       return true;
     };
     const releaseClaudeSignIn = (): boolean => releaseNotDispatched(describeClaudeCodeSignIn(model.provider));
+    const pipeRetry = async (settledObserved: boolean): Promise<boolean> => {
+      if (retries <= 0 || controller.signal.aborted || !(settledObserved || settleAtBound())) return false;
+      reportOutcome('error');
+      reportModelUsage = undefined;
+      await delay(3_000, undefined, { signal: controller.signal });
+      const retry = streamAttempt(
+        selectedModel,
+        context,
+        { ...options, signal: controller.signal },
+        retries - 1,
+      );
+      for await (const next of retry) output.push(next);
+      output.end();
+      return true;
+    };
     const run = async (): Promise<void> => {
       let onAbort: (() => void) | undefined;
       try {
@@ -805,6 +845,15 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           const next = await Promise.race([iterator.next(), aborted]);
           if (next.done) break;
           const event = next.value;
+          if (
+            event.type === 'text_delta' ||
+            event.type === 'thinking_delta' ||
+            event.type === 'toolcall_delta' ||
+            event.type === 'text_end' ||
+            event.type === 'thinking_end' ||
+            event.type === 'toolcall_end'
+          )
+            producedOutput = true;
           if (event.type === 'error') {
             // The native transport bypasses the metered fetch and classifies its own startup refusals.
             if (isClaudeCodeModel(model)) {
@@ -843,22 +892,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               event.error.rawStopReason === CLAUDE_CODE_EMPTY_RESPONSE &&
               event.reason !== 'aborted' &&
               !controller.signal.aborted &&
-              retries > 0 &&
-              (observedSettled || settleAtBound())
+              await pipeRetry(observedSettled)
             ) {
               // Charge the failed attempt at the usage its provider reported — or its full bound
               // when no receipt exists — then admit the retry against the remaining budget.
-              reportOutcome('error');
-              reportModelUsage = undefined;
-              await delay(3_000, undefined, { signal: controller.signal });
-              const retry = streamAttempt(
-                selectedModel,
-                context,
-                { ...options, signal: controller.signal },
-                retries - 1,
-              );
-              for await (const next of retry) output.push(next);
-              output.end();
               return;
             }
             // Refusals the native transport already classified get their own outcomes, not the generic broke-off text.
@@ -877,7 +914,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               )
                 return;
               if (base === CLAUDE_CODE_AUTH) {
-                uncertain();
+                uncertain(receiptCause('usage-unknown', 'claude-code-auth', detail));
                 failed(describeClaudeCodeAuth(model.provider, interruptedBatch));
                 return;
               }
@@ -888,7 +925,13 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 return;
               }
               if (base === CLAUDE_CODE_LIMIT || base === CLAUDE_CODE_RATE_LIMIT) {
-                uncertain();
+                uncertain(
+                  receiptCause(
+                    base === CLAUDE_CODE_LIMIT ? 'usage-limit' : 'usage-unknown',
+                    base === CLAUDE_CODE_LIMIT ? 'claude-code-limit' : 'claude-code-rate-limit',
+                    detail,
+                  ),
+                );
                 failed(
                   base === CLAUDE_CODE_LIMIT
                     ? describeClaudeCodeLimit(model.provider, detail, interruptedBatch)
@@ -897,24 +940,26 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 return;
               }
             }
-            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
             if (
-              model.provider === 'openai-codex' &&
-              /(?:hit\b[^.\n]*\busage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
-                errorMessage ?? '',
-              )
-            ) {
-              uncertain();
+              !isClaudeCodeModel(model) &&
+              event.reason !== 'aborted' &&
+              interrupted(errorMessage, !producedOutput)
+            )
+              return;
+            const tinkerQuota = responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model);
+            if (tinkerQuota) {
+              uncertain(receiptCause('usage-limit', 'provider-usage-limit', errorMessage));
+              failed('Tinker usage limit was reached. Try again after the limit resets.');
+              return;
+            }
+            if (quotaError(errorMessage)) {
+              uncertain(receiptCause('usage-limit', 'provider-usage-limit', errorMessage));
               failed(
                 `${providerName(model.provider)}'s usage limit was reached. It is counted at its maximum cost. Send your message again after the limit resets.`,
               );
               return;
             }
-            const released = !observedSettled && uncertain();
-            if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
-              failed('Tinker usage limit was reached. Try again after the limit resets.');
-              return;
-            }
+            const released = !observedSettled && uncertain(receiptCause('usage-unknown', 'provider-error', errorMessage));
             failed(
               observedSettled
                 ? 'The provider request failed after reporting its usage; that usage was counted.'
@@ -932,7 +977,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 ? normalizePiUsage(model, event.message.usage)
                 : null;
             if (!usage) {
-              const released = uncertain();
+              const released = uncertain(receiptCause('usage-unknown', 'missing-final-usage'));
               failed(
                 released
                   ? 'Provider finished without trustworthy usage, but no request reached it; the reservation was released.'
@@ -959,7 +1004,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               },
             });
             if (!receipt.ok) {
-              uncertain();
+              uncertain(receiptCause('usage-unknown', 'receipt-persist-failure'));
               failed(
                 'Budget receipt could not be durably recorded; usage is unknown. Reopen and reconcile the journal.',
               );
@@ -973,8 +1018,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           }
           output.push({ ...event, partial: cleanMessage(event.partial) });
         }
-        if (!isClaudeCodeModel(model) && interrupted('stream disconnected before completion')) return;
-        const released = uncertain();
+        if (!isClaudeCodeModel(model) && interrupted('stream disconnected before completion', !producedOutput)) return;
+        const released = uncertain(receiptCause('usage-unknown', 'stream-ended-without-receipt'));
         failed(
           released
             ? 'Provider stream ended before any request was sent; the reservation was released.'
@@ -986,9 +1031,20 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           return;
         }
         if (releaseUnsent() || releaseRejected()) return;
-        if (!isClaudeCodeModel(model) && dispatched && interrupted(error instanceof Error ? error.message : undefined))
+        const catchCause = error instanceof Error ? error.message : undefined;
+        if (
+          !isClaudeCodeModel(model) &&
+          dispatched &&
+          interrupted(catchCause, !producedOutput)
+        )
           return;
-        const released = uncertain();
+        const released = uncertain(
+          receiptCause(
+            'usage-unknown',
+            error instanceof Error ? error.name : 'Error',
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
         failed(
           dispatched
             ? released
@@ -1116,6 +1172,7 @@ export function openBudgetJournal(options: BudgetJournalOptions): BudgetJournal 
         outcome: 'uncertain',
         tokens: null,
         spendMicroUsd: null,
+        cause: { classification: 'usage-unknown', errorClass: 'process-restart' },
       });
       if (!result.ok) throw new Error('recovery receipt failed');
     }

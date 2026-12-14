@@ -178,6 +178,8 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           assert.ok(record.heldMicroUsd > 0);
           assert.equal(record.dispatches[0]?.usage, null);
           assert.equal(record.dispatches[0]?.settledMicroUsd, null);
+          assert.equal(record.dispatches[0]?.cause?.classification, 'usage-unknown');
+          assert.equal(record.dispatches[0]?.cause?.errorClass, 'missing-final-usage');
         }
         assert.throws(() => parseRunRecord({ ...raw, wallMs: -1 }));
         assert.throws(() => parseRunRecord({ ...raw, unexpected: true }));

@@ -81,6 +81,17 @@ export const RunRecordSchema = Type.Object(
             ),
             Type.Null(),
           ]),
+          cause: Type.Optional(
+            Type.Object(
+              {
+                classification: Type.Union([Type.Literal('usage-limit'), Type.Literal('usage-unknown')]),
+                httpStatus: Type.Optional(count),
+                errorClass: Type.Optional(Type.String({ maxLength: 80 })),
+                excerpt: Type.Optional(Type.String({ maxLength: 200 })),
+              },
+              object,
+            ),
+          ),
         },
         object,
       ),

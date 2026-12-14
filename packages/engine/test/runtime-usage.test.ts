@@ -287,6 +287,10 @@ test('a Codex subscription quota failure is named as a usage limit, not a generi
   assert.match(result.errorMessage!, /counted at its maximum cost/);
   assert.ok(!/broke off/.test(result.errorMessage!));
   assert.equal(f.ledger.snapshot().accounting, 'unknown');
+  const receipt = f.ledger.receipts().at(-1);
+  assert.equal(receipt?.cause?.classification, 'usage-limit');
+  assert.equal(receipt?.cause?.errorClass, 'provider-usage-limit');
+  assert.match(receipt?.cause?.excerpt ?? '', /hit your ChatGPT usage limit/);
 });
 
 const nativeClaude: Model<Api> = {
@@ -573,6 +577,11 @@ test('partial provider error preserves the reservation and hides raw diagnostics
   assert.ok(!JSON.stringify(first).includes('secret-token-provider-body'));
   assert.equal(f.ledger.snapshot().accounting, 'unknown');
   assert.equal(f.ledger.snapshot().used.tokens, 1050);
+  const receipt = f.ledger.receipts().at(-1);
+  assert.equal(receipt?.cause?.classification, 'usage-unknown');
+  assert.equal(receipt?.cause?.errorClass, 'provider-error');
+  assert.equal(receipt?.cause?.excerpt, '[redacted]');
+  assert.ok(!JSON.stringify(receipt).includes('secret-token-provider-body'));
   assert.equal((await consume(f.stream)).result.stopReason, 'error');
   assert.equal(calls, 1);
 });
@@ -714,6 +723,8 @@ test('crashed pending dispatch is replayed as unknown and cannot be admitted aga
     first.close();
     const recovered = openBudgetJournal({ path: f.path, caps, clock: Date.now });
     assert.equal(recovered.ledger.snapshot().accounting, 'unknown');
+    assert.equal(recovered.ledger.receipts().at(-1)?.cause?.errorClass, 'process-restart');
+    assert.ok(readFileSync(f.path, 'utf8').includes('process-restart'));
     assert.equal(recovered.ledger.snapshot().used.spendMicroUsd, 200);
     assert.equal(
       recovered.ledger.reserve({
@@ -1445,7 +1456,7 @@ test('a dropped stream is settled at its reserved bound, then the next attempt i
   assert.ok(snapshot.used.spendMicroUsd > bound.spendMicroUsd);
 });
 
-test('transient causes (including after partial output) are settled at their bound; the stream ending silently too', async () => {
+test('zero-output transient causes are retryable at their bound; partial-output ones are not', async () => {
   const causes = [
     'terminated',
     'read ECONNRESET: socket hang up',
@@ -1454,13 +1465,22 @@ test('transient causes (including after partial output) are settled at their bou
     'fetch failed',
     '{"detail":"Bad Request"}',
   ];
+  const bound = modelReservationBound(model, 50)!;
   for (const cause of causes) {
-    const f = fixture(erroring(cause, 2));
-    assert.ok(isRetryableAssistantError((await consume(f.stream)).result), cause);
-    assert.equal(f.ledger.snapshot().accounting, 'known', cause);
+    const zero = fixture(erroring(cause));
+    const zeroResult = (await consume(zero.stream)).result;
+    assert.ok(isRetryableAssistantError(zeroResult), cause);
+    assert.equal(zero.ledger.snapshot().accounting, 'known', cause);
+    assert.equal(zero.ledger.snapshot().used.tokens, bound.tokens, cause);
+
+    const partial = fixture(erroring(cause, 2));
+    const partialResult = (await consume(partial.stream)).result;
+    assert.ok(!isRetryableAssistantError(partialResult), cause);
+    assert.equal(partial.ledger.snapshot().accounting, 'known', cause);
+    assert.equal(partial.ledger.snapshot().used.tokens, bound.tokens, cause);
   }
   let forgotten = 0;
-  const bare = fixture(erroring('{"detail":"Bad Request"}', 2), caps, () => {
+  const bare = fixture(erroring('{"detail":"Bad Request"}'), caps, () => {
     forgotten++;
   });
   assert.ok(isRetryableAssistantError((await consume(bare.stream)).result));
@@ -1473,7 +1493,21 @@ test('transient causes (including after partial output) are settled at their bou
   });
   assert.ok(isRetryableAssistantError((await consume(silent.stream)).result));
   assert.equal(silent.ledger.snapshot().accounting, 'known');
-  assert.equal(silent.ledger.snapshot().used.tokens, modelReservationBound(model, 50)!.tokens);
+  assert.equal(silent.ledger.snapshot().used.tokens, bound.tokens);
+});
+
+test('quota or auth words inside transient-shaped zero-output failures never become retries', async () => {
+  for (const [cause, classification] of [
+    ['503 quota exhausted', 'usage-limit'],
+    ['503 authorization expired', 'usage-unknown'],
+  ] as const) {
+    const f = fixture(erroring(cause));
+    const { result } = await consume(f.stream);
+    assert.ok(!isRetryableAssistantError(result), cause);
+    assert.equal(f.ledger.snapshot().accounting, 'unknown', cause);
+    const receipt = f.ledger.receipts().at(-1);
+    assert.equal(receipt?.cause?.classification, classification, cause);
+  }
 });
 
 test('retries are capped by the retry budget: every failed attempt stays charged at its bound', async () => {

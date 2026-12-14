@@ -283,6 +283,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         settledMicroUsd:
           receipt?.outcome === 'known' || receipt?.outcome === 'not_dispatched' ? receipt.spendMicroUsd : null,
         usage: receipt?.usage ?? null,
+        ...(receipt?.cause ? { cause: receipt.cause } : {}),
       };
     });
     const items = itemStates(harness);
