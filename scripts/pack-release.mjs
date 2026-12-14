@@ -47,6 +47,7 @@ function copySource(path) {
       module: ts.ModuleKind.ESNext,
       rewriteRelativeImportExtensions: true,
       verbatimModuleSyntax: true,
+      removeComments: true,
     },
     reportDiagnostics: true,
   });
