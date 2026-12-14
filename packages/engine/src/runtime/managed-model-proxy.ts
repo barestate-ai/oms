@@ -11,6 +11,15 @@ import {
 
 const SESSION_CAPS = { tokens: 10_000_000_000, spendMicroUsd: 10_000_000_000 };
 
+class ManagedDispatchError extends Error {
+  readonly observedUsage?: AssistantMessage['usage'];
+
+  constructor(message: string, observedUsage?: AssistantMessage['usage']) {
+    super(message);
+    this.observedUsage = observedUsage;
+  }
+}
+
 export interface ManagedModelProxy {
   baseUrl: string;
   token: string;
@@ -30,6 +39,21 @@ interface UsageTotals {
   cacheWrite: number;
   tokens: number;
   spendMicroUsd: number;
+}
+
+function zeroUsageTotals(): UsageTotals {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0, spendMicroUsd: 0 };
+}
+
+function addUsageTotals(left: UsageTotals, right: UsageTotals): UsageTotals {
+  return {
+    input: left.input + right.input,
+    output: left.output + right.output,
+    cacheRead: left.cacheRead + right.cacheRead,
+    cacheWrite: left.cacheWrite + right.cacheWrite,
+    tokens: left.tokens + right.tokens,
+    spendMicroUsd: left.spendMicroUsd + right.spendMicroUsd,
+  };
 }
 
 function integer(value: unknown): value is number {
@@ -253,6 +277,8 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       outputCap: number;
       attempt: number;
       additionalUsage?: UsageTotals;
+      /** Prior control-plane usage to disclose when this phase fails after a receipt. */
+      failureUsage?: UsageTotals;
       thinkingLevel?: string;
     },
     signal: AbortSignal | undefined,
@@ -277,14 +303,20 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     let terminal: AssistantMessage | undefined;
     let failure = '';
     let receipt: { tokens: number; spendMicroUsd: number } | undefined;
+    let receiptTotals: UsageTotals | undefined;
+    let receiptOutcome: string | undefined;
+    let failureObservedUsage: AssistantMessage['usage'] | undefined;
     for await (const envelope of envelopes(response)) {
       if (envelope.type === 'receipt') {
-        const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown };
-        if (!integer(value.tokens) || !integer(value.spendMicroUsd)) {
+        const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown; outcome?: unknown };
+        const usage = receiptUsage(envelope.receipt);
+        if (!integer(value.tokens) || !integer(value.spendMicroUsd) || !usage) {
           failure = 'Managed inference returned untrustworthy usage';
           continue;
         }
         receipt = { tokens: value.tokens, spendMicroUsd: value.spendMicroUsd };
+        receiptTotals = usage;
+        receiptOutcome = typeof value.outcome === 'string' ? value.outcome : undefined;
         continue;
       }
       if (envelope.type !== 'event') continue;
@@ -323,12 +355,32 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           },
         };
       }
+      if (event.type === 'error' && receiptOutcome === 'known' && receiptTotals) {
+        const prior = input.additionalUsage ?? input.failureUsage ?? zeroUsageTotals();
+        const combined = addUsageTotals(prior, receiptTotals);
+        const usage = {
+          ...event.error.usage,
+          input: combined.input,
+          output: combined.output,
+          cacheRead: combined.cacheRead,
+          cacheWrite: combined.cacheWrite,
+          totalTokens: combined.tokens,
+          exactTokens: combined.tokens,
+          exactSpendMicroUsd: combined.spendMicroUsd,
+        } as typeof event.error.usage & { exactTokens: number; exactSpendMicroUsd: number };
+        event = { ...event, error: { ...event.error, usage } };
+        (event.error as AssistantMessage & { observedUsage?: typeof usage }).observedUsage = usage;
+      }
       emit?.(event);
       if (event.type === 'done') terminal = event.message;
-      if (event.type === 'error') failure = event.error.errorMessage || 'Managed inference failed';
+      if (event.type === 'error') {
+        failure = event.error.errorMessage || 'Managed inference failed';
+        failureObservedUsage = (event.error as AssistantMessage & { observedUsage?: AssistantMessage['usage'] })
+          .observedUsage;
+      }
     }
     if (terminal && receipt) return terminal;
-    throw new Error(failure || 'Managed inference ended without a terminal event');
+    throw new ManagedDispatchError(failure || 'Managed inference ended without a terminal event', failureObservedUsage);
   }
 
   return function streamManaged(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
@@ -372,6 +424,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
             context: advisoryContext(context),
             outputCap: Math.min(outputCap, 4096),
             attempt: ++attempt,
+            failureUsage: { ...additionalUsage },
             ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
           },
           signal,
@@ -421,10 +474,15 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         (event) => output.push(event),
       );
     })().catch((error) => {
+      const terminal = errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed');
+      if (error instanceof ManagedDispatchError && error.observedUsage) {
+        (terminal as AssistantMessage & { observedUsage?: AssistantMessage['usage'] }).observedUsage =
+          error.observedUsage;
+      }
       output.push({
         type: 'error',
         reason: signalReason(options?.signal),
-        error: errorMessage(model, error instanceof Error ? error.message : 'Managed inference failed'),
+        error: terminal,
       });
     });
     return output;
