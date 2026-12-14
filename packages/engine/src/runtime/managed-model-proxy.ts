@@ -32,6 +32,21 @@ interface UsageTotals {
   spendMicroUsd: number;
 }
 
+function zeroUsageTotals(): UsageTotals {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0, spendMicroUsd: 0 };
+}
+
+function addUsageTotals(left: UsageTotals, right: UsageTotals): UsageTotals {
+  return {
+    input: left.input + right.input,
+    output: left.output + right.output,
+    cacheRead: left.cacheRead + right.cacheRead,
+    cacheWrite: left.cacheWrite + right.cacheWrite,
+    tokens: left.tokens + right.tokens,
+    spendMicroUsd: left.spendMicroUsd + right.spendMicroUsd,
+  };
+}
+
 function integer(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -253,6 +268,8 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       outputCap: number;
       attempt: number;
       additionalUsage?: UsageTotals;
+      /** Prior control-plane usage to disclose when this phase fails after a receipt. */
+      failureUsage?: UsageTotals;
       thinkingLevel?: string;
     },
     signal: AbortSignal | undefined,
@@ -277,14 +294,19 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     let terminal: AssistantMessage | undefined;
     let failure = '';
     let receipt: { tokens: number; spendMicroUsd: number } | undefined;
+    let receiptTotals: UsageTotals | undefined;
+    let receiptOutcome: string | undefined;
     for await (const envelope of envelopes(response)) {
       if (envelope.type === 'receipt') {
-        const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown };
-        if (!integer(value.tokens) || !integer(value.spendMicroUsd)) {
+        const value = envelope.receipt as { tokens?: unknown; spendMicroUsd?: unknown; outcome?: unknown };
+        const usage = receiptUsage(envelope.receipt);
+        if (!integer(value.tokens) || !integer(value.spendMicroUsd) || !usage) {
           failure = 'Managed inference returned untrustworthy usage';
           continue;
         }
         receipt = { tokens: value.tokens, spendMicroUsd: value.spendMicroUsd };
+        receiptTotals = usage;
+        receiptOutcome = typeof value.outcome === 'string' ? value.outcome : undefined;
         continue;
       }
       if (envelope.type !== 'event') continue;
@@ -322,6 +344,22 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
             } as typeof event.message.usage,
           },
         };
+      }
+      if (event.type === 'error' && receiptOutcome === 'known' && receiptTotals) {
+        const prior = input.additionalUsage ?? input.failureUsage ?? zeroUsageTotals();
+        const combined = addUsageTotals(prior, receiptTotals);
+        const usage = {
+          ...event.error.usage,
+          input: combined.input,
+          output: combined.output,
+          cacheRead: combined.cacheRead,
+          cacheWrite: combined.cacheWrite,
+          totalTokens: combined.tokens,
+          exactTokens: combined.tokens,
+          exactSpendMicroUsd: combined.spendMicroUsd,
+        } as typeof event.error.usage & { exactTokens: number; exactSpendMicroUsd: number };
+        event = { ...event, error: { ...event.error, usage } };
+        (event.error as AssistantMessage & { observedUsage?: typeof usage }).observedUsage = usage;
       }
       emit?.(event);
       if (event.type === 'done') terminal = event.message;
@@ -372,6 +410,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
             context: advisoryContext(context),
             outputCap: Math.min(outputCap, 4096),
             attempt: ++attempt,
+            failureUsage: { ...additionalUsage },
             ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
           },
           signal,

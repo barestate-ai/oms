@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fauxAssistantMessage, type Api, type Model } from '@earendil-works/pi-ai';
 import { managedProxyStream } from '../src/runtime/managed-model-proxy.ts';
+import { createMeteredStream } from '../src/runtime/usage.ts';
+import { createBudgetLedger } from '@oms/core';
+import { createDispatchAllocator } from '@oms/core/dispatch';
+import { normalizeContext } from '@earendil-works/pi-ai';
+
 
 const model = {
   api: 'openai-responses',
@@ -113,4 +118,86 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   const workerMessages = calls[4]?.body.context.messages;
   assert.equal(workerMessages.at(-1).role, 'system');
   assert.match(workerMessages.at(-1).content, /small migration plan/);
+});
+
+
+test('managed zero-use rejection carries control-plane usage into local budget accounting', async () => {
+  const meteredModel = {
+    ...model,
+    name: 'GPT-6.1 Sol',
+    baseUrl: 'https://api.openai.com/v1',
+    input: ['text'],
+    reasoning: false,
+    contextWindow: 272_000,
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  } as Model<Api>;
+  const transport: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (url.endsWith('/api/models')) {
+      return Response.json({ policyVersion: 'test-policy', profiles: ['oms-auto'] });
+    }
+    if (url.endsWith('/api/managed/sessions')) {
+      return Response.json({
+        sessionId: 'managed-session',
+        expiresAt: Date.now() + 60_000,
+        sessionCaps: body.sessionCaps,
+        policyVersion: body.policyVersion,
+      });
+    }
+    if (url.endsWith('/api/managed/routes')) {
+      return Response.json({
+        routeId: 'route-1',
+        decision: { pool: 'flash', taskKind: 'execution', workerKey: 'deepseek-flash', plannerKey: 'none', confidence: 1, provisional: false },
+        routerReceipt: { role: 'router', tokens: 0, spendMicroUsd: 30, inputTokens: 3, outputTokens: 0 },
+      });
+    }
+    if (url.endsWith('/api/managed/dispatches')) {
+      const providerError = fauxAssistantMessage('');
+      return sse([
+        { version: 1, type: 'receipt', receipt: { outcome: 'known', tokens: 0, spendMicroUsd: 0 } },
+        {
+          version: 1,
+          type: 'event',
+          event: {
+            type: 'error',
+            reason: 'error',
+            error: {
+              ...providerError,
+              content: [],
+              stopReason: 'error',
+              errorMessage: 'Provider reported zero usage for this rejected request.',
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            },
+          },
+        },
+        { version: 1, type: 'done' },
+      ]);
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const ledger = createBudgetLedger({
+    caps: { tokens: 100_000, spendMicroUsd: 1_000_000, wallClockMs: 60_000 },
+    clock: Date.now,
+    persist() {},
+  });
+  const stream = createMeteredStream({
+    ledger,
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 128,
+    logicalTurnId: () => 'managed-zero-turn',
+    streamFunction: managedProxyStream({ baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport }, 1234),
+  });
+  const source = await stream(
+    meteredModel,
+    normalizeContext({ messages: [{ role: 'user', content: 'Work', timestamp: 0 }] }),
+    { maxTokens: 128 },
+  );
+  const result = await source.result();
+
+  assert.equal(result.stopReason, 'error');
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 3);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
 });
