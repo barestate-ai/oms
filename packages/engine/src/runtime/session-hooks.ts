@@ -127,7 +127,7 @@ if (wireError) {
         {
           encoding: 'base64',
           sigVerify: false,
-          replaceRecentBlockhash: true,
+          replaceRecentBlockhash: false,
           commitment: 'processed',
         },
       ],

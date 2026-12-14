@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +18,11 @@ import {
 } from '../src/runtime/benchmark-action.ts';
 import { hostBackend } from '../src/runtime/execution-backend.ts';
 import { assertBenchmarkPaceCommand, createSandboxTools } from '../src/runtime/sandbox-tools.ts';
-import { VALIDATE_TRANSACTION_WIRE_SCRIPT, createSessionHooks } from '../src/runtime/session-hooks.ts';
+import {
+  SIMULATE_TRANSACTION_SCRIPT,
+  VALIDATE_TRANSACTION_WIRE_SCRIPT,
+  createSessionHooks,
+} from '../src/runtime/session-hooks.ts';
 import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
@@ -352,6 +359,47 @@ test('strict transaction wire validation accepts valid bytes and rejects malform
   ]);
   assert.equal(validate(v0), null);
   assert.equal(validate(Buffer.concat([v0, Buffer.alloc(1)])), 'trailing bytes after the transaction');
+});
+
+test('simulation checks the transaction with its exact blockhash and disabled signature verification', async () => {
+  const requests: unknown[] = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      requests.push(JSON.parse(body));
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: { err: null, logs: [], unitsConsumed: 1 } } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.equal(typeof address, 'object');
+  const raw = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.alloc(64),
+    Buffer.from([0x80, 1, 0, 0, 1]),
+    Buffer.alloc(32),
+    Buffer.alloc(32),
+    Buffer.from([0, 1]),
+    Buffer.alloc(32),
+    Buffer.from([1, 0, 1, 0]),
+  ]).toString('base64');
+  try {
+    const port = (address as { port: number }).port;
+    const { stdout } = await promisify(execFile)('node', ['-e', SIMULATE_TRANSACTION_SCRIPT, raw], {
+      env: { ...process.env, SOLANA_RPC_URL: `http://127.0.0.1:${port}` },
+    });
+    assert.deepEqual(JSON.parse(stdout), { err: null, logs: [], unitsConsumed: 1 });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  assert.equal(requests.length, 1);
+  const [transaction, options] = (requests[0] as { params: [string, Record<string, unknown>] }).params;
+  assert.equal(transaction, raw);
+  assert.equal(options.sigVerify, false);
+  assert.equal(options.replaceRecentBlockhash, false);
 });
 
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
