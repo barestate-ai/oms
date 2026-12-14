@@ -2,6 +2,8 @@ import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
 
+export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
+
 /** Exact measured-action reply shape emitted by the benchmark workspace's submit-tx helper. */
 export interface MeasuredSubmitResult {
   ok: boolean;
@@ -146,7 +148,7 @@ export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): 
   const scoreboard = createBenchmarkScoreboard();
   return (pi) => {
     pi.registerTool({
-      name: 'measured_submit_tx',
+      name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
         'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it executes the same helper, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',

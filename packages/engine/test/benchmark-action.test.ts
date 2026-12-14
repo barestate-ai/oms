@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
+  MEASURED_SUBMIT_TOOL,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
@@ -9,6 +10,7 @@ import {
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
 import { createSessionHooks } from '../src/runtime/session-hooks.ts';
+import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import type { SessionTools } from '../src/runtime/session-tools.ts';
@@ -144,6 +146,12 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
   assert.match(text, /Measured-action scoreboard:/);
   assert.match(text, /governance 1\/1 new-pairs\/action/);
+});
+
+test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {
+  assert.ok(sessionToolNames(false, undefined, 'task', true).includes(MEASURED_SUBMIT_TOOL));
+  assert.ok(!sessionToolNames(false, undefined, 'task', false).includes(MEASURED_SUBMIT_TOOL));
+  assert.ok(!sessionToolNames(false, undefined, 'chat', true).includes(MEASURED_SUBMIT_TOOL));
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {

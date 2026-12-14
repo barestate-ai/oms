@@ -22,6 +22,7 @@ import {
 } from './claude-code.ts';
 import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
+import { MEASURED_SUBMIT_TOOL } from './benchmark-action.ts';
 import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
@@ -40,6 +41,7 @@ export function sessionToolNames(
   buildProfile: boolean | undefined,
   outputMode: string | undefined,
   kind: 'task' | 'chat' = 'task',
+  benchmark = false,
 ): string[] {
   return [
     'read',
@@ -47,6 +49,7 @@ export function sessionToolNames(
     'write',
     'bash',
     ...(kind === 'task' ? ['propose_done', 'task_status'] : []),
+    ...(kind === 'task' && benchmark ? [MEASURED_SUBMIT_TOOL] : []),
     'toolchain_check',
     RAW_OUTPUT_TOOL,
     PROGRAM_REFERENCE_TOOL,
@@ -223,7 +226,12 @@ export async function createSessionModel(
     resourceLoader,
     noTools: 'builtin',
     tools: [
-      ...sessionToolNames(environment.buildProfile, options.outputMode, env.contract ? 'task' : 'chat'),
+      ...sessionToolNames(
+        environment.buildProfile,
+        options.outputMode,
+        env.contract ? 'task' : 'chat',
+        options.cappedWorkRules === 'benchmark',
+      ),
       ...KNOWLEDGE_TOOL_NAMES,
       ...(tools.web?.toolNames ?? []),
       ...(env.contract ? [] : [AGENT_TOOL]),
