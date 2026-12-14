@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MEASURED_SUBMIT_TOOL,
-  benchmarkPaceGate,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
@@ -50,16 +49,9 @@ test('the benchmark scoreboard keeps exact new-pair gain by family and starts in
     now,
   );
   const text = benchmarkScoreboardText(board, now);
-  assert.match(
-    text,
-    /actions are not ahead of the clock \(0.1 vs 2.5 submissions\/minute needed\); do not slow sending/,
-  );
+  assert.match(text, /time would run out before submissions \(29400s of work in 1200s\); send what is verified/);
   assert.match(text, /breadth phase with 1 measured families/);
   assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
-  assert.match(
-    text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
-  );
 });
 
 test('the benchmark scoreboard switches to exploiting the dominant measured family', () => {
@@ -91,7 +83,7 @@ test('the benchmark scoreboard switches to exploiting the dominant measured fami
   assert.match(text, /packed across independent deployments when the task permits/);
 });
 
-test('clock pace is the only brake and only engages when actions outrun time', () => {
+test('the scoreboard reports which cap would run out first without braking', () => {
   const now = 1_000_000;
   const board = createBenchmarkScoreboard(now - 60_000);
   recordMeasuredSubmission(
@@ -103,33 +95,9 @@ test('clock pace is the only brake and only engages when actions outrun time', (
   const text = benchmarkScoreboardText(board, now);
   assert.match(
     text,
-    /actions are ahead of the clock \(25 vs 0.9 submissions\/minute needed\); slow only the submission cadence/,
+    /submissions would run out before time \(60s of work in 1740s\); spend time preparing fuller actions/,
   );
-  assert.match(text, /use the gap to simulate independent work/);
-  assert.doesNotMatch(text, /wait for a better/);
-});
-
-test('the pace gate delays only a too-soon measured submission while consumption outruns the remaining budget', () => {
-  const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 60_000);
-  for (const submissions of [1, 2, 3])
-    recordMeasuredSubmission(board, 'compute-budget', submitResult(submissions, 50 - submissions, 1740, []), now);
-  const gate = benchmarkPaceGate(board, now + 10_000);
-  assert.ok(gate);
-  assert.equal(gate.retryAfterSeconds, 27);
-  assert.ok(gate.historicalRate > gate.requiredRate);
-
-  const barelyAhead = createBenchmarkScoreboard(now - 600_000);
-  recordMeasuredSubmission(barelyAhead, 'spl-token', submitResult(20, 30, 948, []), now);
-  const barely = benchmarkPaceGate(barelyAhead, now);
-  assert.ok(barely);
-  assert.equal(barely.retryAfterSeconds, 20);
-  assert.ok(benchmarkPaceGate(barelyAhead, now + 19_000));
-  assert.equal(benchmarkPaceGate(barelyAhead, now + 20_000), undefined);
-
-  const calm = createBenchmarkScoreboard(now - 600_000);
-  recordMeasuredSubmission(calm, 'spl-token', submitResult(1, 49, 1200, []), now);
-  assert.equal(benchmarkPaceGate(calm, now + 1_000), undefined);
+  assert.doesNotMatch(text, /pace-gate|retryAfterSeconds|wait for a better/);
 });
 
 test('benchmark bash commands cannot be one long idle sleep', () => {
@@ -227,7 +195,7 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /governance 1\/1 new-pairs\/action/);
 });
 
-test('measured_submit_tx pace-gates a too-early retry before it consumes budget', async () => {
+test('measured_submit_tx does not mechanically pace-gate an immediate retry', async () => {
   const measured = submitResult(25, 25, 1740, ['ComputeBudget111111111111111111111111111111:0']);
   const calls: string[] = [];
   const hooks = createSessionHooks(
@@ -264,10 +232,9 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
   const tool = registered.get('measured_submit_tx');
   await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
   const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
-  assert.deepEqual(calls, ['./submit-tx AA==']);
-  assert.match(second.content[0].text, /"executed": false/);
-  assert.match(second.content[0].text, /"budgetConsumed": false/);
-  assert.match(second.content[0].text, /do not run a long idle sleep/);
+  assert.deepEqual(calls, ['./submit-tx AA==', './submit-tx AQ==']);
+  assert.match(second.content[0].text, /"ok": true/);
+  assert.doesNotMatch(second.content[0].text, /"executed": false|"budgetConsumed": false|retryAfterSeconds/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {

@@ -139,7 +139,7 @@ test('each Claude guidance block is appended when only the other block is alread
   }
 });
 
-test('benchmark capped-work rules use exact measured-action allocation with clock pace as the only brake', async () => {
+test('benchmark capped-work rules use exact measured-action allocation with r16 prompt pacing', async () => {
   const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
   const text = await start('openai');
   assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
@@ -152,21 +152,14 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   );
   assert.match(text, /Probe breadth across independent ledger families early/);
   assert.match(text, /best measured scorer/);
-  assert.match(text, /Pace only against the clock/);
-  assert.match(text, /never run a long idle sleep/);
-  assert.match(
-    text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
-  );
+  assert.match(text, /Pace by which cap runs out first at the current rate/);
+  assert.match(text, /Never run a long idle sleep/);
   assert.match(text, /record it in the ledger/);
-  assert.match(
-    text,
-    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified/,
-  );
+  assert.match(text, /if actions will, spend time preparing fuller actions; if time will, send what is verified\./);
+  assert.match(text, /one or two items waits for more/);
+  assert.doesNotMatch(text, /pace-gate|outrunning the required remaining rate|Never hold back a verified action/);
   assert.doesNotMatch(text, /gain falls below a floor/);
   assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);
-  assert.doesNotMatch(text, /one or two items waits for more/);
-  assert.doesNotMatch(text, /spend time preparing fuller actions/);
   assert.doesNotMatch(text, /Sweeping one input dimension/);
   assert.doesNotMatch(text, /more than a quarter of the time left/);
 });

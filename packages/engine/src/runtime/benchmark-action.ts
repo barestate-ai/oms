@@ -89,46 +89,6 @@ function effectiveSecondsLeft(scoreboard: BenchmarkScoreboard, nowMs: number): n
   return Math.max(0, scoreboard.secondsLeft - (nowMs - readMs) / 1000);
 }
 
-export interface BenchmarkPaceGate {
-  retryAfterSeconds: number;
-  historicalRate: number;
-  requiredRate: number;
-}
-
-/** The only brake: when measured consumption is outrunning the rate the remaining budget needs, a too-soon retry is paced before it reaches submit-tx. */
-export function benchmarkPaceGate(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): BenchmarkPaceGate | undefined {
-  const { submissionsLeft, lastSubmissionMs } = scoreboard;
-  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
-  if (
-    !scoreboard.actionsUsed ||
-    submissionsLeft === undefined ||
-    submissionsLeft <= 0 ||
-    !secondsLeft ||
-    secondsLeft <= 0
-  )
-    return undefined;
-  const elapsedMinutes = Math.max((nowMs - scoreboard.startedMs) / 60_000, 1 / 60);
-  const historicalRate = scoreboard.actionsUsed / elapsedMinutes;
-  const requiredRate = submissionsLeft / (secondsLeft / 60);
-  if (historicalRate <= requiredRate) return undefined;
-  const intervalMs = (secondsLeft / submissionsLeft) * 1000;
-  const sinceLastMs = lastSubmissionMs === undefined ? intervalMs : nowMs - lastSubmissionMs;
-  if (sinceLastMs >= intervalMs) return undefined;
-  const elapsedMs = Math.max(nowMs - scoreboard.startedMs, 1000);
-  const rateDelayMs =
-    (1000 * scoreboard.actionsUsed * secondsLeft - submissionsLeft * elapsedMs) /
-    (scoreboard.actionsUsed + submissionsLeft);
-  // Remaining seconds keep decaying while the agent prepares. Both acceptance clocks therefore move sooner than
-  // the naive current interval: spacing shortens with the shrinking budget, and the historical rate settles with elapsed time.
-  const spacingDelayMs = (intervalMs - sinceLastMs) / (1 + 1 / submissionsLeft);
-  const delayMs = Math.max(0, Math.min(rateDelayMs, spacingDelayMs));
-  return {
-    retryAfterSeconds: Math.max(1, Math.ceil(delayMs / 1000)),
-    historicalRate,
-    requiredRate,
-  };
-}
-
 const rounded = (value: number) => Math.round(value * 10) / 10;
 
 function rankedFamilies(scoreboard: BenchmarkScoreboard) {
@@ -157,16 +117,15 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
   const historicalRate = actionsUsed / elapsedMinutes;
   const submissionsLeft = scoreboard.submissionsLeft;
   const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
-  const requiredRate =
-    submissionsLeft !== undefined && secondsLeft !== undefined && secondsLeft > 0
-      ? submissionsLeft / (secondsLeft / 60)
+  const secondsToSpendActions =
+    submissionsLeft !== undefined && submissionsLeft > 0 && historicalRate > 0
+      ? (submissionsLeft / historicalRate) * 60
       : undefined;
-  const ahead =
-    submissionsLeft !== undefined && submissionsLeft > 0 && requiredRate !== undefined && historicalRate > requiredRate;
-  const pace = ahead
-    ? `pace: actions are ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate!)} submissions/minute needed); slow only the submission cadence and use the gap to simulate independent work`
-    : requiredRate !== undefined
-      ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
+  const pace =
+    submissionsLeft !== undefined && secondsLeft !== undefined && secondsToSpendActions !== undefined
+      ? secondsToSpendActions < secondsLeft
+        ? `pace: at the current rate submissions would run out before time (${Math.round(secondsToSpendActions)}s of work in ${Math.round(secondsLeft)}s); spend time preparing fuller actions before continuing`
+        : `pace: at the current rate time would run out before submissions (${Math.round(secondsToSpendActions)}s of work in ${Math.round(secondsLeft)}s); send what is verified`
       : 'pace: waiting for the first measured action budget reading';
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
@@ -185,13 +144,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         )
         .join('; ')}`
     : 'families: none measured';
-  return [
-    'Measured-action scoreboard:',
-    pace,
-    allocation,
-    families,
-    'Never hold back a verified action because a fuller or higher-value action might become available.',
-  ].join('\n');
+  return ['Measured-action scoreboard:', pace, allocation, families].join('\n');
 }
 
 /** The trusted executor is the session sandbox, so Docker benches execute the same ./submit-tx inside the task container. */
@@ -221,28 +174,6 @@ export function createMeasuredSubmitExtension(execute: MeasuredSubmitExecutor): 
           throw new Error('family must be a stable lowercase label of at most 80 characters');
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
           throw new Error('transaction must be one base64 transaction');
-        const gate = benchmarkPaceGate(scoreboard);
-        if (gate) {
-          const reply = {
-            executed: false,
-            reason: 'clock-pace',
-            retryAfterSeconds: gate.retryAfterSeconds,
-            budgetConsumed: false,
-            instruction:
-              'This measured submission was not sent. Use the gap for uncapped simulation, construction or analysis of independent work; do not run a long idle sleep.',
-          };
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-              },
-            ],
-            details: undefined,
-          };
-        }
         const run = await execute(params.transaction, signal);
         const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
         let measured: MeasuredSubmitResult;

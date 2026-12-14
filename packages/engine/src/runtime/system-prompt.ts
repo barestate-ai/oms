@@ -202,7 +202,7 @@ export const CLAUDE_CAPPED_WORK = lines(
   ),
 );
 
-/** Benchmark measured-action sessions use exact submit feedback for breadth-versus-exploit allocation, with clock pace as the only brake. */
+/** Benchmark measured-action sessions use exact submit feedback for breadth-versus-exploit allocation, with the prior prompt-level cap pacing policy. */
 export const BENCH_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
@@ -220,10 +220,8 @@ export const BENCH_CAPPED_WORK = lines(
     'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
   ),
   words(
-    '4. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, measured_submit_tx may',
-    'pace-gate a too-early capped call before it consumes budget. Use that gap for uncapped simulation, construction or analysis of',
-    'independent work; never run a long idle sleep. Otherwise do not slow sending. Never hold back a verified action because a fuller',
-    'or higher-value action might become available.',
+    '4. Pace by which cap runs out first at the current rate: if submissions will, spend time preparing fuller simulated actions;',
+    'if time will, send what is verified. Never run a long idle sleep.',
   ),
   words(
     "5. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
@@ -291,9 +289,7 @@ export function omsSystemPrompt(
       'Simulate first, then make each action carry as much verified work as its size and compute limits allow:',
       'merge pending items from different candidates into one action and fill leftover room with the cheapest pending items instead of',
       'sending them alone.',
-      ...(cappedWorkRules === 'standard'
-        ? ['An action that would carry only one or two items waits for more, unless later work depends on it.']
-        : []),
+      'An action that would carry only one or two items waits for more, unless later work depends on it.',
       'Do proven cheap work before speculative extensions; when setup fails, drop its dependents for an independent alternative;',
       'when a size or compute limit is hit, split and repack.',
       ...(cappedWorkRules === 'standard'
@@ -305,12 +301,7 @@ export function omsSystemPrompt(
       'Do not vary data a program does not interpret (memo text, no-op logs).',
       "Follow the task's scoring rules literally.",
       'When actions and time are both capped, work out which will run out first at the current rate and re-check every few actions:',
-      ...(cappedWorkRules === 'standard'
-        ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
-        : [
-            'if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified.',
-            'Never hold back a verified action because a fuller or higher-value action might become available.',
-          ]),
+      'if actions will, spend time preparing fuller actions; if time will, send what is verified.',
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',
       "check the node's health, wait briefly, re-simulate and continue.",
