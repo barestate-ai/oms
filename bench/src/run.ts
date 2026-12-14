@@ -60,6 +60,7 @@ import {
 import { lostSubscriptionAuth, scrubCredentials, stageSubscriptionLogin } from './external.ts';
 import { INKLING_CELL, INKLING_MODEL, isInklingModel } from './inkling.ts';
 import { isClaudeCodeCell, omsCellArgs, runOmsContender, transcriptHitUsageLimit } from './oms-run.ts';
+import { acquireBenchLaunchLock, preserveRunDirEvidence } from './operator-safety.ts';
 
 const IMAGE = 'oms-solbench-harness:1';
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -419,8 +420,7 @@ async function runOne(
   runDir: string,
   o: { maxSubmissions: number; imageId: string },
 ) {
-  if (existsSync(join(runDir, 'paused.json'))) renameSync(runDir, `${runDir}.paused-${Date.now()}`);
-  rmSync(runDir, { recursive: true, force: true });
+  preserveRunDirEvidence(runDir);
   mkdirSync(runDir, { recursive: true });
   const fork = await startFork(join(runDir, 'fork'));
   const servers: Awaited<ReturnType<typeof listenEnv>> = [];
@@ -573,31 +573,36 @@ async function main(argv: string[]): Promise<number> {
   // Development series (names starting with dev) tune on a short budget; every other series is scored on the full one.
   if (!prefix.startsWith('dev') ? maxSubmissions !== MAX_SUBMISSIONS : maxSubmissions > 10)
     throw new Error('scored runs use 50 submissions; dev* runs at most 10');
-  const imageId = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', IMAGE], {
-    encoding: 'utf8',
-  }).trim();
-  for (let runIndex = Number(values.start ?? 0); runIndex < Number(values.runs); runIndex++) {
-    for (const cell of cells) {
-      if (existsSync(join(values['out-root']!, 'STOP'))) {
-        console.log('STOP file present in --out-root: stopping');
-        return 0;
+  const launchLock = acquireBenchLaunchLock(values['out-root']!);
+  try {
+    const imageId = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', IMAGE], {
+      encoding: 'utf8',
+    }).trim();
+    for (let runIndex = Number(values.start ?? 0); runIndex < Number(values.runs); runIndex++) {
+      for (const cell of cells) {
+        if (existsSync(join(values['out-root']!, 'STOP'))) {
+          console.log('STOP file present in --out-root: stopping');
+          return 0;
+        }
+        const runDir = resolve(values['out-root'], `${prefix}-solbh-${cellDir(cell)}-${variant}`, `run-${runIndex}`);
+        if (existsSync(join(runDir, 'result.json'))) continue;
+        const result = await runOne(cell, variant, runIndex, runDir, { maxSubmissions, imageId });
+        console.log(
+          `${new Date().toISOString()} ${cell} ${variant} run ${runIndex}: headline ${result.score.headline} raw ${result.score.raw} ` +
+            `submissions ${result.score.submissions} failed ${result.score.failed} wall ${Math.round(result.wallMs / 1000)}s reason ${result.reason}`,
+        );
+        if (result.reason === 'usage-limit') {
+          console.log('usage limit: paused (the owner reset is never used)');
+          return 3;
+        }
+        if (result.reason === 'infra-no-start')
+          console.log('infra ending before any submission: set aside, rerun this slot');
       }
-      const runDir = resolve(values['out-root'], `${prefix}-solbh-${cellDir(cell)}-${variant}`, `run-${runIndex}`);
-      if (existsSync(join(runDir, 'result.json'))) continue;
-      const result = await runOne(cell, variant, runIndex, runDir, { maxSubmissions, imageId });
-      console.log(
-        `${new Date().toISOString()} ${cell} ${variant} run ${runIndex}: headline ${result.score.headline} raw ${result.score.raw} ` +
-          `submissions ${result.score.submissions} failed ${result.score.failed} wall ${Math.round(result.wallMs / 1000)}s reason ${result.reason}`,
-      );
-      if (result.reason === 'usage-limit') {
-        console.log('usage limit: paused (the owner reset is never used)');
-        return 3;
-      }
-      if (result.reason === 'infra-no-start')
-        console.log('infra ending before any submission: set aside, rerun this slot');
     }
+    return 0;
+  } finally {
+    launchLock.release();
   }
-  return 0;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) process.exitCode = await main(process.argv.slice(2));
