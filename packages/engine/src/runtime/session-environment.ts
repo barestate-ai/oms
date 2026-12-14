@@ -283,6 +283,7 @@ export async function startTaskEnvironment(
     ...context.roots,
     pinFile: task.pinFile,
     runner,
+    ...(options.maxReopen === undefined ? {} : { maxReopen: options.maxReopen }),
     ...(options.disableVerifierCache
       ? {}
       : {

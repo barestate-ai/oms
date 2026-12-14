@@ -123,6 +123,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   maxNoProgressTurns?: number;
   /** Benchmark-only mutable external state: do not reuse verifier evidence keyed only by immutable workspace bytes. */
   disableVerifierCache?: boolean;
+  /** Benchmark runner only: many premature proposals must not permanently block a long-running score task. */
+  maxReopen?: number;
 }
 export interface HarnessVerification {
   itemId: string;

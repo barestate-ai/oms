@@ -72,7 +72,7 @@ function itemStates(harness: HarnessSession | undefined): RunRecord['items'] {
 export const MAX_NO_PROGRESS_TURNS = 3;
 
 export const HEADLESS_INSTRUCTION =
-  'Complete the active trusted task item: implement the change and call propose_done. Only offline verifier evidence can close it.';
+  'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it.';
 
 /** The model's whole starting context: what task_status and TASK.md would return, so it needs neither call to begin. */
 export function buildFirstTurn(parts: { status?: unknown; brief: string; primer?: string }): string {
