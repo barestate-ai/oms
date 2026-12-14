@@ -130,6 +130,7 @@ execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], 
 // npm omits package-lock.json from archives; the verifier reads the lock from the install root.
 cpSync(join(stage, 'package-lock.json'), join(stage, 'npm-shrinkwrap.json'));
 pruneSourceMaps(join(stage, 'node_modules'));
+pruneDeclarations(join(stage, 'node_modules'));
 stripBundledScripts(join(stage, 'node_modules'));
 // npm runs a bundled dependency's install hooks when the package is installed, so none may carry a scripts section.
 function stripBundledScripts(directory) {
@@ -171,7 +172,7 @@ function pruneDeclarations(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) pruneDeclarations(path);
-    else if (entry.isFile() && entry.name.endsWith('.d.ts')) rmSync(path);
+    else if (entry.isFile() && /\.d\.[cm]?ts$/.test(entry.name)) rmSync(path);
   }
 }
 function pruneSourceMaps(directory) {

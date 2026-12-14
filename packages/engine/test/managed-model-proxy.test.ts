@@ -315,3 +315,219 @@ test('planner rejection preserves prior router and planner usage for local accou
   assert.equal(observed?.exactTokens, 5);
   assert.equal(observed?.exactSpendMicroUsd, 50);
 });
+
+async function runManagedWorkerFailure(
+  dispatch: (body: any) => Promise<Response> | Response,
+  routerReceipt: Record<string, unknown> = {
+    role: 'router',
+    tokens: 0,
+    spendMicroUsd: 30,
+    inputTokens: 3,
+    outputTokens: 0,
+  },
+) {
+  const meteredModel = {
+    ...model,
+    name: 'GPT-6.1 Sol',
+    baseUrl: 'https://api.openai.com/v1',
+    input: ['text'],
+    reasoning: false,
+    contextWindow: 272_000,
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  } as Model<Api>;
+  const transport: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (url.endsWith('/api/models')) return Response.json({ policyVersion: 'test-policy', profiles: ['oms-auto'] });
+    if (url.endsWith('/api/managed/sessions')) {
+      return Response.json({
+        sessionId: 'managed-session',
+        expiresAt: Date.now() + 60_000,
+        sessionCaps: body.sessionCaps,
+        policyVersion: body.policyVersion,
+      });
+    }
+    if (url.endsWith('/api/managed/routes')) {
+      return Response.json({
+        routeId: 'route-1',
+        decision: {
+          pool: 'flash',
+          taskKind: 'execution',
+          workerKey: 'deepseek-flash',
+          plannerKey: 'none',
+          confidence: 1,
+          provisional: false,
+        },
+        routerReceipt,
+      });
+    }
+    if (url.endsWith('/api/managed/dispatches')) return dispatch(body);
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const ledger = createBudgetLedger({
+    caps: { tokens: 100_000, spendMicroUsd: 1_000_000, wallClockMs: 60_000 },
+    clock: Date.now,
+    persist() {},
+  });
+  const stream = createMeteredStream({
+    ledger,
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 128,
+    logicalTurnId: () => 'managed-outcome-turn',
+    streamFunction: managedProxyStream(
+      { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport },
+      1234,
+    ),
+  });
+  const source = await stream(
+    meteredModel,
+    normalizeContext({ messages: [{ role: 'user', content: 'Work', timestamp: 0 }] }),
+    { maxTokens: 128 },
+  );
+  return { result: await source.result(), ledger };
+}
+
+function managedFailureEvent(message: string): unknown {
+  const providerError = fauxAssistantMessage('');
+  return {
+    version: 1,
+    type: 'event',
+    event: {
+      type: 'error',
+      reason: 'error',
+      error: {
+        ...providerError,
+        content: [],
+        stopReason: 'error',
+        errorMessage: message,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      },
+    },
+  };
+}
+
+test('managed measured receipt settles exactly when the stream ends before its terminal event', async () => {
+  const { result, ledger } = await runManagedWorkerFailure(() =>
+    sse([
+      {
+        version: 1,
+        type: 'receipt',
+        receipt: { outcome: 'known', tokens: 7, spendMicroUsd: 70, inputTokens: 4, outputTokens: 3 },
+      },
+    ]),
+  );
+
+  assert.equal(
+    result.errorMessage,
+    'Managed worker dispatch outcome: known. Managed inference ended without a terminal event',
+  );
+  assert.equal((result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome, 'known');
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 10);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 100);
+});
+
+test('managed zero-token exact spend is not dropped on a pre-dispatch rejection', async () => {
+  const gatewayError = 'Managed request stopped before provider dispatch. No tool completion is authorized.';
+  const { result, ledger } = await runManagedWorkerFailure(
+    () =>
+      sse([
+        { version: 1, type: 'receipt', receipt: { outcome: 'not_dispatched', tokens: 0, spendMicroUsd: 0 } },
+        managedFailureEvent(gatewayError),
+        { version: 1, type: 'done' },
+      ]),
+    { role: 'router', tokens: 0, spendMicroUsd: 30, inputTokens: 0, outputTokens: 0 },
+  );
+
+  assert.equal(result.errorMessage, `Managed worker dispatch outcome: not_dispatched. ${gatewayError}`);
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 0);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
+});
+
+test('managed unknown worker outcome is recorded, preserved and retained as unknown usage', async () => {
+  const gatewayError =
+    'Managed usage is unknown; reconcile this dispatch before continuing. No tool completion is authorized.';
+  const { result, ledger } = await runManagedWorkerFailure(() =>
+    sse([
+      { version: 1, type: 'receipt', receipt: { outcome: 'unknown', tokens: null, spendMicroUsd: null } },
+      managedFailureEvent(gatewayError),
+      { version: 1, type: 'done' },
+    ]),
+  );
+
+  assert.equal(result.stopReason, 'error');
+  assert.equal(result.errorMessage, `Managed worker dispatch outcome: unknown. ${gatewayError}`);
+  assert.equal((result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome, 'unknown');
+  assert.equal((result as AssistantMessage & { managedDispatchRole?: string }).managedDispatchRole, 'worker');
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+});
+
+test('managed not-dispatched worker outcome is recorded without dropping control-plane usage', async () => {
+  const gatewayError = 'Managed request stopped before provider dispatch. No tool completion is authorized.';
+  const { result, ledger } = await runManagedWorkerFailure(() =>
+    sse([
+      { version: 1, type: 'receipt', receipt: { outcome: 'not_dispatched', tokens: 0, spendMicroUsd: 0 } },
+      managedFailureEvent(gatewayError),
+      { version: 1, type: 'done' },
+    ]),
+  );
+
+  assert.equal(result.errorMessage, `Managed worker dispatch outcome: not_dispatched. ${gatewayError}`);
+  assert.equal(
+    (result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome,
+    'not_dispatched',
+  );
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 3);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
+});
+
+test('managed pre-reservation worker rejection is recorded without dropping control-plane usage', async () => {
+  const gatewayError = 'Model credentials, pricing or output settings are unavailable. No provider request was sent.';
+  const { result, ledger } = await runManagedWorkerFailure(() =>
+    Response.json(
+      { error: { code: 'MODEL_UNAVAILABLE', message: gatewayError, providerBody: 'raw-provider-body' } },
+      { status: 503 },
+    ),
+  );
+
+  assert.equal(
+    result.errorMessage,
+    `Managed worker dispatch outcome: no_reservation. Managed inference failed: ${gatewayError}`,
+  );
+  assert.equal(
+    (result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome,
+    'no_reservation',
+  );
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 3);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
+});
+
+test('managed non-gateway edge failure stays unknown rather than claiming no reservation', async () => {
+  const { result, ledger } = await runManagedWorkerFailure(
+    () => new Response('<html>bad gateway</html>', { status: 502 }),
+  );
+
+  assert.equal(result.errorMessage, 'Managed worker dispatch outcome: unknown. Managed inference failed: HTTP 502');
+  assert.equal((result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome, 'unknown');
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+});
+
+test('managed transport failure stays unknown rather than claiming no reservation', async () => {
+  const { result, ledger } = await runManagedWorkerFailure(() => {
+    throw new TypeError('fetch failed');
+  });
+
+  assert.equal(result.errorMessage, 'Managed worker dispatch outcome: unknown. fetch failed');
+  assert.equal((result as AssistantMessage & { managedDispatchOutcome?: string }).managedDispatchOutcome, 'unknown');
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+});
