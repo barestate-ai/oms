@@ -291,6 +291,19 @@ test('strict transaction wire validation accepts valid bytes and rejects malform
   assert.equal(validate(raw), null);
   assert.equal(validate(Buffer.concat([raw, Buffer.alloc(1)])), 'trailing bytes after the transaction');
   assert.match(validate(raw.subarray(0, raw.length - 1))!, /truncated transaction/);
+
+  const v0 = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.alloc(64),
+    Buffer.from([0x80, 1, 0, 0, 1]),
+    Buffer.alloc(32),
+    Buffer.alloc(32),
+    Buffer.from([0, 1]),
+    Buffer.alloc(32),
+    Buffer.from([1, 0, 1, 0]),
+  ]);
+  assert.equal(validate(v0), null);
+  assert.equal(validate(Buffer.concat([v0, Buffer.alloc(1)])), 'trailing bytes after the transaction');
 });
 
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
