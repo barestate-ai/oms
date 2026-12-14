@@ -1,14 +1,17 @@
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 
 export interface BenchLaunchLock {
@@ -82,6 +85,52 @@ export function acquireBenchLaunchLock(outRoot: string): BenchLaunchLock {
     }
   }
   throw new Error(`Refusing a duplicate Solana Bench launch for ${root}: operator lock ${path} is contended`);
+}
+
+export interface OperatorEngineIdentity {
+  engineEntry: string;
+  head: string;
+}
+
+/**
+ * The scored runner imports @oms/engine before run.ts can inspect anything, so the launcher must prove module
+ * resolution in a separate process before spawning it. Resolution must be this checkout's workspace source at the
+ * exact clean candidate commit; a symlink into another worktree or a dirty tracked tree is a hard refusal.
+ */
+export function assertOperatorEngineMatch(repo: string, expectedCommit: string): OperatorEngineIdentity {
+  const root = resolve(repo);
+  let resolved: string;
+  try {
+    resolved = createRequire(join(root, 'package.json')).resolve('@oms/engine');
+  } catch (error) {
+    throw new Error(
+      `Refusing Solana Bench launch: @oms/engine does not resolve from ${root}: ${(error as Error).message}`,
+    );
+  }
+  const engineEntry = realpathSync(resolved);
+  const expectedEntry = realpathSync(join(root, 'packages/engine/src/index.ts'));
+  if (engineEntry !== expectedEntry)
+    throw new Error(
+      `Refusing Solana Bench launch: @oms/engine resolves to ${engineEntry}, not the candidate checkout source ${expectedEntry}`,
+    );
+  const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  let expected: string;
+  try {
+    expected = execFileSync('git', ['-C', root, 'rev-parse', '--verify', `${expectedCommit}^{commit}`], {
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    throw new Error(`Refusing Solana Bench launch: candidate commit ${expectedCommit} is not present in ${root}`);
+  }
+  if (head !== expected)
+    throw new Error(`Refusing Solana Bench launch: checkout HEAD ${head} is not candidate commit ${expected}`);
+  const dirty = execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], {
+    encoding: 'utf8',
+  }).trim();
+  if (dirty)
+    throw new Error(`Refusing Solana Bench launch: tracked candidate tree is dirty in ${root}:
+${dirty}`);
+  return { engineEntry, head };
 }
 
 /**
