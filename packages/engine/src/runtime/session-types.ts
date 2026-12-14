@@ -111,7 +111,7 @@ export interface CommonSessionOptions {
   web?: WebConfig;
   /** Optional repetition-guard override; benchmark contenders may intentionally repeat one measured action script. */
   toolCallRepetition?: { threshold?: number; window?: number };
-  /** Benchmark runner only: measured-action cells use the capped-work procedure without hoarding rules. */
+  /** Benchmark runner only: measured-action cells use the adaptive scoreboard and clock-pace procedure. */
   cappedWorkRules?: 'standard' | 'benchmark';
   /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
   clientIo?: ClientIo;
