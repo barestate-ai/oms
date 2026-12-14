@@ -7,7 +7,6 @@ import { createBudgetLedger } from '@oms/core';
 import { createDispatchAllocator } from '@oms/core/dispatch';
 import { normalizeContext } from '@earendil-works/pi-ai';
 
-
 const model = {
   api: 'openai-responses',
   provider: 'openai',
@@ -120,7 +119,6 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.match(workerMessages.at(-1).content, /small migration plan/);
 });
 
-
 test('managed zero-use rejection carries control-plane usage into local budget accounting', async () => {
   const meteredModel = {
     ...model,
@@ -148,7 +146,14 @@ test('managed zero-use rejection carries control-plane usage into local budget a
     if (url.endsWith('/api/managed/routes')) {
       return Response.json({
         routeId: 'route-1',
-        decision: { pool: 'flash', taskKind: 'execution', workerKey: 'deepseek-flash', plannerKey: 'none', confidence: 1, provisional: false },
+        decision: {
+          pool: 'flash',
+          taskKind: 'execution',
+          workerKey: 'deepseek-flash',
+          plannerKey: 'none',
+          confidence: 1,
+          provisional: false,
+        },
         routerReceipt: { role: 'router', tokens: 0, spendMicroUsd: 30, inputTokens: 3, outputTokens: 0 },
       });
     }
@@ -167,8 +172,14 @@ test('managed zero-use rejection carries control-plane usage into local budget a
               content: [],
               stopReason: 'error',
               errorMessage: 'Provider reported zero usage for this rejected request.',
-              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
             },
           },
         },
@@ -187,7 +198,10 @@ test('managed zero-use rejection carries control-plane usage into local budget a
     allocate: createDispatchAllocator(),
     maxOutputTokens: 128,
     logicalTurnId: () => 'managed-zero-turn',
-    streamFunction: managedProxyStream({ baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport }, 1234),
+    streamFunction: managedProxyStream(
+      { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport },
+      1234,
+    ),
   });
   const source = await stream(
     meteredModel,
