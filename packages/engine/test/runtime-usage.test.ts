@@ -20,7 +20,12 @@ import { thinkingBudgetForLevel, MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai
 import { isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createBudgetLedger, type BudgetLedgerEvent } from '@oms/core';
-import { createMeteredStream, openBudgetJournal, modelReadiness } from '../src/runtime/usage.ts';
+import {
+  createMeteredStream,
+  openBudgetJournal,
+  modelReadiness,
+  wallClockDeadlineRemainingMs,
+} from '../src/runtime/usage.ts';
 import { modelUsageObserver } from '../src/runtime/session-model.ts';
 import { modelReservationBound, normalizePiUsage, TINKER_INKLING_FREE_ROUTE } from '@oms/core/usage';
 import { createDispatchAllocator } from '@oms/core/dispatch';
@@ -159,6 +164,23 @@ async function dispatchRequest(selected: Model<Api>, options: Parameters<StreamF
   await options?.onPayload?.({ model: selected.id }, selected);
   await options?.fetch?.('http://127.0.0.1:1')?.catch(() => {});
 }
+
+test('interactive execution deadlines reset with each operation even after an older turn hit the cap', () => {
+  let now = 1_000;
+  const ledger = createBudgetLedger({
+    caps: { ...caps, wallClockMs: 200 },
+    clock: () => now,
+    executionMode: 'interactive',
+    persist() {},
+  });
+  assert.equal(ledger.beginOperation('first').ok, true);
+  now += 300;
+  assert.equal(ledger.endOperation('first').ok, true);
+  assert.equal(ledger.beginOperation('second').ok, true);
+  const snapshot = ledger.snapshot();
+  assert.equal(snapshot.remaining.wallClockMs, 200);
+  assert.equal(wallClockDeadlineRemainingMs(snapshot), 200);
+});
 
 test('benchmark completion grace settles an in-flight final stream but admits no post-wall dispatch', async () => {
   const events: BudgetLedgerEvent[] = [];

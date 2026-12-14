@@ -31,7 +31,7 @@ import {
   formatMicroUsd,
   type BudgetCaps,
   type BudgetLedger,
-  type BudgetSnapshot,
+  type BudgetLedgerSnapshot,
   type BudgetLedgerEvent,
   type ExecutionMode,
 } from '@oms/core';
@@ -106,8 +106,8 @@ export interface MeteredStreamOptions {
 }
 
 /** The hard teardown deadline may include a small completion grace, while admission continues to use the logical cap. */
-export function wallClockDeadlineRemainingMs(snapshot: BudgetSnapshot, completionGraceMs = 0): number {
-  return Math.max(0, snapshot.caps.wallClockMs + completionGraceMs - snapshot.used.wallClockMs);
+export function wallClockDeadlineRemainingMs(snapshot: BudgetLedgerSnapshot, completionGraceMs = 0): number {
+  return Math.max(0, snapshot.caps.wallClockMs + completionGraceMs - snapshot.executionUsed.wallClockMs);
 }
 
 function cleanMessage(message: AssistantMessage): AssistantMessage {
