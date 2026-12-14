@@ -102,6 +102,7 @@ const CELLS = {
   'oms3-web:gpt-luna': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-luna']! },
   'oms3-web:gpt-astra': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-astra']! },
   'codex-web:gpt-sol': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-sol']! },
+  'codex-web:gpt-luna': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-luna']! },
   'codex-web:gpt-astra': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-astra']! },
   'claude-code-web:opus-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-sub']! },
   'oms3-web:opus-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-sub']! },
@@ -110,18 +111,15 @@ const CELLS = {
 type Cell = keyof typeof CELLS;
 
 /** Run directories are named by cell; the two OMS cells share a harness prefix, so only their model tells them apart. */
-const cellDir = (cell: string) =>
-  cell === 'oms3-web:opus-sub'
-    ? 'oms3-web-opus-sub'
-    : cell === 'oms3-web:gpt-luna'
-      ? 'oms3-web-gpt-luna'
-      : cell === 'oms3-web:gpt-astra'
-        ? 'oms3-web-gpt-astra'
-        : cell === 'codex-web:gpt-astra'
-          ? 'codex-web-gpt-astra'
-          : cell === INKLING_CELL
-            ? 'oms3-web-inkling-2-mini'
-            : cell.split(':')[0]!;
+const cellDir = (cell: string) => {
+  if (cell === 'oms3-web:opus-sub') return 'oms3-web-opus-sub';
+  if (cell === 'oms3-web:gpt-luna') return 'oms3-web-gpt-luna';
+  if (cell === 'oms3-web:gpt-astra') return 'oms3-web-gpt-astra';
+  if (cell === 'codex-web:gpt-luna') return 'codex-web-gpt-luna';
+  if (cell === 'codex-web:gpt-astra') return 'codex-web-gpt-astra';
+  if (cell === INKLING_CELL) return 'oms3-web-inkling-2-mini';
+  return cell.split(':')[0]!;
+};
 
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));

@@ -79,12 +79,12 @@ test('switching a folder conversation tells npx users how to resume without chan
 
 for (const contract of [false, true]) {
   for (const provider of ['claude-code', 'anthropic', 'openai', undefined]) {
-    test(`capped-work guidance is ${contract && provider === 'claude-code' ? 'present' : 'absent'} for ${provider ?? 'no model'} with contract=${contract}`, async () => {
+    test(`capped-work guidance is ${contract ? 'present' : 'absent'} for ${provider ?? 'no model'} with contract=${contract}`, async () => {
       const start = await beforeStart(contract);
       const text = await start(provider);
-      assert.equal(text.includes('Capped Solana work procedure:'), contract && provider === 'claude-code');
-      assert.equal(text.includes('Solana deployment knowledge:'), contract && provider === 'claude-code');
-      if (contract && provider === 'claude-code') {
+      assert.equal(text.includes('Capped Solana work procedure:'), contract);
+      assert.equal(text.includes('Solana deployment knowledge:'), contract);
+      if (contract) {
         assert.match(text, /1\. Before the first capped action, write a ledger file/);
         assert.match(text, /at least five candidate families/);
         assert.match(text, /5\. If the cap would run out/);
@@ -110,14 +110,14 @@ for (const contract of [false, true]) {
   });
 }
 
-test('capped-work guidance is appended once across turns and follows the current provider', async () => {
+test('capped-work guidance is appended once across turns regardless of provider', async () => {
   const start = await beforeStart(true);
   const first = await start('claude-code', 'Trusted prompt');
   assert.ok(first.startsWith('Trusted prompt\n\nCapped Solana work procedure:'));
   assert.equal(await start('claude-code', first), first);
   assert.equal(first.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.equal(await start('claude-code', 'Trusted prompt'), first);
-  assert.equal(await start('openai', 'Trusted prompt'), 'Trusted prompt');
+  assert.equal(await start('openai', 'Trusted prompt'), first);
   assert.equal(
     await start('claude-code', 'Updated trusted prompt'),
     first.replace('Trusted prompt', 'Updated trusted prompt'),

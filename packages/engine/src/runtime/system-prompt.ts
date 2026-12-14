@@ -220,6 +220,15 @@ export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
     'existing pools or configs and authority requirements, and SDK helpers. Use it before giving up on a program after an',
     'authority or initialize refusal.',
   ),
+  words(
+    'Large public registries can exceed the web_fetch excerpt. When the result names a locally saved full page, parse that file',
+    'with grep, jq or sed and count the unique identifiers yourself; never treat the visible prefix as the whole registry.',
+  ),
+  words(
+    'When many instructions reuse the same accounts, a versioned transaction with address lookup tables can fit much more verified',
+    'work than a legacy transaction. Create or extend lookup tables in uncapped setup when the task permits, simulate the compiled',
+    'size and account resolution, and fall back to legacy only when lookup tables are unsupported or not profitable.',
+  ),
 );
 
 /**

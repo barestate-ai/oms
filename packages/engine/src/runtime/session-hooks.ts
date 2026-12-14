@@ -71,7 +71,7 @@ export function createSessionHooks(
       promptBytes = Buffer.byteLength(event.systemPrompt);
       if (env.executionMode === 'bounded' && event.messageType === 'user') turn.id = randomUUID();
       const additions: string[] = [];
-      if (env.contract && ctx.model?.provider === 'claude-code')
+      if (env.contract)
         additions.push(
           ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter((text) => !event.systemPrompt.includes(text)),
         );

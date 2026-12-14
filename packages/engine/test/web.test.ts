@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import {
@@ -368,6 +368,28 @@ test('search, fetch and Solana MCP results are framed as untrusted, escape the c
     server.closeAllConnections();
     server.close();
   }
+});
+
+test('an oversized web_fetch page is saved locally and the capped excerpt names the readable path', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oms-web-cache-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const markdown = `{"programId":"GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw"}${'x'.repeat(WEB_RESULT_LIMIT + 1000)}`;
+  const fetch = (async () => reply(200, { data: { markdown } })) as typeof globalThis.fetch;
+  const { call } = tools({
+    enabled: true,
+    env: { FIRECRAWL_API_KEY: 'k' },
+    fetch,
+    lookup: async () => [{ address: '93.184.215.14', family: 4 }],
+    sourcesDir: dir,
+  });
+  const text = await call('web_fetch', { url: 'https://registry.example/mainnet-beta.json' });
+  assert.match(text, /Full page saved locally at \//);
+  assert.match(text, /parse it with bash tools/);
+  const path = /Full page saved locally at (\/[^\s]+)/.exec(text)?.[1];
+  assert.ok(path);
+  assert.ok(path.startsWith(dir));
+  assert.equal(readFileSync(path, 'utf8'), markdown);
+  assert.ok(Buffer.byteLength(text) <= WEB_RESULT_LIMIT);
 });
 
 test('web_fetch refuses non-HTTPS, credentials and private, loopback or link-local targets, by literal or by DNS', async () => {

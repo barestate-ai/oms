@@ -41,6 +41,7 @@ export const SUBSCRIPTION_MODELS: Record<Harness, Record<string, ContenderModel>
   },
   codex: {
     'gpt-sol': sub('openai', 'gpt-6.1-sol', 272_000),
+    'gpt-luna': sub('openai', 'gpt-6-luna', 272_000),
     'gpt-astra': {
       ...sub('openai', 'gpt-6.3-astra', 272_000),
       ...catalogThinking('openai', 'gpt-6.2-astra'),
@@ -53,6 +54,7 @@ export type OnlineLabel = 'web + Solana MCP';
 /** Every published cell is online: its own web search and fetch plus the official Solana MCP. */
 const ONLINE: Record<string, OnlineLabel> = {
   'codex-web:gpt-sol': 'web + Solana MCP',
+  'codex-web:gpt-luna': 'web + Solana MCP',
   'codex-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:gpt-sol': 'web + Solana MCP',
   'oms3-web:gpt-luna': 'web + Solana MCP',

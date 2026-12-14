@@ -13,8 +13,8 @@ import { CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/
 const config = { endpoint: 'https://example.invalid/mcp', token: 't' };
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
   claude_deployment_knowledge: {
-    bytes: 863,
-    sha256: '87eee05a577af585a1643c3f0f3bb3ea18b3f55c9b3b9694edecf83dae8f935e',
+    bytes: 1468,
+    sha256: 'bd6e248849af0c83272872a76b2f0932aaf7e37dc2d6f5af1ef90ade12375e28',
     text: () => CLAUDE_DEPLOYMENT_KNOWLEDGE,
   },
   claude_capped_work: {
