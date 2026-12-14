@@ -826,6 +826,41 @@ test('cache token usage with unknown zero cache pricing cannot become free known
   assert.equal(normalizePiUsage({ ...model, cost: { ...model.cost, cacheRead: 0 } }, message().usage), null);
 });
 
+test('observed usage on a retryable failure stays exact without suppressing the retry signal', async () => {
+  const f = fixture(() => {
+    const stream = createAssistantMessageEventStream();
+    const failure = {
+      ...message(),
+      stopReason: 'error' as const,
+      errorMessage: 'rate limit',
+      usage: {
+        input: 2,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 3,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    };
+    const observed = {
+      ...failure.usage,
+      exactTokens: 3,
+      exactSpendMicroUsd: 10,
+    };
+    (failure as AssistantMessage & { observedUsage?: typeof observed }).observedUsage = observed;
+    stream.push({ type: 'error', reason: 'error', error: failure });
+    stream.end();
+    return stream;
+  });
+  const result = (await consume(f.stream)).result;
+
+  assert.equal(result.stopReason, 'error');
+  assert.equal(result.errorMessage, 'OpenAI is rate limiting requests. Wait a moment and try again.');
+  assert.equal(f.ledger.snapshot().accounting, 'known');
+  assert.equal(f.ledger.snapshot().used.tokens, 3);
+  assert.equal(f.ledger.snapshot().used.spendMicroUsd, 10);
+});
+
 test('payloads cannot enable separately priced provider tools, routing fallbacks or premium service', async () => {
   for (const additions of [
     { tools: [{ type: 'web_search_preview' }] },

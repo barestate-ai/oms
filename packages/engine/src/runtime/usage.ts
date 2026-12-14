@@ -493,9 +493,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       settled = true;
       return true;
     };
-    const interrupted = (cause: string | undefined): boolean => {
+    const interrupted = (cause: string | undefined, usageSettled = false): boolean => {
       if (!transient(cause)) return false;
-      if (!(reachedProvider() ? settleAtBound() : releaseUndispatched())) return false;
+      if (!(usageSettled || (reachedProvider() ? settleAtBound() : releaseUndispatched()))) return false;
       failed(describeTransient(model.provider, cause));
       return true;
     };
@@ -897,7 +897,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 return;
               }
             }
-            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
+            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage, observedSettled))
+              return;
             if (
               model.provider === 'openai-codex' &&
               /(?:hit\b[^.\n]*\busage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
