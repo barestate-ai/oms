@@ -281,6 +281,54 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
   assert.match(second.content[0].text, /do not run a long idle sleep/);
 });
 
+test('measured_submit_tx blocks an exact duplicate after submission without consuming budget', async () => {
+  const calls: string[] = [];
+  const measured = submitResult(1, 49, 1700, ['11111111111111111111111111111111:0']);
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(measured),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get('measured_submit_tx');
+  await tool.execute('first', { transaction: 'AA==', family: 'system' });
+  const duplicate = await tool.execute('duplicate', { transaction: 'AA==', family: 'system' });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0]!, /^node -e /);
+  assert.equal(calls[1], './submit-tx AA==');
+  assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
+  assert.match(duplicate.content[0].text, /"budgetConsumed": false/);
+  assert.match(duplicate.content[0].text, /1 duplicate transactions blocked without budget/);
+});
+
 test('strict transaction wire validation accepts valid bytes and rejects malformed bytes', () => {
   const validate = new Function(`${VALIDATE_TRANSACTION_WIRE_SCRIPT}; return validateTransactionWire;`)() as (
     raw: Buffer,
@@ -353,6 +401,14 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.match(text, /"budgetConsumed": false/);
   assert.match(text, /InvalidInstructionData/);
   assert.match(text, /preflight: 1 failing simulations blocked without budget/);
+
+  const duplicate = await registered.get('measured_submit_tx').execute('duplicate', {
+    transaction: 'AA==',
+    family: 'spl-token',
+  });
+  assert.equal(calls.length, 1);
+  assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
+  assert.match(duplicate.content[0].text, /1 duplicate transactions blocked without budget/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {

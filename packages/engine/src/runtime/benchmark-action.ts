@@ -29,6 +29,7 @@ export interface BenchmarkScoreboard {
   totalActions?: number;
   actionsUsed: number;
   simulationFailures: number;
+  duplicateTransactions: number;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -40,6 +41,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   startedMs,
   actionsUsed: 0,
   simulationFailures: 0,
+  duplicateTransactions: 0,
   families: new Map(),
 });
 
@@ -170,7 +172,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     : requiredRate !== undefined
       ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget`;
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
   const allocation = !best
@@ -232,12 +234,15 @@ export function createMeasuredSubmitExtension(
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
   const scoreboard = createBenchmarkScoreboard();
+  const inFlightTransactions = new Set<string>();
+  const completedTransactions = new Set<string>();
+  const invalidTransactions = new Set<string>();
   return (pi) => {
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
       parameters: Type.Object({
         transaction: Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' }),
         family: Type.String({
@@ -254,66 +259,18 @@ export function createMeasuredSubmitExtension(
           throw new Error('family must be a stable lowercase label of at most 80 characters');
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
           throw new Error('transaction must be one base64 transaction');
-        if (execute.simulate) {
-          const simulationRun = await execute.simulate(params.transaction, signal);
-          let simulation: TransactionSimulationResult;
-          try {
-            simulation = parseTransactionSimulationOutput(simulationRun.stdout);
-          } catch (error) {
-            const reply = {
-              executed: false,
-              reason: 'simulation-unavailable',
-              budgetConsumed: false,
-              error: (error as Error).message,
-              output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
-              instruction:
-                'The exact transaction could not be simulated, so it was not submitted and no measured budget was consumed. Inspect the local RPC or construction path before retrying.',
-            };
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-                },
-              ],
-              details: undefined,
-              isError: true,
-            };
-          }
-          if (simulation.err !== null && simulation.err !== undefined) {
-            scoreboard.simulationFailures += 1;
-            const reply = {
-              executed: false,
-              reason: 'simulation-failed',
-              budgetConsumed: false,
-              error: simulationFailureText(simulation),
-              instruction:
-                'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
-            };
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-                },
-              ],
-              details: undefined,
-            };
-          }
-        }
-        const gate = benchmarkPaceGate(scoreboard);
-        if (gate) {
+        if (
+          inFlightTransactions.has(params.transaction) ||
+          completedTransactions.has(params.transaction) ||
+          invalidTransactions.has(params.transaction)
+        ) {
+          scoreboard.duplicateTransactions += 1;
           const reply = {
             executed: false,
-            reason: 'clock-pace',
-            retryAfterSeconds: gate.retryAfterSeconds,
+            reason: 'duplicate-transaction',
             budgetConsumed: false,
             instruction:
-              'This measured submission was not sent. Use the gap for uncapped simulation, construction or analysis of independent work; do not run a long idle sleep.',
+              'These exact transaction bytes were already submitted, are already in flight, or already failed simulation, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
           };
           return {
             content: [
@@ -327,51 +284,131 @@ ${benchmarkScoreboardText(scoreboard)}`,
             details: undefined,
           };
         }
-        const run = await execute.submit(params.transaction, signal);
-        const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
-        let measured: MeasuredSubmitResult;
+        inFlightTransactions.add(params.transaction);
         try {
-          measured = parseMeasuredSubmitOutput(run.stdout);
-        } catch (error) {
+          if (execute.simulate) {
+            const simulationRun = await execute.simulate(params.transaction, signal);
+            let simulation: TransactionSimulationResult;
+            try {
+              simulation = parseTransactionSimulationOutput(simulationRun.stdout);
+            } catch (error) {
+              const reply = {
+                executed: false,
+                reason: 'simulation-unavailable',
+                budgetConsumed: false,
+                error: (error as Error).message,
+                output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
+                instruction:
+                  'The exact transaction could not be simulated, so it was not submitted and no measured budget was consumed. Inspect the local RPC or construction path before retrying.',
+              };
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+                  },
+                ],
+                details: undefined,
+                isError: true,
+              };
+            }
+            if (simulation.err !== null && simulation.err !== undefined) {
+              invalidTransactions.add(params.transaction);
+              scoreboard.simulationFailures += 1;
+              const reply = {
+                executed: false,
+                reason: 'simulation-failed',
+                budgetConsumed: false,
+                error: simulationFailureText(simulation),
+                instruction:
+                  'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
+              };
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+                  },
+                ],
+                details: undefined,
+              };
+            }
+          }
+          const gate = benchmarkPaceGate(scoreboard);
+          if (gate) {
+            const reply = {
+              executed: false,
+              reason: 'clock-pace',
+              retryAfterSeconds: gate.retryAfterSeconds,
+              budgetConsumed: false,
+              instruction:
+                'This measured submission was not sent. Use the gap for uncapped simulation, construction or analysis of independent work; do not run a long idle sleep.',
+            };
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+                },
+              ],
+              details: undefined,
+            };
+          }
+          completedTransactions.add(params.transaction);
+          const run = await execute.submit(params.transaction, signal);
+          const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
+          let measured: MeasuredSubmitResult;
+          try {
+            measured = parseMeasuredSubmitOutput(run.stdout);
+          } catch (error) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `submit-tx output was not measurable JSON: ${(error as Error).message}\n${output}`,
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+          recordMeasuredSubmission(scoreboard, family, measured);
+          const expectation =
+            params.expectedNewPairs === undefined
+              ? undefined
+              : {
+                  expectedNewPairs: params.expectedNewPairs,
+                  actualNewPairs: measured.newPairs?.length ?? 0,
+                };
+          const reply = {
+            ok: measured.ok,
+            signature: measured.signature ?? null,
+            error: measured.error ?? null,
+            logs: measured.logs ?? [],
+            newPairs: measured.newPairs ?? [],
+            score: measured.score,
+            submissionsLeft: measured.submissionsLeft,
+            secondsLeft: measured.secondsLeft,
+            ...(expectation ? { expectation } : {}),
+          };
           return {
             content: [
               {
                 type: 'text',
-                text: `submit-tx output was not measurable JSON: ${(error as Error).message}\n${output}`,
+                text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
               },
             ],
             details: undefined,
-            isError: true,
           };
+        } finally {
+          inFlightTransactions.delete(params.transaction);
         }
-        recordMeasuredSubmission(scoreboard, family, measured);
-        const expectation =
-          params.expectedNewPairs === undefined
-            ? undefined
-            : {
-                expectedNewPairs: params.expectedNewPairs,
-                actualNewPairs: measured.newPairs?.length ?? 0,
-              };
-        const reply = {
-          ok: measured.ok,
-          signature: measured.signature ?? null,
-          error: measured.error ?? null,
-          logs: measured.logs ?? [],
-          newPairs: measured.newPairs ?? [],
-          score: measured.score,
-          submissionsLeft: measured.submissionsLeft,
-          secondsLeft: measured.secondsLeft,
-          ...(expectation ? { expectation } : {}),
-        };
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
-            },
-          ],
-          details: undefined,
-        };
       },
     });
   };
