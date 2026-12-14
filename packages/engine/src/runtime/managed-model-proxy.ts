@@ -44,11 +44,16 @@ function receiptUsage(value: unknown): UsageTotals | undefined {
   const cacheRead = integer(receipt.cacheReadTokens) ? receipt.cacheReadTokens : 0;
   const cacheWrite = integer(receipt.cacheWriteTokens) ? receipt.cacheWriteTokens : 0;
   const classified = (integer(receipt.inputTokens) ? receipt.inputTokens : 0) + output + cacheRead + cacheWrite;
-  if (classified > receipt.tokens) return undefined;
+  // Router receipts are spend-only in the gateway budget: their token total is zero even though
+  // their raw input/output counters are disclosed. Locally those real router tokens still belong
+  // in the conversation's usage partition.
+  const spendOnlyRouter = receipt.role === 'router' && receipt.tokens === 0;
+  if (classified > receipt.tokens && !spendOnlyRouter) return undefined;
   // A receipt may disclose only totals. Exact spend is authoritative, so assigning the
   // unclassified remainder to input is accounting-neutral and preserves the token partition.
-  const input = (integer(receipt.inputTokens) ? receipt.inputTokens : 0) + receipt.tokens - classified;
-  return { input, output, cacheRead, cacheWrite, tokens: receipt.tokens, spendMicroUsd: receipt.spendMicroUsd };
+  const tokens = spendOnlyRouter ? classified : receipt.tokens;
+  const input = (integer(receipt.inputTokens) ? receipt.inputTokens : 0) + tokens - classified;
+  return { input, output, cacheRead, cacheWrite, tokens, spendMicroUsd: receipt.spendMicroUsd };
 }
 
 function text(message: unknown): string {

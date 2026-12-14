@@ -49,7 +49,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
           confidence: 1,
           provisional: false,
         },
-        routerReceipt: { tokens: 3, spendMicroUsd: 30 },
+        routerReceipt: { tokens: 0, spendMicroUsd: 30, inputTokens: 3, outputTokens: 0, role: 'router' },
       });
     }
     if (url.endsWith('/api/managed/dispatches')) {
