@@ -890,7 +890,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage)) return;
             if (
               model.provider === 'openai-codex' &&
-              /(?:hit (?:your )?usage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
+              /(?:hit\b[^.\n]*\busage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
                 errorMessage ?? '',
               )
             ) {

@@ -210,7 +210,7 @@ test('a Codex subscription quota failure is named as a usage limit, not a generi
       error: {
         ...partial,
         stopReason: 'error',
-        errorMessage: 'You’ve hit your usage limit. Upgrade to Pro or try again at 1:22 PM.',
+        errorMessage: 'You’ve hit your ChatGPT usage limit. Upgrade to Pro or try again at 1:22 PM.',
       },
     });
     stream.end();
