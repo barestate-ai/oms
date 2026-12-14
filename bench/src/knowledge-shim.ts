@@ -3,7 +3,8 @@ import { createServer } from 'node:http';
 
 const port = Number(process.env.PORT ?? 8791);
 const token = process.env.OMS_KNOWLEDGE_TOKEN;
-if (!token || token.length < 16) throw new Error('OMS_KNOWLEDGE_TOKEN must be a random token of at least 16 characters');
+if (!token || token.length < 16)
+  throw new Error('OMS_KNOWLEDGE_TOKEN must be a random token of at least 16 characters');
 
 const cards: Record<string, { title: string; keywords: string[]; card: string }> = {
   'cli-rpc': {
@@ -42,7 +43,10 @@ const readJson = async (request: import('node:http').IncomingMessage) => {
   return JSON.parse(text || '{}') as Record<string, unknown>;
 };
 
-const mcpText = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) });
+const mcpText = (text: string, isError = false) => ({
+  content: [{ type: 'text', text }],
+  ...(isError ? { isError: true } : {}),
+});
 const send = (response: import('node:http').ServerResponse, status: number, body: unknown) => {
   response.writeHead(status, { 'content-type': 'application/json' });
   response.end(JSON.stringify(body));
@@ -58,33 +62,68 @@ function ranked(query: string) {
 function answerTool(name: string, args: Record<string, unknown>): { text: string; isError?: boolean } {
   if (name === 'detect_topics') {
     const query = [args.task, JSON.stringify(args.manifests ?? ''), JSON.stringify(args.imports ?? '')].join(' ');
-    const picked = ranked(query).slice(0, 2).filter(([, , score]) => score > 0);
-    const topics = (picked.length ? picked : [['cli-rpc', cards['cli-rpc']!, 0] as const, ['testing', cards.testing!, 0] as const])
-      .map(([id, value]) => ({ id, card: `## Topic ${id}: ${value.title}\n${value.card}` }));
+    const picked = ranked(query)
+      .slice(0, 2)
+      .filter(([, , score]) => score > 0);
+    const topics = (
+      picked.length ? picked : [['cli-rpc', cards['cli-rpc']!, 0] as const, ['testing', cards.testing!, 0] as const]
+    ).map(([id, value]) => ({ id, card: `## Topic ${id}: ${value.title}\n${value.card}` }));
     return { text: JSON.stringify(topics) };
   }
-  if (name === 'list_topics') return { text: Object.entries(cards).map(([id, value]) => `- ${id}: ${value.title}`).join('\n') };
+  if (name === 'list_topics')
+    return {
+      text: Object.entries(cards)
+        .map(([id, value]) => `- ${id}: ${value.title}`)
+        .join('\n'),
+    };
   if (name === 'get_topic') {
     const id = String(args.topic ?? args.id ?? '');
     const topic = cards[id];
-    return topic ? { text: `## Topic ${id}: ${topic.title}\n${topic.card}` } : { text: `Unknown topic: ${id}`, isError: true };
+    return topic
+      ? { text: `## Topic ${id}: ${topic.title}\n${topic.card}` }
+      : { text: `Unknown topic: ${id}`, isError: true };
   }
   if (name === 'search_docs') {
     const query = String(args.query ?? '');
     const hits = ranked(query).slice(0, Math.max(1, Math.min(3, Number(args.limit ?? 3))));
-    return { text: hits.map(([id, value]) => `- ${value.title} | local-oms-static-reference/${id}\n${value.card}`).join('\n') };
+    return {
+      text: hits.map(([id, value]) => `- ${value.title} | local-oms-static-reference/${id}\n${value.card}`).join('\n'),
+    };
   }
-  if (name === 'list_sources') return { text: 'Built 2026-12-14 from the reviewed static Solana guidance bundled with this OMS benchmark checkout. No hosted upstream corpus is being impersonated.' };
+  if (name === 'list_sources')
+    return {
+      text: 'Built 2026-12-14 from the reviewed static Solana guidance bundled with this OMS benchmark checkout. No hosted upstream corpus is being impersonated.',
+    };
   if (name === 'decode_error') {
     const message = String(args.error ?? args.message ?? '');
     const lower = message.toLowerCase();
-    if (lower.includes('signature verification')) return { text: 'Signature verification failed: a required signer did not sign, the wrong keypair signed, or the transaction message was changed after signing.' };
-    if (lower.includes('custom program error')) return { text: 'Custom program error: decode the exact instruction and program-specific error enum from the IDL or source before retrying.' };
-    return { text: `No local static decode for this error. Inspect the exact program error, instruction index and logs: ${message.slice(0, 500)}` };
+    if (lower.includes('signature verification'))
+      return {
+        text: 'Signature verification failed: a required signer did not sign, the wrong keypair signed, or the transaction message was changed after signing.',
+      };
+    if (lower.includes('custom program error'))
+      return {
+        text: 'Custom program error: decode the exact instruction and program-specific error enum from the IDL or source before retrying.',
+      };
+    return {
+      text: `No local static decode for this error. Inspect the exact program error, instruction index and logs: ${message.slice(0, 500)}`,
+    };
   }
-  if (name === 'api_lookup') return { text: 'The local smoke shim has no package API index. Inspect the installed package types and official source before using an API.', isError: true };
-  if (name === 'idl_lookup') return { text: 'The local smoke shim has no hosted IDL index. Use source_fetch or the verified repository IDL for exact account and instruction layouts.', isError: true };
-  if (name === 'read_doc') return { text: 'The local smoke shim only serves topic cards through get_topic/search_docs; no remote document corpus is available.', isError: true };
+  if (name === 'api_lookup')
+    return {
+      text: 'The local smoke shim has no package API index. Inspect the installed package types and official source before using an API.',
+      isError: true,
+    };
+  if (name === 'idl_lookup')
+    return {
+      text: 'The local smoke shim has no hosted IDL index. Use source_fetch or the verified repository IDL for exact account and instruction layouts.',
+      isError: true,
+    };
+  if (name === 'read_doc')
+    return {
+      text: 'The local smoke shim only serves topic cards through get_topic/search_docs; no remote document corpus is available.',
+      isError: true,
+    };
   return { text: `Unknown local knowledge tool: ${name}`, isError: true };
 }
 
@@ -99,7 +138,23 @@ createServer(async (request, response) => {
       return send(response, 200, { jsonrpc: '2.0', id: body.id ?? null, result: mcpText(result.text, result.isError) });
     }
     if (body.method === 'tools/list') {
-      return send(response, 200, { jsonrpc: '2.0', id: body.id ?? null, result: { tools: Object.keys({ search_docs: 1, read_doc: 1, list_sources: 1, decode_error: 1, idl_lookup: 1, detect_topics: 1, list_topics: 1, get_topic: 1, api_lookup: 1 }).map((name) => ({ name })) } });
+      return send(response, 200, {
+        jsonrpc: '2.0',
+        id: body.id ?? null,
+        result: {
+          tools: Object.keys({
+            search_docs: 1,
+            read_doc: 1,
+            list_sources: 1,
+            decode_error: 1,
+            idl_lookup: 1,
+            detect_topics: 1,
+            list_topics: 1,
+            get_topic: 1,
+            api_lookup: 1,
+          }).map((name) => ({ name })),
+        },
+      });
     }
     send(response, 200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32601, message: 'method not found' } });
   } catch {
