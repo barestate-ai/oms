@@ -72,7 +72,7 @@ function itemStates(harness: HarnessSession | undefined): RunRecord['items'] {
 export const MAX_NO_PROGRESS_TURNS = 3;
 
 export const HEADLESS_INSTRUCTION =
-  'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys.';
+  'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys. For capped measured work, when a family stops producing new useful work, stop that family and investigate the highest-value untried ledger family with program_reference, source or web evidence instead of repeating capped actions or waiting.';
 
 /** The model's whole starting context: what task_status and TASK.md would return, so it needs neither call to begin. */
 export function buildFirstTurn(parts: { status?: unknown; brief: string; primer?: string }): string {
