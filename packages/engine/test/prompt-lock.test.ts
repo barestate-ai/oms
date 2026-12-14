@@ -6,25 +6,25 @@ import { WEB_PROMPT, WEB_PROMPT_NO_KNOWLEDGE } from '../src/runtime/web.ts';
 import { KNOWLEDGE_RULE } from '../src/runtime/knowledge-service.ts';
 import { programReferenceIndex } from '../src/runtime/program-reference.ts';
 import { OMS_REFERENCE_PREFIX } from '../src/runtime/knowledge.ts';
-import { BENCH_CAPPED_WORK, CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/system-prompt.ts';
+import { BENCH_CAPPED_WORK, STANDARD_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE } from '../src/runtime/system-prompt.ts';
 
 // The model-facing prompt text was tuned through benchmark rounds and also keeps provider prompt caches warm.
 // Any change here, including whitespace, must be a deliberate decision: re-measure, then update these hashes.
 const config = { endpoint: 'https://example.invalid/mcp', token: 't' };
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
-  claude_deployment_knowledge: {
+  solana_deployment_knowledge: {
     bytes: 1468,
     sha256: 'bd6e248849af0c83272872a76b2f0932aaf7e37dc2d6f5af1ef90ade12375e28',
-    text: () => CLAUDE_DEPLOYMENT_KNOWLEDGE,
+    text: () => SOLANA_DEPLOYMENT_KNOWLEDGE,
   },
-  claude_capped_work: {
+  standard_capped_work: {
     bytes: 1158,
     sha256: 'f00d7b01902e2448f3a5caf40702ae2d606fd4d7a3322eef1e2624c8e97dfbf8',
-    text: () => CLAUDE_CAPPED_WORK,
+    text: () => STANDARD_CAPPED_WORK,
   },
   bench_capped_work: {
-    bytes: 1543,
-    sha256: 'e0f58010b0b8120687718059369529b24c00cbde391484e882abb82109792bd2',
+    bytes: 1863,
+    sha256: '9d712f7b8e086914579c9f7bfae0ce7e5af2e478d5d7cecbff2708ed3685da05',
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {

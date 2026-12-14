@@ -169,6 +169,7 @@ export function createSessionExtensions(
     guards: {
       approveHostCommands: tools.backend.approvesCommands,
       ...(options.toolCallRepetition ? { repetition: options.toolCallRepetition } : {}),
+      ...(options.benchmarkProgress ? { benchmarkProgress: options.benchmarkProgress } : {}),
     },
     cwd: taskRoot,
     trace: life.trace!,

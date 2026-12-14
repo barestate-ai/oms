@@ -26,12 +26,13 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { isInside, realpathAllowingMissing } from '@oms/contract';
+import type { BenchmarkProgressState } from './runtime/session-types.ts';
 
 const DEFAULT_MAX_EDIT_BYTES = 64 * 1024;
 const DEFAULT_REPETITION_THRESHOLD = 3;
 const DEFAULT_REPETITION_WINDOW = 12;
 
-export type GuardBlockRule = 'protected_write' | 'denied_root' | 'repetition' | 'diff_size' | 'guard_error';
+export type GuardBlockRule = 'protected_write' | 'denied_root' | 'repetition' | 'benchmark_stall' | 'diff_size' | 'guard_error';
 
 export type GuardDecision =
   { readonly block: false } | { readonly block: true; readonly rule: GuardBlockRule; readonly reason: string };
@@ -47,6 +48,8 @@ export interface RepetitionConfig {
   readonly threshold?: number;
   /** How many previous calls are considered. */
   readonly window?: number;
+  /** Benchmark mode only: real transaction submissions are exempt because they are the measured progress action. */
+  readonly exemptSubmissions?: boolean;
 }
 
 export interface GuardsConfig {
@@ -57,6 +60,8 @@ export interface GuardsConfig {
   /** Host shell access is mediated by an approval callback instead. */
   readonly approveHostCommands?: boolean;
   readonly repetition?: RepetitionConfig;
+  /** Benchmark-only mutable measured-action budget state used by the no-progress stall guard. */
+  readonly benchmarkProgress?: BenchmarkProgressState;
   readonly maxEditBytes?: number;
   /** Base for relative paths. Defaults to `process.cwd()`. */
   readonly cwd?: string;
@@ -324,12 +329,52 @@ function diffSizeDecision(call: GuardedToolCall, maxEditBytes: number): GuardDec
   );
 }
 
+/** Real measured submissions are progress actions, unlike read-only `./submit-tx --status` polls. */
+export function isSubmissionToolCall(call: GuardedToolCall): boolean {
+  if (call.toolName === 'measured_submit_tx') return true;
+  if (!COMMAND_TOOLS.has(call.toolName)) return false;
+  const command = call.input.command;
+  if (typeof command !== 'string') return false;
+  return /(?:^|[;&|])\s*\.\/submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(command);
+}
+
+function effectiveProgressSecondsLeft(progress: BenchmarkProgressState, nowMs: number): number | undefined {
+  if (progress.secondsLeft === undefined) return undefined;
+  const readMs = progress.budgetReadMs ?? progress.startedMs ?? nowMs;
+  return Math.max(0, progress.secondsLeft - (nowMs - readMs) / 1000);
+}
+
+export function benchmarkProgressBehindPace(progress: BenchmarkProgressState, nowMs = Date.now()): boolean {
+  if (
+    !progress.startedMs ||
+    !progress.actionsUsed ||
+    progress.submissionsLeft === undefined ||
+    progress.submissionsLeft <= 0
+  )
+    return false;
+  const secondsLeft = effectiveProgressSecondsLeft(progress, nowMs);
+  if (secondsLeft === undefined || secondsLeft <= 0) return false;
+  const elapsedMinutes = Math.max((nowMs - progress.startedMs) / 60_000, 1 / 60);
+  const historicalRate = progress.actionsUsed / elapsedMinutes;
+  const requiredRate = progress.submissionsLeft / (secondsLeft / 60);
+  return historicalRate < requiredRate;
+}
+
+export function benchmarkProgressSendNowText(progress: BenchmarkProgressState, nowMs = Date.now()): string {
+  const submissions = progress.submissionsLeft ?? 'unknown';
+  const seconds = effectiveProgressSecondsLeft(progress, nowMs);
+  const roundedSeconds = seconds === undefined ? 'unknown' : Math.max(0, Math.floor(seconds));
+  return `${submissions} submissions and ${roundedSeconds} s left: send your verified plans now`;
+}
+
 function repetitionDecision(
   call: GuardedToolCall,
   threshold: number,
   window: number,
   history: GuardHistory,
+  exemptSubmissions: boolean,
 ): GuardDecision | null {
+  if (exemptSubmissions && isSubmissionToolCall(call)) return null;
   const key = canonicalizeToolCall(call);
   const recent = history.slice(Math.max(0, history.length - window));
   let seen = 0;
@@ -417,7 +462,13 @@ export function decideToolCall(call: GuardedToolCall, config: GuardsConfig, hist
   if (command !== null) return command;
   const size = diffSizeDecision(call, maxEditBytesOf(config));
   if (size !== null) return size;
-  const repeat = repetitionDecision(call, repetitionThreshold(config), repetitionWindow(config), history);
+  const repeat = repetitionDecision(
+    call,
+    repetitionThreshold(config),
+    repetitionWindow(config),
+    history,
+    config.repetition?.exemptSubmissions === true,
+  );
   if (repeat !== null) return repeat;
   return ALLOW;
 }
@@ -433,10 +484,17 @@ const GUARD_FAILED_CLOSED: GuardDecision = Object.freeze({
  * Pi extension: one `tool_call` handler applying all three rules. A throw anywhere in
  * the decision path blocks the call.
  */
+const BENCHMARK_STALL_WINDOW = 6;
+const URGENT_STATE_BLOCK = 3;
+const URGENT_TERMINATE_BLOCK = 8;
+
 export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFactory {
   const window = Math.max(repetitionWindow(options), 1);
   return (pi) => {
     const history: ToolCallSample[] = [];
+    let consecutiveUrgencyBlocks = 0;
+    let stallCalls = 0;
+    let stallSubmissionsLeft: number | undefined;
     pi.on('tool_call', (event, ctx) => {
       const call: GuardedToolCall = {
         toolName: String(event.toolName),
@@ -445,13 +503,51 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
       let decision: GuardDecision;
       try {
         decision = decideToolCall(call, { ...options, cwd: options.cwd ?? ctx?.cwd ?? process.cwd() }, history);
-        history.push({ key: canonicalizeToolCall(call) });
-        while (history.length > window) history.shift();
+
+        const progress = options.benchmarkProgress;
+        if (progress && !isSubmissionToolCall(call) && benchmarkProgressBehindPace(progress)) {
+          if (stallSubmissionsLeft !== progress.submissionsLeft) {
+            stallSubmissionsLeft = progress.submissionsLeft;
+            stallCalls = 1;
+          } else {
+            stallCalls += 1;
+          }
+          if (!decision.block && stallCalls >= BENCHMARK_STALL_WINDOW)
+            decision = block(
+              'benchmark_stall',
+              'tool calls are not changing submissionsLeft while the clock is behind pace',
+            );
+        } else {
+          stallCalls = 0;
+          stallSubmissionsLeft = undefined;
+        }
+
+        if (decision.block && (decision.rule === 'repetition' || decision.rule === 'benchmark_stall')) {
+          consecutiveUrgencyBlocks += 1;
+          if (progress && consecutiveUrgencyBlocks >= URGENT_STATE_BLOCK) {
+            decision = {
+              ...decision,
+              reason: `blocked (${decision.rule}): ${benchmarkProgressSendNowText(progress)}`,
+            };
+          }
+        } else {
+          consecutiveUrgencyBlocks = 0;
+        }
+        if (!decision.block) {
+          history.push({ key: canonicalizeToolCall(call) });
+          while (history.length > window) history.shift();
+        }
       } catch {
         // Fail closed: an exception is never a reason to let the call through.
         decision = GUARD_FAILED_CLOSED;
+        consecutiveUrgencyBlocks = 0;
       }
-      if (decision.block) return { block: true, reason: decision.reason };
+      if (decision.block)
+        return {
+          block: true,
+          reason: decision.reason,
+          ...(consecutiveUrgencyBlocks >= URGENT_TERMINATE_BLOCK ? { terminate: true } : {}),
+        };
       return undefined;
     });
   };

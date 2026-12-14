@@ -205,7 +205,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         maxNoProgressTurns: Number.POSITIVE_INFINITY,
         disableVerifierCache: true,
         maxReopen: 100,
-        toolCallRepetition: { threshold: Number.MAX_SAFE_INTEGER },
+        toolCallRepetition: { threshold: 3, window: 12, exemptSubmissions: true },
         cappedWorkRules: 'benchmark',
         // New dispatches still stop at the scoring wall; this grace only lets an already-started final stream settle usage.
         wallClockCompletionGraceMs: 120_000,

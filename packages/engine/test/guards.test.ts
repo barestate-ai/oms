@@ -10,6 +10,7 @@ import {
   canonicalizeToolCall,
   createGuardsExtension,
   decideToolCall,
+  isSubmissionToolCall,
   type GuardHistory,
   type GuardedToolCall,
   type GuardsConfig,
@@ -171,6 +172,38 @@ test('repetition blocks the third identical call and tolerates different inputs'
     ...Array.from({ length: 12 }, () => ({ key: 'bash:{"command":"echo other"}' })),
   ];
   assert.equal(decideToolCall(call, config, old).block, false, 'repeats fell out of the window');
+});
+
+test('submission detection exempts only direct measured submissions', () => {
+  assert.equal(isSubmissionToolCall({ toolName: 'measured_submit_tx', input: { transaction: 'abc' } }), true);
+  assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: './submit-tx abc' } }), true);
+  assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: 'node build.mjs; ./submit-tx abc' } }), true);
+  assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: './submit-tx --status' } }), false);
+  assert.equal(
+    isSubmissionToolCall({ toolName: 'bash', input: { command: 'tail -3 ledger; ./submit-tx --status|grep secondsLeft' } }),
+    false,
+  );
+  assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: 'echo ./submit-tx abc' } }), false);
+});
+
+test('submission exemption does not disable repetition guarding for read-only status polls', () => {
+  cleanup();
+  const config: GuardsConfig = {
+    cwd: tempDir(),
+    repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+  };
+  const measured: GuardedToolCall = { toolName: 'measured_submit_tx', input: { transaction: 'same' } };
+  const measuredHistory = [measured, measured].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(decideToolCall(measured, config, measuredHistory).block, false, 'real submissions stay exempt');
+
+  const poll: GuardedToolCall = {
+    toolName: 'bash',
+    input: { command: 'tail -3 ledger; ./submit-tx --status|grep secondsLeft' },
+  };
+  const pollHistory = [poll, poll].map((call) => ({ key: canonicalizeToolCall(call) }));
+  const decision = decideToolCall(poll, config, pollHistory);
+  assert.equal(decision.block, true, 'the read-only poll is still repetition-guarded');
+  assert.equal(decision.block === true && decision.rule, 'repetition');
 });
 
 test('an oversize write or edit is blocked, an under-limit one is allowed', () => {
@@ -367,6 +400,88 @@ test('session: the third identical bash call is blocked and the first two ran', 
     assert.match(JSON.stringify(results[0]), /same-thing/);
     assert.match(JSON.stringify(results[1]), /same-thing/);
     assert.equal(h.faux.state.callCount, 4);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: repeated read-only polls escalate to concrete budget state and terminate the batch', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 15,
+    submissionsLeft: 35,
+    secondsLeft: 240,
+    budgetReadMs: now,
+    lastSubmissionMs: now,
+  };
+  const command = 'tail -3 ledger; ./submit-tx --status|grep secondsLeft';
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+        benchmarkProgress: progress,
+      }),
+    ],
+    responses: [
+      ...Array.from({ length: 12 }, () => fauxAssistantMessage(fauxToolCall('bash', { command }))),
+      fauxAssistantMessage(fauxText('should not be requested')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('poll');
+
+    const results = toolResults(h);
+    assert.equal(h.faux.state.callCount, 10, 'the eighth consecutive block terminates instead of asking for another turn');
+    assert.equal(results.length, 10);
+    assert.match(JSON.stringify(results[2]), /repeats an identical bash call/);
+    assert.match(
+      JSON.stringify(results[4]),
+      /blocked \(repetition\): 35 submissions and \d+ s left: send your verified plans now/,
+    );
+    assert.ok(!transcriptText(h).includes('should not be requested'));
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: diverse no-progress calls trigger the benchmark stall detector', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 15,
+    submissionsLeft: 35,
+    secondsLeft: 240,
+    budgetReadMs: now,
+    lastSubmissionMs: now,
+  };
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+        benchmarkProgress: progress,
+      }),
+    ],
+    responses: [
+      ...Array.from({ length: 8 }, (_, index) =>
+        fauxAssistantMessage(fauxToolCall('bash', { command: `echo stall-probe-${index}` })),
+      ),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('probe');
+
+    const results = toolResults(h);
+    assert.equal(results.length, 8);
+    assert.ok(!JSON.stringify(results.slice(0, 5)).includes('benchmark_stall'), 'the first five distinct calls run');
+    assert.match(JSON.stringify(results[5]), /blocked \(benchmark_stall\): tool calls are not changing submissionsLeft/);
+    assert.match(
+      JSON.stringify(results[7]),
+      /blocked \(benchmark_stall\): 35 submissions and \d+ s left: send your verified plans now/,
+    );
   } finally {
     h.dispose();
   }

@@ -1,6 +1,7 @@
 import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
+import type { BenchmarkProgressState } from './session-types.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
 
@@ -31,6 +32,7 @@ export interface BenchmarkScoreboard {
   simulationFailures: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
+  zeroGainStreak: number;
   coveredPairs: Set<string>;
   submissionsLeft?: number;
   secondsLeft?: number;
@@ -45,6 +47,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   simulationFailures: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
+  zeroGainStreak: 0,
   coveredPairs: new Set(),
   families: new Map(),
 });
@@ -144,37 +147,20 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
   }
 }
 
-const EXCLUDED_PROGRAMS = new Set([
-  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
-  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
-  'noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV',
-  'mnoopTCrg4p8ry25e4bcWA9XZjbNjMTfgYVGGEdRsf3',
-]);
-
-const FAMILY_HINTS = ['spl-token', 'token-2022', 'stake', 'vote', 'address-lookup-table', 'associated-token', 'precompile'];
-
 export interface CoveredPairBlock {
   coveredPairs: string[];
-  excludedPairs: string[];
-  untriedFamilyHints: string[];
 }
 
-/** Return a block only when static resolution proves every potentially scoring pair is already confirmed covered or excluded. */
+/** Return a block only when static resolution proves every potentially scoring pair is already proven non-scoring in this session. */
 export function provablyCoveredTransaction(scoreboard: BenchmarkScoreboard, transaction: string): CoveredPairBlock | undefined {
   const extraction = extractTransactionPairs(transaction);
   if (!extraction?.complete || !extraction.pairs.length) return undefined;
   const coveredPairs: string[] = [];
-  const excludedPairs: string[] = [];
   for (const pair of extraction.pairs) {
-    if (EXCLUDED_PROGRAMS.has(pairProgram(pair))) excludedPairs.push(pair);
-    else if (scoreboard.coveredPairs.has(pair)) coveredPairs.push(pair);
+    if (scoreboard.coveredPairs.has(pair)) coveredPairs.push(pair);
     else return undefined;
   }
-  return {
-    coveredPairs,
-    excludedPairs,
-    untriedFamilyHints: FAMILY_HINTS.filter((family) => !scoreboard.families.has(family)),
-  };
+  return { coveredPairs };
 }
 
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
@@ -213,6 +199,7 @@ export function recordMeasuredSubmission(
   current.submissions += 1;
   if (result.ok) current.successful += 1;
   current.gained += newPairs.length;
+  scoreboard.zeroGainStreak = newPairs.length === 0 ? scoreboard.zeroGainStreak + 1 : 0;
   for (const pair of newPairs) {
     current.programs.add(pairProgram(pair));
     scoreboard.coveredPairs.add(pair);
@@ -306,6 +293,10 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
       ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
       : 'pace: waiting for the first measured action budget reading';
   const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
+  const zeroGain =
+    scoreboard.zeroGainStreak >= 2
+      ? `breadth pressure: the last ${scoreboard.zeroGainStreak} measured submissions added 0 new pairs; switch the next probe to an untried independent ledger family unless the transaction already contains a proven new pair`
+      : undefined;
   const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
   const allocation = !best
@@ -327,6 +318,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     'Measured-action scoreboard:',
     pace,
     allocation,
+    ...(zeroGain ? [zeroGain] : []),
     families,
     preflightText,
     'Never hold back a verified action because a fuller or higher-value action might become available.',
@@ -364,9 +356,19 @@ const simulationFailureText = (value: TransactionSimulationResult): string => {
 
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
+  progress?: BenchmarkProgressState,
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
   const scoreboard = createBenchmarkScoreboard();
+  if (progress) progress.startedMs = scoreboard.startedMs;
+  const publishProgress = () => {
+    if (!progress) return;
+    progress.actionsUsed = scoreboard.actionsUsed;
+    progress.submissionsLeft = scoreboard.submissionsLeft;
+    progress.secondsLeft = scoreboard.secondsLeft;
+    progress.budgetReadMs = scoreboard.budgetReadMs;
+    progress.lastSubmissionMs = scoreboard.lastSubmissionMs;
+  };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
   const invalidTransactions = new Set<string>();
@@ -425,10 +427,8 @@ ${benchmarkScoreboardText(scoreboard)}`,
             reason: 'already-covered-pairs',
             budgetConsumed: false,
             coveredPairs: coveredBlock.coveredPairs,
-            excludedPairs: coveredBlock.excludedPairs,
-            untriedFamilyHints: coveredBlock.untriedFamilyHints,
             instruction:
-              'Every statically resolvable scoring instruction in this transaction is already confirmed covered or excluded, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent ledger family or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
+              'Every statically resolvable scoring instruction in this transaction is already proven non-scoring in this session, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent family in your ledger or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
           };
           return {
             content: [
@@ -537,6 +537,14 @@ ${benchmarkScoreboardText(scoreboard)}`,
             };
           }
           recordMeasuredSubmission(scoreboard, family, measured);
+          if (measured.ok) {
+            const extraction = extractTransactionPairs(params.transaction);
+            if (extraction?.complete) {
+              const gained = new Set(measured.newPairs ?? []);
+              for (const pair of extraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
+            }
+          }
+          publishProgress();
           const expectation =
             params.expectedNewPairs === undefined
               ? undefined

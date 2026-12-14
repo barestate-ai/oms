@@ -70,6 +70,15 @@ export interface ClientLaunchResult {
   timedOut?: boolean;
 }
 
+export interface BenchmarkProgressState {
+  startedMs?: number;
+  actionsUsed?: number;
+  submissionsLeft?: number;
+  secondsLeft?: number;
+  budgetReadMs?: number;
+  lastSubmissionMs?: number;
+}
+
 /** What a pinned task session and a folder chat are opened with alike. */
 export interface CommonSessionOptions {
   environment: HarnessEnvironment;
@@ -111,10 +120,12 @@ export interface CommonSessionOptions {
   modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
-  /** Optional repetition-guard override; benchmark contenders may intentionally repeat one measured action script. */
-  toolCallRepetition?: { threshold?: number; window?: number };
+  /** Optional repetition-guard override; benchmark contenders exempt real submissions but still guard read-only repeats. */
+  toolCallRepetition?: { threshold?: number; window?: number; exemptSubmissions?: boolean };
   /** Benchmark runner only: measured-action cells use the adaptive scoreboard and clock-pace procedure. */
   cappedWorkRules?: 'standard' | 'benchmark';
+  /** Benchmark-only mutable progress shared by the measured submission wrapper and stall guard. */
+  benchmarkProgress?: BenchmarkProgressState;
   /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
   clientIo?: ClientIo;
 }

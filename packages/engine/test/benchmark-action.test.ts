@@ -100,6 +100,20 @@ test('the benchmark scoreboard switches to exploiting the dominant measured fami
   assert.match(text, /packed across independent deployments when the task permits/);
 });
 
+
+test('the scoreboard pushes an untried-family pivot after consecutive zero-new-pair submissions', () => {
+  const now = 1_000_000;
+  const board = createBenchmarkScoreboard(now - 600_000);
+  recordMeasuredSubmission(board, 'compute-budget', submitResult(1, 49, 1200, []), now);
+  recordMeasuredSubmission(board, 'compute-budget', submitResult(2, 48, 1190, []), now);
+  const stalled = benchmarkScoreboardText(board, now);
+  assert.match(stalled, /breadth pressure: the last 2 measured submissions added 0 new pairs/);
+  assert.match(stalled, /switch the next probe to an untried independent ledger family/);
+
+  recordMeasuredSubmission(board, 'compute-budget', submitResult(3, 47, 1180, ['11111111111111111111111111111111:2']), now);
+  assert.doesNotMatch(benchmarkScoreboardText(board, now), /breadth pressure/);
+});
+
 test('clock pace is the only brake and only engages when actions outrun time', () => {
   const now = 1_000_000;
   const board = createBenchmarkScoreboard(now - 60_000);
@@ -447,9 +461,6 @@ test('covered-pair detection blocks only after every pair is confirmed covered',
     'ComputeBudget111111111111111111111111111111:2',
     'ComputeBudget111111111111111111111111111111:3',
   ]);
-  assert.deepEqual(block?.excludedPairs, []);
-  assert.ok(block?.untriedFamilyHints.includes('spl-token'));
-  assert.ok(block?.untriedFamilyHints.includes('stake'));
 });
 
 test('measured_submit_tx blocks a different-byte transaction whose pairs are already covered', async () => {
@@ -506,7 +517,8 @@ test('measured_submit_tx blocks a different-byte transaction whose pairs are alr
   assert.equal(reply.reason, 'already-covered-pairs');
   assert.equal(reply.budgetConsumed, false);
   assert.deepEqual(reply.coveredPairs, pairs);
-  assert.ok(reply.untriedFamilyHints.includes('spl-token'));
+  assert.match(reply.instruction, /untried independent family in your ledger/);
+  assert.doesNotMatch(JSON.stringify(reply), /MemoSq4gq|noopb9bk|spl-token|stake/);
   assert.match(second.content[0].text, /1 already-covered transactions blocked without budget/);
 });
 

@@ -14,8 +14,8 @@ import type { SessionTools } from '../src/runtime/session-tools.ts';
 import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
 import {
   BENCH_CAPPED_WORK,
-  CLAUDE_CAPPED_WORK,
-  CLAUDE_DEPLOYMENT_KNOWLEDGE,
+  STANDARD_CAPPED_WORK,
+  SOLANA_DEPLOYMENT_KNOWLEDGE,
   CO_AUTHOR_TRAILER,
 } from '../src/runtime/system-prompt.ts';
 
@@ -120,7 +120,7 @@ test('capped-work guidance is appended once across turns regardless of provider'
   const first = await start('claude-code', 'Trusted prompt');
   assert.ok(first.startsWith('Trusted prompt\n\nCapped Solana work procedure:'));
   assert.equal(await start('claude-code', first), first);
-  assert.equal(first.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
+  assert.equal(first.split(SOLANA_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.equal(await start('claude-code', 'Trusted prompt'), first);
   assert.equal(await start('openai', 'Trusted prompt'), first);
   assert.equal(
@@ -129,11 +129,11 @@ test('capped-work guidance is appended once across turns regardless of provider'
   );
 });
 
-test('each Claude guidance block is appended when only the other block is already present', async () => {
+test('each provider-neutral guidance block is appended when only the other block is already present', async () => {
   const start = await beforeStart(true);
-  for (const existing of [CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE]) {
+  for (const existing of [STANDARD_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE]) {
     const text = await start('claude-code', `Trusted prompt\n\n${existing}`);
-    for (const block of [CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE])
+    for (const block of [STANDARD_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE])
       assert.equal(text.split(block).length - 1, 1);
     assert.equal(await start('claude-code', text), text);
   }
@@ -143,7 +143,7 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
   const text = await start('openai');
   assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
-  assert.equal(text.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
+  assert.equal(text.split(SOLANA_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.match(text, /write a ledger file with at least five candidate families/);
   assert.match(text, /stable lowercase label/);
   assert.match(

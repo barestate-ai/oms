@@ -60,6 +60,7 @@ export async function assembleSession(
     signal: life.controller.signal,
     withUserOperation: life.withUserOperation,
   });
+  if (options.cappedWorkRules === 'benchmark' && !options.benchmarkProgress) options.benchmarkProgress = {};
   const tools = createSessionTools(options, life, env, account, extras.edge);
   const hooks = createSessionHooks(options, life, env, tools);
   // Whether a knowledge credential exists at start: it decides the prompt and which tools are declared to the model.

@@ -177,7 +177,7 @@ export function sharedCommitAttributionHint(attribution: {
     rules.push(`If you create a git commit in this turn, say in your reply that ${attribution.fallbackNotice}`);
   return rules.join('\n');
 }
-export const CLAUDE_CAPPED_WORK = lines(
+export const STANDARD_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
     '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
@@ -208,11 +208,13 @@ export const BENCH_CAPPED_WORK = lines(
   words(
     '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
     'index and installed packages. Give each family a stable lowercase label; record prerequisites, guessed useful work per action',
-    'and an action budget for each, and revise the ledger after measured results.',
+    'and an action budget for each, and revise the ledger after measured results. For repeatable programs, enumerate every',
+    'independent deployment first and budget actions per deployment instead of rediscovering them one at a time.',
   ),
   words(
-    '2. Explore with uncapped simulation before spending actions. Use measured_submit_tx for every capped transaction submission;',
-    'never invoke ./submit-tx directly.',
+    '2. Explore with uncapped simulation before spending actions. When many instructions reuse accounts, build address lookup',
+    'tables once up front in uncapped setup, then pack as many distinct useful instructions per transaction as fit. Use',
+    'measured_submit_tx for every capped transaction submission; never invoke ./submit-tx directly.',
   ),
   words(
     '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
@@ -233,7 +235,7 @@ export const BENCH_CAPPED_WORK = lines(
 
 // Verified in oms-bench-report-work/sdk-deps/node_modules/@anchor-lang/core (1.2.2):
 // dist/cjs/error.js (IdlInstructionStub) and dist/cjs/program/index.js (fetchIdl).
-export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
+export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
   'Solana deployment knowledge:',
   words(
     'Some programs run as many independent deployments with the same instruction set. SPL Governance DAOs deploy their own',
