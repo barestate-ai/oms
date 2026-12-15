@@ -179,6 +179,15 @@ test('the benchmark capped prompt says the completion test never justifies a fil
   );
 });
 
+test('the benchmark capped prompt uses the same exploit threshold as the measured scoreboard', () => {
+  assert.match(BENCH_CAPPED_WORK, /at least 2 new pairs per action over its last 3 submissions/);
+  assert.match(BENCH_CAPPED_WORK, /otherwise probe an untried independent ledger family/);
+  assert.doesNotMatch(
+    BENCH_CAPPED_WORK,
+    /once a family is the best measured scorer, put remaining submissions into that family/,
+  );
+});
+
 test('the benchmark system prompt does not reintroduce clock braking or holdback instructions', () => {
   const prompt = omsSystemPrompt('/work', 'ok', '', 'benchmark');
   assert.doesNotMatch(prompt, /slow only the submission cadence|Never hold back a verified action/);

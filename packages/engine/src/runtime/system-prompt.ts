@@ -218,8 +218,9 @@ export const BENCH_CAPPED_WORK = lines(
   ),
   words(
     '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
-    'across independent ledger families early; once a family is the best measured scorer, put remaining submissions into that family',
-    'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
+    'across independent ledger families early. Put remaining submissions into a family only while it measurably gains at least 2',
+    'new pairs per action over its last 3 submissions; otherwise probe an untried independent ledger family. Pack independent',
+    'deployments in v0/LUT transactions when profitable.',
   ),
   words(
     "4. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
