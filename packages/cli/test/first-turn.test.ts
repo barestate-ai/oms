@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { benchmarkContinuationInstruction, buildFirstTurn, HEADLESS_INSTRUCTION } from '../src/headless.ts';
+import {
+  benchmarkContinuationInstruction,
+  buildFirstTurn,
+  ensureBenchmarkProgress,
+  HEADLESS_INSTRUCTION,
+} from '../src/headless.ts';
 
 const status = { items: [{ id: 'swap', title: 'Swap tokens', status: 'active' }] };
 
@@ -36,4 +41,21 @@ test('benchmark continuation states budget facts and never asks for filler submi
     /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
   );
   assert.ok(!prompt.includes(HEADLESS_INSTRUCTION));
+});
+
+test('benchmark progress is one shared object across the headless launch copy', () => {
+  const options = { cappedWorkRules: 'benchmark' } as Parameters<typeof ensureBenchmarkProgress>[0];
+  const progress = ensureBenchmarkProgress(options);
+  assert.ok(progress);
+  assert.equal(options.benchmarkProgress, progress);
+  const launchCopy = { ...options, endRunOnProposal: true };
+  progress.submissionsLeft = 17;
+  progress.secondsLeft = 600;
+  progress.startedMs = 1_000_000;
+  progress.budgetReadMs = 1_000_000;
+  assert.equal(launchCopy.benchmarkProgress, progress);
+  assert.match(
+    benchmarkContinuationInstruction(launchCopy.benchmarkProgress, 1_000_000),
+    /17 submissions and 600 seconds/,
+  );
 });

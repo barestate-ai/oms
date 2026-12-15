@@ -415,8 +415,7 @@ export function createMeasuredSubmitExtension(
             ? [{ transactionFile: params.transactionFile }]
             : [{ transaction: params.transaction! }];
         if (batch && sources.length === 0) throw new Error('transactionFiles must contain at least one path');
-        for (const source of sources)
-          if (source.transactionFile !== undefined) validateTransactionFilePath(source.transactionFile);
+        if (!batch && params.transactionFile !== undefined) validateTransactionFilePath(params.transactionFile);
         if ((params.transactionFile !== undefined || batch) && !execute.readFile)
           throw new Error('transactionFile requires a sandbox file reader');
 
@@ -460,6 +459,21 @@ export function createMeasuredSubmitExtension(
         };
 
         const processOne = async (source: { transaction?: string; transactionFile?: string }) => {
+          if (source.transactionFile !== undefined)
+            try {
+              validateTransactionFilePath(source.transactionFile);
+            } catch (error) {
+              return {
+                reply: {
+                  executed: false,
+                  reason: 'invalid-transaction-file',
+                  budgetConsumed: false,
+                  transactionFile: source.transactionFile,
+                  error: (error as Error).message,
+                },
+                isError: true,
+              };
+            }
           const loaded = await readTransaction(source);
           if (loaded.failure) return loaded.failure;
           const transaction = loaded.transaction!;

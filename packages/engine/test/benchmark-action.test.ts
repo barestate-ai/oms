@@ -485,6 +485,26 @@ test('measured_submit_tx submits transactionFiles in order in one call with one 
   assert.equal(calls.filter((argv) => argv[0] === './submit-tx').length, 2);
 });
 
+test('measured_submit_tx batch returns a non-consuming result for a bad path and still submits later entries', async () => {
+  const { tool, calls } = await measuredBatchTool({ 'built/two.base64': 'BQYHCAk=' });
+  const result = await tool.execute('batch-bad-path', {
+    transactionFiles: ['../outside.base64', 'built/two.base64'],
+    family: 'system',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.results.length, 2);
+  assert.equal(reply.results[0].executed, false);
+  assert.equal(reply.results[0].budgetConsumed, false);
+  assert.equal(reply.results[0].reason, 'invalid-transaction-file');
+  assert.match(reply.results[0].error, /workspace-relative|must not contain/);
+  assert.equal(reply.results[1].executed, true);
+  assert.deepEqual(
+    calls.filter((argv) => argv[0] === './submit-tx'),
+    [['./submit-tx', 'BQYHCAk=']],
+  );
+  assert.equal(result.isError, true);
+});
+
 test('measured_submit_tx batch applies per-transaction duplicate checks and continues in order', async () => {
   const { tool, calls } = await measuredBatchTool({
     'built/one.base64': 'AAECAwQ=',

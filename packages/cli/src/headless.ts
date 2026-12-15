@@ -77,6 +77,12 @@ export const HEADLESS_INSTRUCTION =
 
 type BenchmarkProgress = NonNullable<HarnessSessionOptions['benchmarkProgress']>;
 
+/** Create benchmark progress before the ownership-launch options copy so continuations and measured submissions share one object. */
+export function ensureBenchmarkProgress(options: HarnessSessionOptions): BenchmarkProgress | undefined {
+  if (options.cappedWorkRules === 'benchmark' && !options.benchmarkProgress) options.benchmarkProgress = {};
+  return options.benchmarkProgress;
+}
+
 /** Benchmark turn continuations carry the measured budget facts and the no-filler rule rather than generic task completion pressure. */
 export function benchmarkContinuationInstruction(progress?: BenchmarkProgress, nowMs = Date.now()): string {
   const submissions = progress?.submissionsLeft ?? 'unknown';
@@ -129,6 +135,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
   let noProgressContinuations = 0;
   const knowledgeCalls: Record<string, number> = {};
   try {
+    ensureBenchmarkProgress(options);
     harness = await openHarnessWithOwnership(
       { ...options, endRunOnProposal: true },
       {
