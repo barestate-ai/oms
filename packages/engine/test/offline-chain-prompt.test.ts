@@ -33,11 +33,7 @@ test('production dispatch names the offline chain and build timeout without a dy
     assert.equal(f.faux.state.callCount, 1);
     assert.equal(prompts.length, 1);
     const prompt = prompts[0]!;
-    assert.equal(
-      prompt,
-      harness.session.systemPrompt.replaceAll(f.task.codeRoot, '/work'),
-      'the static prompt reaches the provider with only the sandbox cwd rewrite',
-    );
+    assert.equal(prompt, harness.session.systemPrompt, 'the static path-stable prompt reaches the provider unchanged');
     assert.match(prompt, /offline Surfpool at \$SURFNET_RPC_URL \(= \$SOLANA_RPC_URL\)/);
     assert.match(prompt, /no mainnet/i);
     assert.match(prompt, /explicit timeouts for long builds/i);

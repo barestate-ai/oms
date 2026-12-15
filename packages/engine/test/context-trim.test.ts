@@ -7,6 +7,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import {
   BYTES_PER_TOKEN,
   createContextTrimmer,
+  withoutAssistantReasoning,
   CONTEXT_TRIM_KEEP,
   CONTEXT_TRIM_START,
   CONTEXT_TRIM_TARGET,
@@ -358,6 +359,46 @@ test('old assistant reasoning is trimmed with the tool results, and its paired i
   assert.equal((sent[2] as { toolCallId: string }).toolCallId, 'c0', 'the result of a renamed call is renamed with it');
   assert.equal((sent[sent.length - 1] as { toolCallId: string }).toolCallId, 'c9|fc_9');
   for (let n = 0; n < 10; n++) assert.match(JSON.stringify(sent), new RegExp(`step ${n}`));
+});
+
+test('withoutAssistantReasoning removes every reasoning block deterministically and normalizes paired call ids', () => {
+  const sig = (n: number) => JSON.stringify({ type: 'reasoning', id: `rs_${n}`, encrypted_content: 'e'.repeat(500) });
+  const step = (n: number) => [
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: sig(n) },
+        { type: 'toolCall', id: `c${n}|fc_${n}`, name: 'bash', arguments: { command: `step ${n}` } },
+      ],
+    },
+    result(n, 10, `c${n}|fc_${n}`),
+  ];
+  const messages = [{ role: 'user', content: 'go' }, ...step(0), ...step(1)] as Array<{
+    role: string;
+    content?: unknown;
+    toolCallId?: string;
+  }>;
+  const sent = withoutAssistantReasoning(messages);
+  assert.notEqual(sent, messages);
+  assert.equal(JSON.stringify(sent).includes('thinkingSignature'), false);
+  const assistants = sent.filter((m) => m.role === 'assistant') as Array<{
+    content: Array<{ type: string; id?: string }>;
+  }>;
+  assert.deepEqual(
+    assistants.map((m) => m.content.map((b) => b.type)),
+    [['toolCall'], ['toolCall']],
+    'even the newest reasoning is omitted, so later requests stay append-only',
+  );
+  assert.deepEqual(
+    assistants.map((m) => m.content[0]!.id),
+    ['c0', 'c1'],
+  );
+  assert.deepEqual(
+    sent.filter((m) => m.role === 'toolResult').map((m) => m.toolCallId),
+    ['c0', 'c1'],
+  );
+  for (let n = 0; n < 2; n++) assert.match(JSON.stringify(sent), new RegExp(`step ${n}`));
+  assert.equal(withoutAssistantReasoning(sent), sent, 'the transform reaches a fixed point');
 });
 
 test('after forgetReasoning, every message sent so far goes without reasoning and with renamed ids; newer messages keep theirs', () => {

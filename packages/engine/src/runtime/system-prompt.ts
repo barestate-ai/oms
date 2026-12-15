@@ -263,7 +263,7 @@ export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
 );
 
 /**
- * The session system prompt. The static parts come first and the per-task text (task root, toolchain report) last, so the
+ * The session system prompt. The static parts come first and the per-task text (toolchain report) last, so the
  * reference prefix and the program index stay inside the provider's cached prompt prefix and are identical in every session.
  */
 export function omsSystemPrompt(
@@ -278,7 +278,7 @@ export function omsSystemPrompt(
     HAND_ENCODING,
     words(
       'You are OMS, a Solana coding agent.',
-      `Work only in the selected ${taskRoot} task.`,
+      'Work only in the selected task directory.',
       'Use offline Surfpool at $SURFNET_RPC_URL (= $SOLANA_RPC_URL), no mainnet, and explicit timeouts for long builds. task_status',
       'returns the trusted requirements: call it when the first message does not already carry them, or to re-read item states after a',
       'verification. toolchain_check details compatibility findings when the report below shows any.',
@@ -339,7 +339,7 @@ export function omsChatPrompt(folder: string, toolchainSummary: string, tail = '
     HAND_ENCODING,
     words(
       'You are OMS, a Solana coding agent.',
-      `You work in place in ${folder}: your edits there are real and immediate, and its files may hold the user's uncommitted`,
+      "You work in place in the selected folder: your edits there are real and immediate, and its files may hold the user's uncommitted",
       'work. Make focused changes, and never delete or overwrite work you did not make unless the user asks.',
       'This chat has no pinned requirements, no independent evaluator and no propose_done: check your work with real sandbox',
       'commands and tell the user what you ran and what it showed.',

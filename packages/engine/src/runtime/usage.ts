@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   constants,
   closeSync,
@@ -77,6 +77,55 @@ function count(value: unknown): value is number {
 }
 export type ModelUsageObserver = (model: Model<Api>) => ((outcome: 'ok' | 'error') => void) | undefined;
 
+/** Content-free evidence for prompt-cache diagnosis: exact structural hashes of the final outbound payload, never its text. */
+export interface MeteredCacheObservation {
+  readonly dispatchId: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly at: number;
+  readonly input_items: number;
+  readonly input_item_hashes: string[];
+  readonly reasoning_items: number;
+  readonly payload_bytes: number;
+  readonly payload_hash: string;
+  readonly cached_tokens?: number;
+  readonly cache_write_tokens?: number;
+  readonly input_tokens?: number;
+  readonly output_tokens?: number;
+  readonly reasoning_tokens?: number;
+  readonly stop_reason?: string;
+}
+
+const payloadHash = (value: unknown): string =>
+  createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+
+function summarizeMeteredPayload(
+  body: Record<string, unknown>,
+): Omit<
+  MeteredCacheObservation,
+  | 'dispatchId'
+  | 'provider'
+  | 'modelId'
+  | 'at'
+  | 'cached_tokens'
+  | 'cache_write_tokens'
+  | 'input_tokens'
+  | 'output_tokens'
+  | 'reasoning_tokens'
+  | 'stop_reason'
+> {
+  const input = Array.isArray(body.input) ? body.input : [];
+  return {
+    input_items: input.length,
+    input_item_hashes: input.map(payloadHash),
+    reasoning_items: input.filter(
+      (item) => item && typeof item === 'object' && (item as { type?: unknown }).type === 'reasoning',
+    ).length,
+    payload_bytes: Buffer.byteLength(JSON.stringify(body)),
+    payload_hash: payloadHash(body),
+  };
+}
+
 export interface MeteredStreamOptions {
   /** Capture the original agent.streamFunction before replacing it. */
   readonly streamFunction: StreamFn;
@@ -103,6 +152,8 @@ export interface MeteredStreamOptions {
   /** Called when the provider rejects a request with a bare 400 that gives no reason, before the turn is retried. */
   readonly onBareBadRequest?: () => void;
   readonly observeModelUsage?: ModelUsageObserver;
+  /** Content-free cache diagnostic sink. Called once when a metered stream finishes, including failed streams; must never throw into inference. */
+  readonly observeCacheRequest?: (record: MeteredCacheObservation) => void;
   /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
   readonly wallClockCompletionGraceMs?: number;
 }
@@ -362,6 +413,13 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     let httpRequests = 0;
     let reportModelUsage: ReturnType<ModelUsageObserver>;
     let nativeRequestObserved = false;
+    let payloadObservation: ReturnType<typeof summarizeMeteredPayload> | undefined;
+    let usageObservation: Partial<
+      Pick<
+        MeteredCacheObservation,
+        'cached_tokens' | 'cache_write_tokens' | 'input_tokens' | 'output_tokens' | 'reasoning_tokens' | 'stop_reason'
+      >
+    > = {};
     const reportOutcome = (outcome: 'ok' | 'error'): void => {
       if (httpRequests > 0 || nativeRequestObserved) reportModelUsage?.(outcome);
     };
@@ -437,9 +495,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       (isRetryableAssistantError({ stopReason: 'error', errorMessage: cause } as AssistantMessage) || bare(cause));
     const quotaError = (cause: string | undefined): boolean =>
       !!cause &&
-      /(?:usage.?limit|hit\b[^.\n]*\blimit|quota|insufficient_quota|out of budget|billing|payment|credit)/i.test(
-        cause,
-      );
+      /(?:usage.?limit|hit\b[^.\n]*\blimit|quota|insufficient_quota|out of budget|billing|payment|credit)/i.test(cause);
     const quotaOrAuth = (cause: string | undefined): boolean =>
       quotaError(cause) ||
       (!!cause &&
@@ -581,12 +637,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
       reportOutcome('error');
       reportModelUsage = undefined;
       await delay(3_000, undefined, { signal: controller.signal });
-      const retry = streamAttempt(
-        selectedModel,
-        context,
-        { ...options, signal: controller.signal },
-        retries - 1,
-      );
+      const retry = streamAttempt(selectedModel, context, { ...options, signal: controller.signal }, retries - 1);
       for await (const next of retry) output.push(next);
       output.end();
       return true;
@@ -829,6 +880,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               body.n = 1;
             }
             enforceCachePolicy(model, body);
+            payloadObservation = summarizeMeteredPayload(body);
             return body;
           },
         };
@@ -892,7 +944,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               event.error.rawStopReason === CLAUDE_CODE_EMPTY_RESPONSE &&
               event.reason !== 'aborted' &&
               !controller.signal.aborted &&
-              await pipeRetry(observedSettled)
+              (await pipeRetry(observedSettled))
             ) {
               // Charge the failed attempt at the usage its provider reported — or its full bound
               // when no receipt exists — then admit the retry against the remaining budget.
@@ -940,11 +992,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 return;
               }
             }
-            if (
-              !isClaudeCodeModel(model) &&
-              event.reason !== 'aborted' &&
-              interrupted(errorMessage, !producedOutput)
-            )
+            if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage, !producedOutput))
               return;
             const tinkerQuota = responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model);
             if (tinkerQuota) {
@@ -959,7 +1007,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               );
               return;
             }
-            const released = !observedSettled && uncertain(receiptCause('usage-unknown', 'provider-error', errorMessage));
+            const released =
+              !observedSettled && uncertain(receiptCause('usage-unknown', 'provider-error', errorMessage));
             failed(
               observedSettled
                 ? 'The provider request failed after reporting its usage; that usage was counted.'
@@ -1011,6 +1060,16 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               return;
             }
             settled = true;
+            usageObservation = {
+              cached_tokens: event.message.usage.cacheRead,
+              cache_write_tokens: event.message.usage.cacheWrite,
+              input_tokens: event.message.usage.input,
+              output_tokens: event.message.usage.output,
+              ...(event.message.usage.reasoning === undefined
+                ? {}
+                : { reasoning_tokens: event.message.usage.reasoning }),
+              stop_reason: event.message.stopReason,
+            };
             reportOutcome('ok');
             output.push({ ...event, message: cleanMessage(event.message) });
             output.end();
@@ -1032,12 +1091,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         }
         if (releaseUnsent() || releaseRejected()) return;
         const catchCause = error instanceof Error ? error.message : undefined;
-        if (
-          !isClaudeCodeModel(model) &&
-          dispatched &&
-          interrupted(catchCause, !producedOutput)
-        )
-          return;
+        if (!isClaudeCodeModel(model) && dispatched && interrupted(catchCause, !producedOutput)) return;
         const released = uncertain(
           receiptCause(
             'usage-unknown',
@@ -1054,6 +1108,20 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           controller.signal.aborted,
         );
       } finally {
+        if (dispatchId && payloadObservation && config.observeCacheRequest) {
+          try {
+            config.observeCacheRequest({
+              dispatchId,
+              provider: model.provider,
+              modelId: model.id,
+              at: clock(),
+              ...payloadObservation,
+              ...usageObservation,
+            });
+          } catch {
+            // Cache diagnostics are evidence only; they must never change inference.
+          }
+        }
         clearTimeout(timer);
         options?.signal?.removeEventListener('abort', onCallerAbort);
         if (onAbort) controller.signal.removeEventListener('abort', onAbort);

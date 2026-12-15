@@ -120,6 +120,54 @@ test('local model reporting counts metered provider requests and sends only mode
     assert.deepEqual(JSON.parse(String(init?.body)), { provider: model.provider, model: model.id, outcome });
   }
 });
+test('cache diagnostics record final payload item hashes and completed cached-token usage without payload content', async () => {
+  const records: Array<Record<string, unknown>> = [];
+  const providerFetch = async () => new Response(null, { status: 200 });
+  const metered = createMeteredStream({
+    ledger: createBudgetLedger({ caps, clock: Date.now, persist() {} }),
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 50,
+    logicalTurnId: () => 'cache-diagnostic-test',
+    observeCacheRequest: (record) => records.push({ ...(record as unknown as Record<string, unknown>) }),
+    async streamFunction(selected, _context, options) {
+      await options?.onPayload?.(
+        {
+          model: selected.id,
+          input: [
+            { type: 'message', role: 'developer', content: 'static instructions' },
+            { type: 'reasoning', id: 'rs_1', encrypted_content: 'encrypted' },
+            { type: 'message', role: 'user', content: 'private prompt text' },
+          ],
+        },
+        selected,
+      );
+      await options?.fetch?.(selected.baseUrl);
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'done', reason: 'stop', message: message() });
+      stream.end();
+      return stream;
+    },
+  });
+  const stream = await metered(model, normalizeContext({ messages: [] }), { fetch: providerFetch as typeof fetch });
+  for await (const _event of stream) void _event;
+  assert.equal((await stream.result()).stopReason, 'stop');
+  assert.equal(records.length, 1);
+  const record = records[0]!;
+  assert.equal(record.input_items, 3);
+  assert.equal(record.reasoning_items, 1);
+  assert.equal((record.input_item_hashes as string[]).length, 3);
+  assert.ok((record.input_item_hashes as string[]).every((hash) => /^[0-9a-f]{16}$/.test(hash)));
+  assert.equal(record.cached_tokens, 3);
+  assert.equal(record.cache_write_tokens, 2);
+  assert.equal(record.input_tokens, 10);
+  assert.equal(record.output_tokens, 5);
+  assert.equal(record.reasoning_tokens, 2);
+  assert.equal(record.stop_reason, 'stop');
+  assert.ok(typeof record.payload_hash === 'string');
+  assert.ok((record.payload_bytes as number) > 0);
+  assert.equal(JSON.stringify(record).includes('private prompt text'), false);
+});
+
 function fixture(streamFunction?: StreamFn, customCaps = caps, onBareBadRequest?: () => void) {
   const events: BudgetLedgerEvent[] = [];
   const ledger = createBudgetLedger({

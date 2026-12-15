@@ -321,7 +321,12 @@ test('the system prompt carries the index without the knowledge service, identic
   assert.ok(first.includes(index) && second.includes(index));
   assert.equal(first.indexOf(index), second.indexOf(index));
   assert.ok(first.indexOf(index) < first.indexOf('You are OMS'));
-  assert.ok(first.indexOf(index) < first.indexOf('/work/a'));
+  assert.equal(first.indexOf('/work/a'), -1, 'the volatile task path stays out of the cached prompt');
+  assert.equal(
+    first,
+    second.replace('toolchain differs', 'toolchain ok').replace(' web tail', ''),
+    'only the toolchain/tail may differ now',
+  );
   assert.equal(first.slice(0, first.indexOf('You are OMS')), second.slice(0, second.indexOf('You are OMS')));
   assert.doesNotMatch(first, /search_docs|OMS_KNOWLEDGE_TOKEN/);
 });

@@ -80,6 +80,14 @@ function stripReasoning<M extends ContextMessage>(messages: M[], indices: Set<nu
   });
 }
 
+/** Every assistant reasoning block removed in one stable, deterministic transform. Byte-capped forced-SSE sessions use
+ * this instead of letting encrypted reasoning grow until the incremental trimmer rewrites an early prefix. Tool-call ids
+ * are normalized the same way as the trimmer's reasoning removal so calls and results still pair. */
+export function withoutAssistantReasoning<M extends ContextMessage>(messages: M[]): M[] {
+  const indices = new Set(messages.flatMap((m, i) => (m.role === 'assistant' && !reasoningFree(m) ? [i] : [])));
+  return indices.size ? stripReasoning(messages, indices, withoutReasoning) : messages;
+}
+
 export function createContextTrimmer(
   capTokens: () => number | undefined,
   overhead: () => number = () => 0,

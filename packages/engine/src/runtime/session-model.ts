@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   createAgentSession,
@@ -301,6 +302,7 @@ export async function createSessionModel(
   };
   session.agent.toolExecution = 'parallel';
   const originalSdkStream: StreamFn = session.agent.streamFunction;
+  const cacheDiagnosticsPath = join(env.root.sessionsDir, `${env.sessionId}.cache.jsonl`);
   const directStream = createMeteredStream({
     streamFunction: options.modelProxy
       ? managedProxyStream(options.modelProxy, options.caps.wallClockMs)
@@ -315,6 +317,17 @@ export async function createSessionModel(
     subscribed: (provider) => modelRuntime.isUsingSubscription(provider),
     logicalTurnId: () => hooks.turn.id,
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
+    ...(options.maxInputTokens === undefined
+      ? {}
+      : {
+          observeCacheRequest: (record) => {
+            try {
+              appendFileSync(cacheDiagnosticsPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+            } catch {
+              // Cache diagnostics are evidence only; they must never change inference.
+            }
+          },
+        }),
     wallClockCompletionGraceMs: options.wallClockCompletionGraceMs,
   });
   session.agent.streamFunction = (model, context, streamOptions) => {

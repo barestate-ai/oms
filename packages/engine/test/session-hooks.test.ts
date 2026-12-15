@@ -45,7 +45,7 @@ async function beforeStart(contract: boolean, options: CommonSessionOptions = {}
       systemPromptOptions: { cwd: '/original' },
     } as BeforeAgentStartEvent;
     const result = await before(event, { model: provider ? { provider } : undefined } as ExtensionContext);
-    assert.equal(event.systemPromptOptions.cwd, '/work');
+    assert.equal(event.systemPromptOptions.cwd, '.');
     return result?.systemPrompt ?? systemPrompt;
   };
 }
@@ -169,4 +169,63 @@ test('benchmark capped-work rules use exact measured-action allocation with cloc
   assert.doesNotMatch(text, /spend time preparing fuller actions/);
   assert.doesNotMatch(text, /Sweeping one input dimension/);
   assert.doesNotMatch(text, /more than a quarter of the time left/);
+});
+
+test('byte-capped openai-codex sessions omit replayed reasoning deterministically; uncapped sessions keep it', async () => {
+  const hooksFor = (options: CommonSessionOptions) => {
+    const hooks = createSessionHooks(
+      options,
+      {} as SessionLifecycle,
+      { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+      { taskRoot: '/work', toolchainSummary: 'ok' } as SessionTools,
+    );
+    return hooks;
+  };
+  const contextHandler = async (hooks: ReturnType<typeof createSessionHooks>) => {
+    let handler: ((event: { messages: unknown[] }) => unknown) | undefined;
+    await hooks.policy({
+      on(name: string, registered: unknown) {
+        if (name === 'context') handler = registered as typeof handler;
+        return () => {};
+      },
+      registerTool() {},
+    } as unknown as ExtensionAPI);
+    assert.ok(handler);
+    return handler;
+  };
+  const reasoning = JSON.stringify({ type: 'reasoning', id: 'rs_1', encrypted_content: 'e'.repeat(100) });
+  const messages = [
+    { role: 'user', content: 'go', timestamp: 0 },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: reasoning },
+        { type: 'toolCall', id: 'c1|fc_1', name: 'bash', arguments: { command: 'pwd' } },
+      ],
+      timestamp: 1,
+    },
+    {
+      role: 'toolResult',
+      toolName: 'bash',
+      toolCallId: 'c1|fc_1',
+      isError: false,
+      content: [{ type: 'text', text: '/work' }],
+      timestamp: 2,
+    },
+  ];
+  const capped = await contextHandler(
+    hooksFor({
+      maxInputTokens: 100_000,
+      modelSelection: { provider: 'openai-codex', id: 'gpt-6-luna' },
+    } as CommonSessionOptions),
+  );
+  const transformed = (await capped({ messages })) as { messages: Array<{ content?: unknown; toolCallId?: string }> };
+  assert.ok(transformed.messages);
+  assert.equal(JSON.stringify(transformed.messages).includes('thinkingSignature'), false);
+  assert.equal(transformed.messages[2]!.toolCallId, 'c1');
+
+  const uncapped = await contextHandler(
+    hooksFor({ modelSelection: { provider: 'openai-codex', id: 'gpt-6-luna' } } as CommonSessionOptions),
+  );
+  assert.equal(await uncapped({ messages }), undefined, 'ordinary uncapped sessions keep provider reasoning replay');
 });

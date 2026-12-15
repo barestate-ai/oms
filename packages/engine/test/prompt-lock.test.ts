@@ -28,18 +28,18 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {
-    bytes: 25329,
-    sha256: 'ac13e74c2a77a64ea20b71794168e9f9b6622026e601c58b66e00f667de04c68',
+    bytes: 25333,
+    sha256: '2630860b07876d584baca80f403a37f6271a4525d346c613302871dae201eb0c',
     text: () => omsSystemPrompt('/work', 'ok'),
   },
   system_bench: {
-    bytes: 25357,
-    sha256: 'a4cc08e6e8106ac5887570e6944d9120ec3ce4353c885653f40a0512b0137760',
+    bytes: 25361,
+    sha256: '17fb9601226f5ba9a3d548ba1e4479250891acf1cc250aacdba1a0d404e835e8',
     text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
   },
   system_tail: {
-    bytes: 25361,
-    sha256: '63b56b40ba0508871eabbe423af2fb10bae3c628b5cae117573738f71a375919',
+    bytes: 25360,
+    sha256: 'b0d81edc0b5accbf7d73d5c875e8739ca4cee3e8feb29bafb1b83eb0ecfc3362',
     text: () => omsSystemPrompt('/repo/task', 'toolchain: anchor 0.32.1', '\nTAIL'),
   },
   hint_on: {
