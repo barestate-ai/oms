@@ -81,7 +81,7 @@ const BENCHMARK_SLEEP_UNITS: Record<string, number> = { '': 1, s: 1, m: 60, h: 3
 
 /** Cheap-model benchmark control: pace may delay submissions, but it is never permission to idle away the wall clock. */
 export function assertBenchmarkPaceCommand(command: string): void {
-  const sleep = /^\s*sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd]?)\s*;?\s*$/.exec(command);
+  const sleep = /(?:^|[;&|\n])\s*sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd]?)(?=\s|$|;|&|\|)/.exec(command);
   if (!sleep) return;
   const seconds = Number(sleep[1]) * (BENCHMARK_SLEEP_UNITS[sleep[2]!] ?? 1);
   if (seconds > 60)

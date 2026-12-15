@@ -214,7 +214,7 @@ export const BENCH_CAPPED_WORK = lines(
   words(
     '2. Explore with uncapped simulation before spending actions. When many instructions reuse accounts, build address lookup',
     'tables once up front in uncapped setup, then pack as many distinct useful instructions per transaction as fit. Use',
-    'measured_submit_tx for every capped transaction submission; have the build script write the signed base64 transaction to a file and pass transactionFile; never retype base64 or invoke ./submit-tx directly. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends.',
+    'measured_submit_tx for every capped transaction submission; have the build script write the signed base64 transaction to a file and pass transactionFile; never retype base64 or invoke ./submit-tx directly. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock.',
   ),
   words(
     '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',

@@ -104,7 +104,7 @@ test('the benchmark capped prompt says the completion test never justifies a fil
   assert.match(BENCH_CAPPED_WORK, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     BENCH_CAPPED_WORK,
-    /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
+    /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock/,
   );
 });
 
@@ -122,10 +122,16 @@ test('the benchmark system prompt does not reintroduce clock braking or holdback
   assert.doesNotMatch(prompt, /slow only the submission cadence|Never hold back a verified action/);
 });
 
-test('benchmark bash commands cannot be one long idle sleep', () => {
+test('benchmark bash commands cannot hide one long idle sleep in a command chain', () => {
   assert.throws(() => assertBenchmarkPaceCommand('sleep 1800'), /not idle time/);
   assert.throws(() => assertBenchmarkPaceCommand('sleep 2m'), /not idle time/);
+  assert.throws(
+    () => assertBenchmarkPaceCommand('sleep 1620; ./submit-tx --status; node --test complete.test.ts'),
+    /not idle time/,
+  );
+  assert.throws(() => assertBenchmarkPaceCommand('echo waiting && sleep 90 && echo done'), /not idle time/);
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('sleep 60'));
+  assert.doesNotThrow(() => assertBenchmarkPaceCommand('echo start; sleep 2; node probe.mjs'));
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('node probe.mjs'));
 });
 
