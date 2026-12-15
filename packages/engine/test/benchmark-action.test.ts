@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MEASURED_SUBMIT_TOOL,
-  benchmarkPaceGate,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
@@ -18,6 +17,7 @@ import {
   provablyCoveredTransaction,
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
+import { BENCH_CAPPED_WORK, omsSystemPrompt } from '../src/runtime/system-prompt.ts';
 import { hostBackend } from '../src/runtime/execution-backend.ts';
 import { assertBenchmarkPaceCommand, createSandboxTools } from '../src/runtime/sandbox-tools.ts';
 import {
@@ -59,16 +59,11 @@ test('the benchmark scoreboard keeps exact new-pair gain by family and starts in
     now,
   );
   const text = benchmarkScoreboardText(board, now);
-  assert.match(
-    text,
-    /actions are not ahead of the clock \(0.1 vs 2.5 submissions\/minute needed\); do not slow sending/,
-  );
+  assert.match(text, /actions are not ahead of the clock \(0.1 vs 2.5 submissions\/minute needed\)/);
+  assert.match(text, /budget: 49 submissions and 1200 seconds left/);
   assert.match(text, /breadth phase with 1 measured families/);
   assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
-  assert.match(
-    text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
-  );
+  assert.doesNotMatch(text, /do not slow sending|Never hold back a verified action/);
 });
 
 test('the benchmark scoreboard switches to exploiting the dominant measured family', () => {
@@ -95,11 +90,23 @@ test('the benchmark scoreboard switches to exploiting the dominant measured fami
       now,
     );
   });
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    recordMeasuredSubmission(
+      board,
+      'governance',
+      submitResult(
+        board.actionsUsed + 1,
+        50 - board.actionsUsed - 1,
+        1200,
+        Array.from({ length: 22 }, (_, byte) => `GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:${byte + repeat * 100}`),
+      ),
+      now,
+    );
+  }
   const text = benchmarkScoreboardText(board, now);
   assert.match(text, /allocation: exploit governance, the best measured family at 22 new pairs\/action/);
   assert.match(text, /packed across independent deployments when the task permits/);
 });
-
 
 test('the scoreboard pushes an untried-family pivot after consecutive zero-new-pair submissions', () => {
   const now = 1_000_000;
@@ -110,49 +117,71 @@ test('the scoreboard pushes an untried-family pivot after consecutive zero-new-p
   assert.match(stalled, /breadth pressure: the last 2 measured submissions added 0 new pairs/);
   assert.match(stalled, /switch the next probe to an untried independent ledger family/);
 
-  recordMeasuredSubmission(board, 'compute-budget', submitResult(3, 47, 1180, ['11111111111111111111111111111111:2']), now);
+  recordMeasuredSubmission(
+    board,
+    'compute-budget',
+    submitResult(3, 47, 1180, ['11111111111111111111111111111111:2']),
+    now,
+  );
   assert.doesNotMatch(benchmarkScoreboardText(board, now), /breadth pressure/);
 });
 
-test('clock pace is the only brake and only engages when actions outrun time', () => {
+test('the scoreboard exploits only a family measurably scoring at least two per action recently', () => {
   const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 60_000);
-  recordMeasuredSubmission(
-    board,
-    'governance',
-    submitResult(25, 25, 1740, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']),
-    now,
-  );
-  const text = benchmarkScoreboardText(board, now);
+  const board = createBenchmarkScoreboard(now - 600_000);
+  const recordGain = (family: string, gain: number, submissions: number) => {
+    recordMeasuredSubmission(
+      board,
+      family,
+      submitResult(
+        submissions,
+        50 - submissions,
+        1200,
+        Array.from({ length: gain }, (_, byte) => `${family}:${byte + submissions * 10}`),
+      ),
+      now,
+    );
+  };
+  for (const gain of [1, 0, 1]) recordGain('system', gain, board.actionsUsed + 1);
+  for (const family of ['stake', 'vote', 'spl-token', 'alt']) recordGain(family, 0, board.actionsUsed + 1);
+  const low = benchmarkScoreboardText(board, now);
+  assert.doesNotMatch(low, /allocation: exploit system/);
   assert.match(
-    text,
-    /actions are ahead of the clock \(25 vs 0.9 submissions\/minute needed\); slow only the submission cadence/,
+    low,
+    /system measured at 0\.7 new pairs\/action over its last 3 submissions; probe an untried independent ledger family/,
   );
-  assert.match(text, /use the gap to simulate independent work/);
-  assert.doesNotMatch(text, /wait for a better/);
+
+  const high = createBenchmarkScoreboard(now - 600_000);
+  for (const gain of [2, 2, 2]) {
+    recordMeasuredSubmission(
+      high,
+      'spl-token',
+      submitResult(
+        high.actionsUsed + 1,
+        50 - high.actionsUsed - 1,
+        1200,
+        Array.from(
+          { length: gain },
+          (_, byte) => `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:${byte + high.actionsUsed * 10}`,
+        ),
+      ),
+      now,
+    );
+  }
+  assert.match(benchmarkScoreboardText(high, now), /allocation: exploit spl-token/);
 });
 
-test('the pace gate delays only a too-soon measured submission while consumption outruns the remaining budget', () => {
-  const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 60_000);
-  for (const submissions of [1, 2, 3])
-    recordMeasuredSubmission(board, 'compute-budget', submitResult(submissions, 50 - submissions, 1740, []), now);
-  const gate = benchmarkPaceGate(board, now + 10_000);
-  assert.ok(gate);
-  assert.equal(gate.retryAfterSeconds, 27);
-  assert.ok(gate.historicalRate > gate.requiredRate);
+test('the benchmark capped prompt says the completion test never justifies a filler submission', () => {
+  assert.match(BENCH_CAPPED_WORK, /completion test only marks the end of the run and is never a reason to submit/);
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
+  );
+});
 
-  const barelyAhead = createBenchmarkScoreboard(now - 600_000);
-  recordMeasuredSubmission(barelyAhead, 'spl-token', submitResult(20, 30, 948, []), now);
-  const barely = benchmarkPaceGate(barelyAhead, now);
-  assert.ok(barely);
-  assert.equal(barely.retryAfterSeconds, 20);
-  assert.ok(benchmarkPaceGate(barelyAhead, now + 19_000));
-  assert.equal(benchmarkPaceGate(barelyAhead, now + 20_000), undefined);
-
-  const calm = createBenchmarkScoreboard(now - 600_000);
-  recordMeasuredSubmission(calm, 'spl-token', submitResult(1, 49, 1200, []), now);
-  assert.equal(benchmarkPaceGate(calm, now + 1_000), undefined);
+test('the benchmark system prompt does not reintroduce clock braking or holdback instructions', () => {
+  const prompt = omsSystemPrompt('/work', 'ok', '', 'benchmark');
+  assert.doesNotMatch(prompt, /slow only the submission cadence|Never hold back a verified action/);
 });
 
 test('benchmark bash commands cannot be one long idle sleep', () => {
@@ -333,7 +362,10 @@ test('measured_submit_tx refuses transactionFile paths outside the workspace sha
 });
 
 test('measured_submit_tx returns a clear non-consuming error for a missing transactionFile', async () => {
-  const { tool, calls } = await measuredToolWithFiles({ exitCode: 1, stderr: 'cat: missing.base64: No such file or directory' });
+  const { tool, calls } = await measuredToolWithFiles({
+    exitCode: 1,
+    stderr: 'cat: missing.base64: No such file or directory',
+  });
   const result = await tool.execute('missing', { transactionFile: 'missing.base64', family: 'system' });
   const text = result.content[0].text;
   assert.match(text, /"reason": "transaction-file-unavailable"/);
@@ -345,15 +377,141 @@ test('measured_submit_tx returns a clear non-consuming error for a missing trans
 
 test('measured_submit_tx requires exactly one transaction source', async () => {
   const { tool, calls } = await measuredToolWithFiles({ stdout: 'AAECAwQ=' });
-  await assert.rejects(tool.execute('neither', { family: 'system' }), /exactly one of transaction or transactionFile/);
+  await assert.rejects(
+    tool.execute('neither', { family: 'system' }),
+    /exactly one of transaction, transactionFile, or transactionFiles/,
+  );
   await assert.rejects(
     tool.execute('both', { transaction: 'AA==', transactionFile: 'tx.base64', family: 'system' }),
-    /exactly one of transaction or transactionFile/,
+    /exactly one of transaction, transactionFile, or transactionFiles/,
   );
   assert.deepEqual(calls, []);
 });
 
-test('measured_submit_tx pace-gates a too-early retry before it consumes budget', async () => {
+async function measuredBatchTool(files: Record<string, string | { exitCode?: number; stderr?: string }>) {
+  const calls: string[][] = [];
+  let submissions = 0;
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv);
+          if (argv[0] === 'cat') {
+            const entry = files[argv[1]!];
+            const value: { exitCode?: number; stderr?: string; stdout?: string } | undefined =
+              typeof entry === 'string' ? { stdout: entry } : entry;
+            return {
+              exitCode: value === undefined ? 1 : (value.exitCode ?? 0),
+              stdout: value?.stdout ?? '',
+              stderr: value === undefined ? `cat: ${argv[1]}: No such file or directory` : (value.stderr ?? ''),
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          }
+          if (argv[0] === 'node')
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 }),
+              stderr: '',
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          submissions += 1;
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify(
+              submitResult(submissions, 50 - submissions, 1700, [
+                `11111111111111111111111111111111:${submissions + 1}`,
+              ]),
+            ),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  return { tool: registered.get('measured_submit_tx'), calls };
+}
+
+const replyJson = (text: string) => JSON.parse(text.split('\n\nMeasured-action scoreboard:')[0]!);
+
+test('measured_submit_tx submits transactionFiles in order in one call with one result per transaction', async () => {
+  const { tool, calls } = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=\n', 'built/two.base64': 'BQYHCAk=' });
+  const result = await tool.execute('batch', {
+    transactionFiles: ['built/one.base64', 'built/two.base64'],
+    family: 'system',
+    expectedNewPairs: 5,
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.results.length, 2);
+  assert.deepEqual(
+    reply.results.map((entry: any) => [entry.transactionFile, entry.executed, entry.ok]),
+    [
+      ['built/one.base64', true, true],
+      ['built/two.base64', true, true],
+    ],
+  );
+  assert.deepEqual(
+    calls.map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
+    [
+      ['cat', 'built/one.base64'],
+      ['node', 'AAECAwQ='],
+      ['./submit-tx', 'AAECAwQ='],
+      ['cat', 'built/two.base64'],
+      ['node', 'BQYHCAk='],
+      ['./submit-tx', 'BQYHCAk='],
+    ],
+    'each file is read, simulated and submitted before the next one',
+  );
+  assert.equal(calls.filter((argv) => argv[0] === './submit-tx').length, 2);
+});
+
+test('measured_submit_tx batch applies per-transaction duplicate checks and continues in order', async () => {
+  const { tool, calls } = await measuredBatchTool({
+    'built/one.base64': 'AAECAwQ=',
+    'built/repeat.base64': 'AAECAwQ=',
+    'built/two.base64': 'BQYHCAk=',
+  });
+  const result = await tool.execute('batch', {
+    transactionFiles: ['built/one.base64', 'built/repeat.base64', 'built/two.base64'],
+    family: 'system',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.results.length, 3);
+  assert.equal(reply.results[0].executed, true);
+  assert.equal(reply.results[1].executed, false);
+  assert.equal(reply.results[1].reason, 'duplicate-transaction');
+  assert.equal(reply.results[1].budgetConsumed, false);
+  assert.equal(reply.results[2].executed, true);
+  assert.deepEqual(
+    calls.filter((argv) => argv[0] === './submit-tx'),
+    [
+      ['./submit-tx', 'AAECAwQ='],
+      ['./submit-tx', 'BQYHCAk='],
+    ],
+  );
+});
+
+test('measured_submit_tx never clock-pace-gates an immediate retry', async () => {
   const measured = submitResult(25, 25, 1740, ['ComputeBudget111111111111111111111111111111:0']);
   const calls: string[] = [];
   const hooks = createSessionHooks(
@@ -393,13 +551,17 @@ test('measured_submit_tx pace-gates a too-early retry before it consumes budget'
   const tool = registered.get('measured_submit_tx');
   await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
   const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
-  assert.equal(calls.length, 3);
-  assert.match(calls[0]!, /^node -e /);
-  assert.equal(calls[1], './submit-tx AA==');
-  assert.match(calls[2]!, /^node -e /);
-  assert.match(second.content[0].text, /"executed": false/);
-  assert.match(second.content[0].text, /"budgetConsumed": false/);
-  assert.match(second.content[0].text, /do not run a long idle sleep/);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(
+    calls.filter((call) => call.startsWith('./submit-tx')),
+    ['./submit-tx AA==', './submit-tx AQ=='],
+  );
+  assert.doesNotMatch(second.content[0].text, /clock-pace/);
+  assert.match(second.content[0].text, /"executed": true/);
+});
+
+test('the benchmark capped prompt never describes a clock pace gate', () => {
+  assert.doesNotMatch(BENCH_CAPPED_WORK, /pace-gate|clock-pace|Never hold back a verified action/);
 });
 
 test('measured_submit_tx blocks an exact duplicate after submission without consuming budget', async () => {
@@ -484,7 +646,9 @@ test('simulation checks the transaction with its exact blockhash and disabled si
     });
     request.on('end', () => {
       requests.push(JSON.parse(body));
-      response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: { err: null, logs: [], unitsConsumed: 1 } } }));
+      response.end(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: { err: null, logs: [], unitsConsumed: 1 } } }),
+      );
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

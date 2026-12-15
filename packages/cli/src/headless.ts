@@ -75,6 +75,25 @@ export const MAX_NO_PROGRESS_TURNS = 3;
 export const HEADLESS_INSTRUCTION =
   'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys.';
 
+type BenchmarkProgress = NonNullable<HarnessSessionOptions['benchmarkProgress']>;
+
+/** Benchmark turn continuations carry the measured budget facts and the no-filler rule rather than generic task completion pressure. */
+export function benchmarkContinuationInstruction(progress?: BenchmarkProgress, nowMs = Date.now()): string {
+  const submissions = progress?.submissionsLeft ?? 'unknown';
+  let seconds: number | 'unknown' = 'unknown';
+  if (progress?.secondsLeft !== undefined) {
+    const readMs = progress.budgetReadMs ?? progress.startedMs;
+    if (readMs !== undefined) seconds = Math.max(0, Math.floor(progress.secondsLeft - (nowMs - readMs) / 1000));
+  }
+  return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends.`;
+}
+
+function continuationInstruction(options: HarnessSessionOptions, nowMs: number): string {
+  return options.cappedWorkRules === 'benchmark'
+    ? benchmarkContinuationInstruction(options.benchmarkProgress, nowMs)
+    : HEADLESS_INSTRUCTION;
+}
+
 /** The model's whole starting context: what task_status and TASK.md would return, so it needs neither call to begin. */
 export function buildFirstTurn(parts: { status?: unknown; brief: string; primer?: string }): string {
   return [
@@ -191,7 +210,8 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
           reason = 'model-unavailable';
           break;
         }
-        const bound = await inputBound(turn === 0 ? firstTurn : HEADLESS_INSTRUCTION);
+        const nextInstruction = turn === 0 ? firstTurn : continuationInstruction(options, clock());
+        const bound = await inputBound(nextInstruction);
         const ready = modelReadiness(
           model,
           current.budget,
@@ -227,7 +247,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         const before = JSON.stringify(items);
         if (noProgressTurns > 0) noProgressContinuations++;
         if (turn === 0 && primerText) await promptWithKnowledge(current.session, firstTurn, primerText);
-        else await current.session.prompt(turn === 0 ? firstTurn : HEADLESS_INSTRUCTION);
+        else await current.session.prompt(nextInstruction);
         observe();
         const last = [...current.session.messages].reverse().find((message) => message.role === 'assistant') as
           { rawStopReason?: string } | undefined;
@@ -255,7 +275,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
             false,
             false,
             undefined,
-            await inputBound(HEADLESS_INSTRUCTION),
+            await inputBound(nextInstruction),
           ).ready
         ) {
           reason = 'no-verified-progress';

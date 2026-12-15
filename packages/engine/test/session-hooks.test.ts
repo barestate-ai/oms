@@ -139,30 +139,26 @@ test('each provider-neutral guidance block is appended when only the other block
   }
 });
 
-test('benchmark capped-work rules use exact measured-action allocation with clock pace as the only brake', async () => {
+test('benchmark capped-work rules use file-based measured actions without clock braking or filler pressure', async () => {
   const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
   const text = await start('openai');
   assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
   assert.equal(text.split(SOLANA_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.match(text, /write a ledger file with at least five candidate families/);
   assert.match(text, /stable lowercase label/);
-  assert.match(
-    text,
-    /Use measured_submit_tx for every capped transaction submission; never invoke \.\/submit-tx directly\./,
-  );
+  assert.match(text, /have the build script write the signed base64 transaction to a file and pass transactionFile/);
+  assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
   assert.match(text, /Probe breadth across independent ledger families early/);
   assert.match(text, /best measured scorer/);
-  assert.match(text, /Pace only against the clock/);
-  assert.match(text, /never run a long idle sleep/);
+  assert.match(text, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     text,
-    /Never hold back a verified action because a fuller or higher-value action might become available\./,
+    /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
   );
   assert.match(text, /record it in the ledger/);
-  assert.match(
-    text,
-    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified/,
-  );
+  assert.doesNotMatch(text, /Pace only against the clock/);
+  assert.doesNotMatch(text, /slow only the submission cadence/);
+  assert.doesNotMatch(text, /Never hold back a verified action/);
   assert.doesNotMatch(text, /gain falls below a floor/);
   assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);
   assert.doesNotMatch(text, /one or two items waits for more/);

@@ -22,6 +22,7 @@ interface FamilyScore {
   submissions: number;
   successful: number;
   gained: number;
+  recentGains: number[];
   programs: Set<string>;
 }
 
@@ -72,7 +73,13 @@ export function encodeBase58(bytes: Uint8Array): string {
       carry = Math.floor(carry / 58);
     }
   }
-  return '1'.repeat(zeroes) + digits.reverse().map((digit) => BASE58_ALPHABET[digit]).join('');
+  return (
+    '1'.repeat(zeroes) +
+    digits
+      .reverse()
+      .map((digit) => BASE58_ALPHABET[digit])
+      .join('')
+  );
 }
 
 export interface TransactionPairExtraction {
@@ -152,7 +159,10 @@ export interface CoveredPairBlock {
 }
 
 /** Return a block only when static resolution proves every potentially scoring pair is already proven non-scoring in this session. */
-export function provablyCoveredTransaction(scoreboard: BenchmarkScoreboard, transaction: string): CoveredPairBlock | undefined {
+export function provablyCoveredTransaction(
+  scoreboard: BenchmarkScoreboard,
+  transaction: string,
+): CoveredPairBlock | undefined {
   const extraction = extractTransactionPairs(transaction);
   if (!extraction?.complete || !extraction.pairs.length) return undefined;
   const coveredPairs: string[] = [];
@@ -194,11 +204,14 @@ export function recordMeasuredSubmission(
     submissions: 0,
     successful: 0,
     gained: 0,
+    recentGains: [],
     programs: new Set<string>(),
   };
   current.submissions += 1;
   if (result.ok) current.successful += 1;
   current.gained += newPairs.length;
+  current.recentGains.push(newPairs.length);
+  if (current.recentGains.length > 3) current.recentGains.splice(0, current.recentGains.length - 3);
   scoreboard.zeroGainStreak = newPairs.length === 0 ? scoreboard.zeroGainStreak + 1 : 0;
   for (const pair of newPairs) {
     current.programs.add(pairProgram(pair));
@@ -213,46 +226,6 @@ function effectiveSecondsLeft(scoreboard: BenchmarkScoreboard, nowMs: number): n
   return Math.max(0, scoreboard.secondsLeft - (nowMs - readMs) / 1000);
 }
 
-export interface BenchmarkPaceGate {
-  retryAfterSeconds: number;
-  historicalRate: number;
-  requiredRate: number;
-}
-
-/** The only brake: when measured consumption is outrunning the rate the remaining budget needs, a too-soon retry is paced before it reaches submit-tx. */
-export function benchmarkPaceGate(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): BenchmarkPaceGate | undefined {
-  const { submissionsLeft, lastSubmissionMs } = scoreboard;
-  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
-  if (
-    !scoreboard.actionsUsed ||
-    submissionsLeft === undefined ||
-    submissionsLeft <= 0 ||
-    !secondsLeft ||
-    secondsLeft <= 0
-  )
-    return undefined;
-  const elapsedMinutes = Math.max((nowMs - scoreboard.startedMs) / 60_000, 1 / 60);
-  const historicalRate = scoreboard.actionsUsed / elapsedMinutes;
-  const requiredRate = submissionsLeft / (secondsLeft / 60);
-  if (historicalRate <= requiredRate) return undefined;
-  const intervalMs = (secondsLeft / submissionsLeft) * 1000;
-  const sinceLastMs = lastSubmissionMs === undefined ? intervalMs : nowMs - lastSubmissionMs;
-  if (sinceLastMs >= intervalMs) return undefined;
-  const elapsedMs = Math.max(nowMs - scoreboard.startedMs, 1000);
-  const rateDelayMs =
-    (1000 * scoreboard.actionsUsed * secondsLeft - submissionsLeft * elapsedMs) /
-    (scoreboard.actionsUsed + submissionsLeft);
-  // Remaining seconds keep decaying while the agent prepares. Both acceptance clocks therefore move sooner than
-  // the naive current interval: spacing shortens with the shrinking budget, and the historical rate settles with elapsed time.
-  const spacingDelayMs = (intervalMs - sinceLastMs) / (1 + 1 / submissionsLeft);
-  const delayMs = Math.max(0, Math.min(rateDelayMs, spacingDelayMs));
-  return {
-    retryAfterSeconds: Math.max(1, Math.ceil(delayMs / 1000)),
-    historicalRate,
-    requiredRate,
-  };
-}
-
 const rounded = (value: number) => Math.round(value * 10) / 10;
 
 function rankedFamilies(scoreboard: BenchmarkScoreboard) {
@@ -262,6 +235,7 @@ function rankedFamilies(scoreboard: BenchmarkScoreboard) {
       submissions: family.submissions,
       successful: family.successful,
       gained: family.gained,
+      recentGains: [...family.recentGains],
       programs: family.programs.size,
       gainPerSubmission: family.submissions ? family.gained / family.submissions : 0,
     }))
@@ -288,24 +262,38 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
   const ahead =
     submissionsLeft !== undefined && submissionsLeft > 0 && requiredRate !== undefined && historicalRate > requiredRate;
   const pace = ahead
-    ? `pace: actions are ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate!)} submissions/minute needed); slow only the submission cadence and use the gap to simulate independent work`
+    ? `pace: actions are ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate!)} submissions/minute needed)`
     : requiredRate !== undefined
-      ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed); do not slow sending`
+      ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed)`
       : 'pace: waiting for the first measured action budget reading';
+  const budgetFacts =
+    submissionsLeft !== undefined || secondsLeft !== undefined
+      ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
+      : undefined;
   const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const zeroGain =
     scoreboard.zeroGainStreak >= 2
       ? `breadth pressure: the last ${scoreboard.zeroGainStreak} measured submissions added 0 new pairs; switch the next probe to an untried independent ledger family unless the transaction already contains a proven new pair`
       : undefined;
-  const exploit = best && best.gainPerSubmission >= 10 && (ranked.length >= 3 || actionFraction >= 0.2);
+  const recentGainPerSubmission =
+    best && best.recentGains.length === 3
+      ? best.recentGains.reduce((sum, gain) => sum + gain, 0) / best.recentGains.length
+      : undefined;
+  const exploit = best && recentGainPerSubmission !== undefined && recentGainPerSubmission >= 2;
   const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
+  const measuredRate =
+    best && recentGainPerSubmission !== undefined
+      ? `${best.family} measured at ${rounded(recentGainPerSubmission)} new pairs/action over its last 3 submissions`
+      : best
+        ? `${best.family} measured at ${rounded(best.gainPerSubmission)} new pairs/action overall with only ${best.submissions} measured submissions`
+        : '';
   const allocation = !best
     ? 'allocation: no family measured yet; probe the best independent ledger family first'
     : exploit
-      ? `allocation: exploit ${best.family}, the best measured family at ${rounded(best.gainPerSubmission)} new pairs/action; put remaining work there while it keeps scoring, packed across independent deployments when the task permits`
+      ? `allocation: exploit ${best.family}, the best measured family at ${rounded(recentGainPerSubmission!)} new pairs/action over its last 3 submissions; put remaining work there while it keeps scoring, packed across independent deployments when the task permits`
       : breadth
-        ? `allocation: breadth phase with ${ranked.length} measured families; prefer the best untried independent ledger family for the next probe instead of repeating a zero-gain family`
-        : `allocation: exploit ${best.family}, the best measured family at ${rounded(best.gainPerSubmission)} new pairs/action, unless it is exhausted or blocked`;
+        ? `allocation: breadth phase with ${ranked.length} measured families; ${measuredRate}; probe an untried independent ledger family for the next action instead of repeating a zero-gain family`
+        : `allocation: ${measuredRate}; probe an untried independent ledger family`;
   const families = ranked.length
     ? `families: ${ranked
         .map(
@@ -317,11 +305,11 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
   return [
     'Measured-action scoreboard:',
     pace,
+    ...(budgetFacts ? [budgetFacts] : []),
     allocation,
     ...(zeroGain ? [zeroGain] : []),
     families,
     preflightText,
-    'Never hold back a verified action because a fuller or higher-value action might become available.',
   ].join('\n');
 }
 
@@ -337,7 +325,8 @@ export interface MeasuredSubmitExecutors {
 }
 
 function validateTransactionFilePath(path: string): void {
-  if (path.length === 0 || path.includes('\u0000')) throw new Error('transactionFile must be a workspace-relative path');
+  if (path.length === 0 || path.includes('\u0000'))
+    throw new Error('transactionFile must be a workspace-relative path');
   if (path.startsWith('/')) throw new Error('transactionFile must be workspace-relative and must not be absolute');
   if (path.split(/[\\/]+/).includes('..'))
     throw new Error('transactionFile must be workspace-relative and must not contain ".."');
@@ -386,12 +375,19 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit reading.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
           Type.String({
             description: 'Workspace-relative path to a file containing the base64 transaction; no absolute paths or ..',
+          }),
+        ),
+        transactionFiles: Type.Optional(
+          Type.Array(Type.String(), {
+            minItems: 1,
+            maxItems: 50,
+            description: 'Workspace-relative transaction files to submit in order in this one call',
           }),
         ),
         family: Type.String({
@@ -406,18 +402,46 @@ export function createMeasuredSubmitExtension(
         const family = params.family.trim().toLowerCase();
         if (!/^[a-z0-9][a-z0-9._/-]{0,79}$/.test(family))
           throw new Error('family must be a stable lowercase label of at most 80 characters');
-        const hasInlineTransaction = params.transaction !== undefined;
-        const hasTransactionFile = params.transactionFile !== undefined;
-        if (hasInlineTransaction === hasTransactionFile)
-          throw new Error('provide exactly one of transaction or transactionFile');
-        let transaction = params.transaction;
-        if (hasTransactionFile) {
-          const transactionFile = params.transactionFile!;
-          validateTransactionFilePath(transactionFile);
-          if (!execute.readFile) throw new Error('transactionFile requires a sandbox file reader');
+        const sourceCount =
+          (params.transaction !== undefined ? 1 : 0) +
+          (params.transactionFile !== undefined ? 1 : 0) +
+          (params.transactionFiles !== undefined ? 1 : 0);
+        if (sourceCount !== 1)
+          throw new Error('provide exactly one of transaction, transactionFile, or transactionFiles');
+        const batch = params.transactionFiles !== undefined;
+        const sources: Array<{ transaction?: string; transactionFile?: string }> = batch
+          ? params.transactionFiles!.map((transactionFile) => ({ transactionFile }))
+          : params.transactionFile !== undefined
+            ? [{ transactionFile: params.transactionFile }]
+            : [{ transaction: params.transaction! }];
+        if (batch && sources.length === 0) throw new Error('transactionFiles must contain at least one path');
+        for (const source of sources)
+          if (source.transactionFile !== undefined) validateTransactionFilePath(source.transactionFile);
+        if ((params.transactionFile !== undefined || batch) && !execute.readFile)
+          throw new Error('transactionFile requires a sandbox file reader');
+
+        const unavailableFile = (transactionFile: string, detail: string) => ({
+          reply: {
+            executed: false,
+            reason: 'transaction-file-unavailable',
+            budgetConsumed: false,
+            transactionFile,
+            error: detail,
+            instruction:
+              'The transaction file could not be read inside the workspace sandbox, so nothing was simulated or submitted and no measured budget was consumed. Have the build script write the signed base64 transaction to the file before calling measured_submit_tx.',
+          },
+          isError: true,
+        });
+
+        const readTransaction = async (source: {
+          transaction?: string;
+          transactionFile?: string;
+        }): Promise<{ transaction?: string; failure?: { reply: Record<string, unknown>; isError?: boolean } }> => {
+          if (source.transaction !== undefined) return { transaction: source.transaction };
+          const transactionFile = source.transactionFile!;
           let fileRun: SandboxResult;
           try {
-            fileRun = await execute.readFile(transactionFile, signal);
+            fileRun = await execute.readFile!(transactionFile, signal);
           } catch (error) {
             fileRun = {
               exitCode: 1,
@@ -430,211 +454,172 @@ export function createMeasuredSubmitExtension(
           }
           if (fileRun.exitCode !== 0 || fileRun.timedOut || fileRun.cancelled || fileRun.truncated) {
             const detail = (fileRun.stderr || fileRun.stdout).trim() || `cat exited with ${fileRun.exitCode}`;
-            const reply = {
-              executed: false,
-              reason: 'transaction-file-unavailable',
-              budgetConsumed: false,
-              transactionFile,
-              error: detail,
-              instruction:
-                'The transaction file could not be read inside the workspace sandbox, so nothing was simulated or submitted and no measured budget was consumed. Have the build script write the signed base64 transaction to the file before calling measured_submit_tx.',
-            };
+            return { failure: unavailableFile(transactionFile, detail) };
+          }
+          return { transaction: fileRun.stdout.trim() };
+        };
+
+        const processOne = async (source: { transaction?: string; transactionFile?: string }) => {
+          const loaded = await readTransaction(source);
+          if (loaded.failure) return loaded.failure;
+          const transaction = loaded.transaction!;
+          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length > 32_768)
             return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
-                },
-              ],
-              details: undefined,
+              reply: {
+                executed: false,
+                reason: 'invalid-transaction',
+                budgetConsumed: false,
+                error: 'transaction must be one base64 transaction',
+              },
               isError: true,
             };
-          }
-          transaction = fileRun.stdout.trim();
-        }
-        if (typeof transaction !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length > 32_768)
-          throw new Error('transaction must be one base64 transaction');
-        if (
-          inFlightTransactions.has(transaction) ||
-          completedTransactions.has(transaction) ||
-          invalidTransactions.has(transaction)
-        ) {
-          scoreboard.duplicateTransactions += 1;
-          const reply = {
-            executed: false,
-            reason: 'duplicate-transaction',
-            budgetConsumed: false,
-            instruction:
-              'These exact transaction bytes were already submitted, are already in flight, or already failed simulation, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
-          };
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-              },
-            ],
-            details: undefined,
-          };
-        }
-        const coveredBlock = provablyCoveredTransaction(scoreboard, transaction);
-        if (coveredBlock) {
-          scoreboard.coveredPairBlocks += 1;
-          const reply = {
-            executed: false,
-            reason: 'already-covered-pairs',
-            budgetConsumed: false,
-            coveredPairs: coveredBlock.coveredPairs,
-            instruction:
-              'Every statically resolvable scoring instruction in this transaction is already proven non-scoring in this session, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent family in your ledger or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
-          };
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-              },
-            ],
-            details: undefined,
-          };
-        }
-        inFlightTransactions.add(transaction);
-        try {
-          if (execute.simulate) {
-            const simulationRun = await execute.simulate(transaction, signal);
-            let simulation: TransactionSimulationResult;
-            try {
-              simulation = parseTransactionSimulationOutput(simulationRun.stdout);
-            } catch (error) {
-              const reply = {
+          if (
+            inFlightTransactions.has(transaction) ||
+            completedTransactions.has(transaction) ||
+            invalidTransactions.has(transaction)
+          ) {
+            scoreboard.duplicateTransactions += 1;
+            return {
+              reply: {
                 executed: false,
-                reason: 'simulation-unavailable',
+                reason: 'duplicate-transaction',
                 budgetConsumed: false,
-                error: (error as Error).message,
-                output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
                 instruction:
-                  'The exact transaction could not be simulated, so it was not submitted and no measured budget was consumed. Inspect the local RPC or construction path before retrying.',
-              };
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
+                  'These exact transaction bytes were already submitted, are already in flight, or already failed simulation, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
+              },
+            };
+          }
+          const coveredBlock = provablyCoveredTransaction(scoreboard, transaction);
+          if (coveredBlock) {
+            scoreboard.coveredPairBlocks += 1;
+            return {
+              reply: {
+                executed: false,
+                reason: 'already-covered-pairs',
+                budgetConsumed: false,
+                coveredPairs: coveredBlock.coveredPairs,
+                instruction:
+                  'Every statically resolvable scoring instruction in this transaction is already proven non-scoring in this session, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent family in your ledger or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
+              },
+            };
+          }
+          inFlightTransactions.add(transaction);
+          try {
+            if (execute.simulate) {
+              const simulationRun = await execute.simulate(transaction, signal);
+              let simulation: TransactionSimulationResult;
+              try {
+                simulation = parseTransactionSimulationOutput(simulationRun.stdout);
+              } catch (error) {
+                return {
+                  reply: {
+                    executed: false,
+                    reason: 'simulation-unavailable',
+                    budgetConsumed: false,
+                    error: (error as Error).message,
+                    output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
+                    instruction:
+                      'The exact transaction could not be simulated, so it was not submitted and no measured budget was consumed. Inspect the local RPC or construction path before retrying.',
                   },
-                ],
-                details: undefined,
+                  isError: true,
+                };
+              }
+              if (simulation.err !== null && simulation.err !== undefined) {
+                invalidTransactions.add(transaction);
+                scoreboard.simulationFailures += 1;
+                return {
+                  reply: {
+                    executed: false,
+                    reason: 'simulation-failed',
+                    budgetConsumed: false,
+                    error: simulationFailureText(simulation),
+                    instruction:
+                      'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
+                  },
+                };
+              }
+            }
+            completedTransactions.add(transaction);
+            const run = await execute.submit(transaction, signal);
+            const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
+            let measured: MeasuredSubmitResult;
+            try {
+              measured = parseMeasuredSubmitOutput(run.stdout);
+            } catch (error) {
+              return {
+                reply: {
+                  executed: true,
+                  reason: 'submit-output-unmeasurable',
+                  budgetConsumed: true,
+                  error: `submit-tx output was not measurable JSON: ${(error as Error).message}`,
+                  output,
+                },
                 isError: true,
               };
             }
-            if (simulation.err !== null && simulation.err !== undefined) {
-              invalidTransactions.add(transaction);
-              scoreboard.simulationFailures += 1;
-              const reply = {
-                executed: false,
-                reason: 'simulation-failed',
-                budgetConsumed: false,
-                error: simulationFailureText(simulation),
-                instruction:
-                  'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
-              };
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-                  },
-                ],
-                details: undefined,
-              };
+            recordMeasuredSubmission(scoreboard, family, measured);
+            if (measured.ok) {
+              const extraction = extractTransactionPairs(transaction);
+              if (extraction?.complete) {
+                const gained = new Set(measured.newPairs ?? []);
+                for (const pair of extraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
+              }
             }
-          }
-          const gate = benchmarkPaceGate(scoreboard);
-          if (gate) {
-            const reply = {
-              executed: false,
-              reason: 'clock-pace',
-              retryAfterSeconds: gate.retryAfterSeconds,
-              budgetConsumed: false,
-              instruction:
-                'This measured submission was not sent. Use the gap for uncapped simulation, construction or analysis of independent work; do not run a long idle sleep.',
-            };
+            publishProgress();
+            const expectation =
+              params.expectedNewPairs === undefined
+                ? undefined
+                : {
+                    expectedNewPairs: params.expectedNewPairs,
+                    actualNewPairs: measured.newPairs?.length ?? 0,
+                  };
             return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-                },
-              ],
-              details: undefined,
-            };
-          }
-          completedTransactions.add(transaction);
-          const run = await execute.submit(transaction, signal);
-          const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
-          let measured: MeasuredSubmitResult;
-          try {
-            measured = parseMeasuredSubmitOutput(run.stdout);
-          } catch (error) {
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: `submit-tx output was not measurable JSON: ${(error as Error).message}\n${output}`,
-                },
-              ],
-              details: undefined,
-              isError: true,
-            };
-          }
-          recordMeasuredSubmission(scoreboard, family, measured);
-          if (measured.ok) {
-            const extraction = extractTransactionPairs(transaction);
-            if (extraction?.complete) {
-              const gained = new Set(measured.newPairs ?? []);
-              for (const pair of extraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
-            }
-          }
-          publishProgress();
-          const expectation =
-            params.expectedNewPairs === undefined
-              ? undefined
-              : {
-                  expectedNewPairs: params.expectedNewPairs,
-                  actualNewPairs: measured.newPairs?.length ?? 0,
-                };
-          const reply = {
-            ok: measured.ok,
-            signature: measured.signature ?? null,
-            error: measured.error ?? null,
-            logs: measured.logs ?? [],
-            newPairs: measured.newPairs ?? [],
-            score: measured.score,
-            submissionsLeft: measured.submissionsLeft,
-            secondsLeft: measured.secondsLeft,
-            ...(expectation ? { expectation } : {}),
-          };
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
+              reply: {
+                executed: true,
+                ok: measured.ok,
+                signature: measured.signature ?? null,
+                error: measured.error ?? null,
+                logs: measured.logs ?? [],
+                newPairs: measured.newPairs ?? [],
+                score: measured.score,
+                submissionsLeft: measured.submissionsLeft,
+                secondsLeft: measured.secondsLeft,
+                ...(expectation ? { expectation } : {}),
               },
-            ],
-            details: undefined,
-          };
-        } finally {
-          inFlightTransactions.delete(transaction);
+            };
+          } finally {
+            inFlightTransactions.delete(transaction);
+          }
+        };
+
+        const results: Array<Record<string, unknown>> = [];
+        let isError = false;
+        for (const [index, source] of sources.entries()) {
+          const processed = await processOne(source);
+          isError ||= processed.isError === true;
+          results.push(
+            batch
+              ? {
+                  index,
+                  ...(source.transactionFile ? { transactionFile: source.transactionFile } : {}),
+                  ...processed.reply,
+                }
+              : processed.reply,
+          );
         }
+        const reply = batch ? { results } : results[0]!;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+            },
+          ],
+          details: undefined,
+          ...(isError ? { isError: true } : {}),
+        };
       },
     });
   };
