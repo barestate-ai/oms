@@ -527,9 +527,7 @@ test('measured_submit_tx batch applies per-transaction duplicate checks and cont
 });
 
 async function directMeasuredTool(executors: {
-  submit: (
-    transaction: string,
-  ) => Promise<{
+  submit: (transaction: string) => Promise<{
     exitCode: number;
     stdout: string;
     stderr: string;
@@ -537,9 +535,7 @@ async function directMeasuredTool(executors: {
     timedOut: boolean;
     cancelled: boolean;
   }>;
-  simulate?: (
-    transaction: string,
-  ) => Promise<{
+  simulate?: (transaction: string) => Promise<{
     exitCode: number;
     stdout: string;
     stderr: string;
@@ -547,6 +543,15 @@ async function directMeasuredTool(executors: {
     timedOut: boolean;
     cancelled: boolean;
   }>;
+  validate?: (transaction: string) => Promise<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    truncated: boolean;
+    timedOut: boolean;
+    cancelled: boolean;
+  }>;
+  simulationPreflight?: boolean;
   files?: Record<string, string>;
   progress?: BenchmarkProgressState;
 }) {
@@ -555,6 +560,8 @@ async function directMeasuredTool(executors: {
     {
       submit: executors.submit,
       simulate: executors.simulate,
+      validate: executors.validate,
+      simulationPreflight: executors.simulationPreflight,
       readFile: executors.files
         ? async (path) => ({
             exitCode: path in executors.files! ? 0 : 1,
@@ -704,6 +711,45 @@ test('batch isError only when every item fails, and remaining entries stop at th
     family: 'system',
   });
   assert.equal(allFailed.isError, true);
+});
+test('simulation preflight is default-on but can be disabled while wire validation stays on', async () => {
+  const simulateCalls: string[] = [];
+  const validateCalls: string[] = [];
+  const submissions: string[] = [];
+  const makeTool = () =>
+    directMeasuredTool({
+      validate: async (transaction) => {
+        validateCalls.push(transaction);
+        return sandboxResult(
+          JSON.stringify(
+            transaction === 'junkwire'
+              ? { err: { local: 'trailing bytes after the transaction' }, logs: ['strict wire validation failed'] }
+              : { err: null, logs: [] },
+          ),
+        );
+      },
+      simulate: async (transaction) => {
+        simulateCalls.push(transaction);
+        return simulationOk();
+      },
+      simulationPreflight: false,
+      submit: async (transaction) => {
+        submissions.push(transaction);
+        return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+      },
+    });
+  const tool = await makeTool();
+  const valid = await tool.execute('valid', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(valid.content[0].text).executed, true);
+  assert.deepEqual(validateCalls, ['AAECAwQ=']);
+  assert.deepEqual(simulateCalls, [], 'the diagnostic setting does not spend model-visible calls on RPC simulation');
+  assert.deepEqual(submissions, ['AAECAwQ=']);
+
+  const invalid = await tool.execute('invalid', { transaction: 'junkwire', family: 'system' });
+  const invalidReply = replyJson(invalid.content[0].text);
+  assert.equal(invalidReply.reason, 'wire-invalid');
+  assert.equal(invalidReply.budgetConsumed, false);
+  assert.deepEqual(submissions, ['AAECAwQ='], 'wire validation still blocks malformed bytes without simulation');
 });
 
 test('measured_submit_tx never clock-pace-gates an immediate retry', async () => {
@@ -1035,6 +1081,51 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   });
   assert.equal(calls.length, 2, 'the same bytes are simulated again rather than permanently blocked');
   assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
+});
+test('session wiring passes benchmarkSimulationPreflight false to measured_submit_tx', async () => {
+  const nodeScripts: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark', benchmarkSimulationPreflight: false } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          if (argv[0] === 'node') nodeScripts.push(String(argv[2]));
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(submitResult(1, 49, 1700, [])),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const result = await registered.get('measured_submit_tx').execute('call', {
+    transaction: 'AAECAwQ=',
+    family: 'system',
+  });
+  assert.equal(replyJson(result.content[0].text).executed, true);
+  assert.equal(nodeScripts.length, 1, 'one validation call replaces the simulation call');
+  assert.doesNotMatch(nodeScripts[0]!, /simulateTransaction/);
+  assert.match(nodeScripts[0]!, /validateTransactionWire/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {

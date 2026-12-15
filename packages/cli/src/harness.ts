@@ -155,6 +155,7 @@ export async function runHarnessCommand(
     | 'toolCallRepetition'
     | 'cappedWorkRules'
     | 'benchmarkProgress'
+    | 'benchmarkSimulationPreflight'
     | 'wallClockCompletionGraceMs'
     | 'engineCommit'
   > & {

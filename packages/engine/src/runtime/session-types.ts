@@ -118,6 +118,8 @@ export interface CommonSessionOptions {
   knowledgeInject?: boolean;
   /** Trusted RPC endpoint for chain reads and command environments. Absent means the session's local Surfpool. */
   chainRpcUrl?: string;
+  /** Benchmark runner diagnostic only: disable measured-submit RPC simulation while keeping strict wire validation. Default true. */
+  benchmarkSimulationPreflight?: boolean;
   /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
   reasoningSummary?: string;
   /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */

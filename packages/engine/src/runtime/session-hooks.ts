@@ -104,6 +104,15 @@ function validateTransactionWire(raw) {
 }
 `;
 
+/** Strict wire validation without an RPC simulation; used only by the benchmark diagnostic no-preflight mode. */
+export const VALIDATE_TRANSACTION_SCRIPT = `
+${VALIDATE_TRANSACTION_WIRE_SCRIPT}
+const transaction = process.argv[1];
+const raw = Buffer.from(transaction, 'base64');
+const wireError = validateTransactionWire(raw);
+console.log(JSON.stringify({ err: wireError ? { local: wireError } : null, logs: wireError ? ['transaction rejected by strict wire validation'] : [] }));
+`;
+
 /** Runs inside the benchmark workspace, where SOLANA_RPC_URL points at its local Surfpool fork. */
 export const SIMULATE_TRANSACTION_SCRIPT = `
 ${VALIDATE_TRANSACTION_WIRE_SCRIPT}
@@ -272,6 +281,9 @@ export function createSessionHooks(
             submit: (transaction, signal) => tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
             simulate: (transaction, signal) =>
               tools.sandboxTools.execute(['node', '-e', SIMULATE_TRANSACTION_SCRIPT, transaction], signal, 20_000),
+            validate: (transaction, signal) =>
+              tools.sandboxTools.execute(['node', '-e', VALIDATE_TRANSACTION_SCRIPT, transaction], signal, 5_000),
+            simulationPreflight: options.benchmarkSimulationPreflight !== false,
             readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
           },
           options.benchmarkProgress,

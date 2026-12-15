@@ -329,6 +329,10 @@ export interface MeasuredSubmitExecutors {
   submit: MeasuredSubmitExecutor;
   /** Uncapped local simulation of the exact transaction; a failing simulation must never consume a measured action. */
   simulate?: MeasuredSubmitExecutor;
+  /** Strict wire validation without RPC simulation, used when the benchmark-only diagnostic disables preflight. */
+  validate?: MeasuredSubmitExecutor;
+  /** Benchmark-only diagnostic switch; default true. Wire validation is independent of this setting. */
+  simulationPreflight?: boolean;
   /** Reads a workspace-relative transaction file inside the session sandbox. */
   readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
 }
@@ -575,7 +579,38 @@ export function createMeasuredSubmitExtension(
           }
           inFlightTransactions.add(transaction);
           try {
-            if (execute.simulate) {
+            if (execute.simulationPreflight === false && execute.validate) {
+              const validationRun = await execute.validate(transaction, signal);
+              let validation: TransactionSimulationResult;
+              try {
+                validation = parseTransactionSimulationOutput(validationRun.stdout);
+              } catch (error) {
+                return {
+                  reply: {
+                    executed: false,
+                    reason: 'wire-validation-unavailable',
+                    budgetConsumed: false,
+                    error: (error as Error).message,
+                    output: `${validationRun.stdout}${validationRun.stderr ? `\nstderr:\n${validationRun.stderr}` : ''}`,
+                  },
+                  isError: true,
+                };
+              }
+              if (validation.err !== null && validation.err !== undefined) {
+                return {
+                  reply: {
+                    executed: false,
+                    reason: 'wire-invalid',
+                    budgetConsumed: false,
+                    error: simulationFailureText(validation),
+                    instruction:
+                      'The transaction bytes failed strict wire validation, so they were not submitted and no measured budget was consumed. Rebuild exact wire-format bytes before retrying.',
+                  },
+                  isError: true,
+                };
+              }
+            }
+            if (execute.simulationPreflight !== false && execute.simulate) {
               const simulationRun = await execute.simulate(transaction, signal);
               let simulation: TransactionSimulationResult;
               try {
