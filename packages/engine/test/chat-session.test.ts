@@ -93,12 +93,21 @@ test(
   },
 );
 
-test('the chat prompt names the folder and drops the pinned task rules', { timeout: 60_000 }, async (t) => {
-  const f = await open(t);
-  const prompt = (await f.start()).session.systemPrompt;
-  assert.match(prompt, new RegExp(`You work in place in ${f.project}`));
-  assert.doesNotMatch(prompt, /Call propose_done|task_status returns|Work only in the selected/);
-});
+test(
+  'the effective chat prompt keeps the volatile folder path out and drops the pinned task rules',
+  { timeout: 60_000 },
+  async (t) => {
+    const f = await open(t);
+    f.faux.setResponses([fauxAssistantMessage('Done.')]);
+    const chat = await f.start();
+    await chat.session.prompt('hello');
+    const prompt = chat.effectiveSystemPrompt();
+    assert.ok(prompt);
+    assert.equal(prompt.includes(f.project), false, 'the cached prompt must not depend on the workspace path');
+    assert.match(prompt, /work in place in the selected folder/);
+    assert.doesNotMatch(prompt, /Call propose_done|task_status returns|Work only in the selected/);
+  },
+);
 
 test('.env files are readable through the file tools', { timeout: 60_000 }, async (t) => {
   const f = await open(t);
