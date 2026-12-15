@@ -16,6 +16,7 @@ import {
   type GuardsConfig,
   type ToolCallSample,
 } from '../src/guards.ts';
+import type { BenchmarkProgressState } from '../src/runtime/session-types.ts';
 
 const temporary: string[] = [];
 
@@ -232,6 +233,17 @@ test('direct-submit scanning reads shell command heads and ignores heredoc bodie
   const decision = decideToolCall({ toolName: 'bash', input: { command: afterHeredoc } }, config, []);
   assert.equal(decision.block, true, 'a real command after the heredoc is still blocked');
   assert.equal(decision.block === true && decision.rule, 'benchmark_direct_submit');
+
+  const escaped = ['cat <<\\EOF > notes.txt', './submit-tx abc', 'EOF', 'echo done'].join('\n');
+  assert.equal(
+    decideToolCall({ toolName: 'bash', input: { command: escaped } }, config, []).block,
+    false,
+    'a backslash-quoted heredoc delimiter is still a heredoc',
+  );
+  const bitshiftInsideQuotes = ['node -e "console.log(1 << 2)"', './submit-tx abc'].join('\n');
+  const bitshiftDecision = decideToolCall({ toolName: 'bash', input: { command: bitshiftInsideQuotes } }, config, []);
+  assert.equal(bitshiftDecision.block, true, 'quoted bitshift text must not hide the later real command');
+  assert.equal(bitshiftDecision.block === true && bitshiftDecision.rule, 'benchmark_direct_submit');
 });
 
 test('submission exemption does not disable repetition guarding for read-only status polls', () => {
@@ -487,6 +499,39 @@ test('session: repeated builds with successful edits between them are never repe
   }
 });
 
+test('session: a blocked non-read-only command does not erase repetition history', async () => {
+  const poll = 'node --test complete.test.ts';
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+        benchmarkProgress: {},
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command: poll })),
+      fauxAssistantMessage(fauxToolCall('bash', { command: poll })),
+      fauxAssistantMessage(fauxToolCall('bash', { command: './submit-tx abc' })),
+      fauxAssistantMessage(fauxToolCall('bash', { command: poll })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('poll around a blocked bypass');
+    const results = toolResults(h);
+    assert.equal(results.length, 4);
+    assert.match(JSON.stringify(results[2]), /benchmark_direct_submit|direct \.\/submit-tx bypasses/);
+    assert.match(
+      JSON.stringify(results[3]),
+      /blocked \(repetition\)|repeats an identical bash call/,
+      'the two earlier polls still count after the blocked direct-submit result',
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
 test('session: the run-one dry-run loop is blocked on its third identical call', async () => {
   const command = 'tail -3 ledger; ./submit-tx --status|grep secondsLeft; node dispatch.mjs 0';
   const h = await createHarness({
@@ -563,6 +608,46 @@ test('session: 20 distinct bash build calls while behind the clock execute with 
   }
 });
 
+test('session: parallel benchmark tool results produce at most one clock note', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 5,
+    submissionsLeft: 45,
+    secondsLeft: 900,
+    budgetReadMs: now,
+    lastSubmissionMs: now - 5 * 60_000,
+  };
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        benchmarkProgress: progress,
+        benchmarkStatus: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return { submissionsLeft: 45, secondsLeft: 900, score: { submissions: 5 } };
+        },
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage([
+        fauxToolCall('bash', { command: 'echo parallel-one' }),
+        fauxToolCall('bash', { command: 'echo parallel-two' }),
+      ]),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('parallel probe');
+    const results = toolResults(h);
+    assert.equal(results.length, 2);
+    const notes = results.filter((result) => JSON.stringify(result).includes('Benchmark clock:'));
+    assert.equal(notes.length, 1, 'concurrent status refreshes are serialized behind one note emission');
+  } finally {
+    h.dispose();
+  }
+});
+
 test('session: benchmark clock note refreshes status and stays silent when direct submissions advanced', async () => {
   const now = Date.now();
   const progress = {
@@ -600,6 +685,39 @@ test('session: benchmark clock note refreshes status and stays silent when direc
     assert.ok(
       !JSON.stringify(results).includes('Benchmark clock:'),
       'an externally advanced submission suppresses the idle note',
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: benchmark status seeds an unseeded zero-submission budget without suppressing the clock note', async () => {
+  const now = Date.now();
+  const progress: BenchmarkProgressState = {
+    startedMs: now - 5 * 60_000,
+    lastSubmissionMs: now - 5 * 60_000,
+  };
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        benchmarkProgress: progress,
+        benchmarkStatus: async () => ({ submissionsLeft: 45, secondsLeft: 900, score: { submissions: 0 } }),
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'echo seed-zero-status' })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('probe');
+    assert.equal(progress.actionsUsed, 0);
+    assert.equal(progress.submissionsLeft, 45);
+    assert.equal(progress.secondsLeft, 900);
+    assert.match(
+      JSON.stringify(toolResults(h)),
+      /Benchmark clock: no measured submission for 5 min\. 45 submissions and \d+ s are left\./,
     );
   } finally {
     h.dispose();

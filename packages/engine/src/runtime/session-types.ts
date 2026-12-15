@@ -79,6 +79,9 @@ export interface BenchmarkProgressState {
   lastSubmissionMs?: number;
 }
 
+/** Responses reasoning summaries accepted by the subscription parity payload override. */
+export type ResponsesReasoningSummary = 'none' | 'auto' | 'concise' | 'detailed';
+
 /** What a pinned task session and a folder chat are opened with alike. */
 export interface CommonSessionOptions {
   environment: HarnessEnvironment;
@@ -121,7 +124,7 @@ export interface CommonSessionOptions {
   /** Benchmark runner diagnostic only: disable measured-submit RPC simulation while keeping strict wire validation. Default true. */
   benchmarkSimulationPreflight?: boolean;
   /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
-  reasoningSummary?: string;
+  reasoningSummary?: ResponsesReasoningSummary;
   /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
   modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */

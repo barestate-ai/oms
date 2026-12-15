@@ -661,6 +661,22 @@ export function createMeasuredSubmitExtension(
                 isError: true,
               };
             }
+            if (run.timedOut || run.cancelled) {
+              return {
+                reply: {
+                  executed: false,
+                  reason: 'submit-unconfirmed',
+                  budgetConsumed: 'unknown',
+                  family: source.family,
+                  error: run.timedOut
+                    ? 'submit-tx timed out before returning'
+                    : 'submit-tx was cancelled before returning',
+                  instruction:
+                    'The submission path timed out or was cancelled before submit-tx returned, so the wrapper cannot confirm whether the transaction or budget was consumed. Do not assume these bytes executed; inspect the ledger/status before deciding whether to rebuild.',
+                },
+                isError: true,
+              };
+            }
             const submissionExtraction = extractTransactionPairs(transaction);
             scoreboard.executedTransactions += 1;
             scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;

@@ -619,6 +619,31 @@ test('measured_submit_tx replies submit-unconfirmed on an exception and allows t
   assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the unconfirmed bytes were not blocked as a duplicate');
 });
 
+test('measured_submit_tx replies submit-unconfirmed when submit-tx times out without throwing', async () => {
+  const submissions: string[] = [];
+  let timedOut = true;
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return timedOut
+        ? { ...sandboxResult(''), exitCode: 124, timedOut: true }
+        : sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AAECAwQ=', family: 'system' });
+  const firstReply = replyJson(first.content[0].text);
+  assert.equal(firstReply.reason, 'submit-unconfirmed');
+  assert.equal(firstReply.executed, false);
+  assert.equal(firstReply.budgetConsumed, 'unknown');
+  assert.equal(first.isError, true);
+
+  timedOut = false;
+  const second = await tool.execute('second', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(second.content[0].text).executed, true);
+  assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the timed-out bytes were not blocked as a duplicate');
+});
+
 test('measured_submit_tx re-simulates bytes after a failed simulation instead of blocking them permanently', async () => {
   const simulationResults = [
     { err: { InstructionError: [0, 'MissingAccount'] }, logs: ['prerequisite missing'], unitsConsumed: 1 },

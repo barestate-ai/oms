@@ -51,6 +51,7 @@ import {
   providerName,
 } from './provider-rejection.ts';
 import { piContextInputCostBytes, serializedInputCostBytes } from './context-trim.ts';
+import type { ResponsesReasoningSummary } from './session-types.ts';
 import {
   modelOutputCap,
   modelReservationBound,
@@ -156,7 +157,7 @@ export interface MeteredStreamOptions {
   /** Content-free cache diagnostic sink. Called once when a metered stream finishes, including failed streams; must never throw into inference. */
   readonly observeCacheRequest?: (record: MeteredCacheObservation) => void;
   /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
-  readonly reasoningSummary?: string;
+  readonly reasoningSummary?: ResponsesReasoningSummary;
   /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
   readonly wallClockCompletionGraceMs?: number;
 }

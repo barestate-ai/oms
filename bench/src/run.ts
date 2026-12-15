@@ -49,7 +49,7 @@ import { startEgressProxy } from './egress.ts';
 import { codexCredential } from './subscription.ts';
 import { createEnv, freshWallet, listenEnv, MAX_SUBMISSIONS, RUN_WALL_MS } from './solbench-harness/service.ts';
 import { renderSection, type RunResult } from './solbench-harness/report.ts';
-import { writeAgentActionLog } from './agent-action-log.ts';
+import { redactTranscriptReasoningSignatures, writeAgentActionLog } from './agent-action-log.ts';
 import { sliceEgressLog, startWorkspaceTrace } from './solbench-harness/trace.ts';
 import {
   prepareWorkspace,
@@ -405,7 +405,9 @@ async function runOms(
   if (record.transcriptPath && existsSync(record.transcriptPath)) {
     mkdirSync(join(runDir, 'logs'), { recursive: true });
     const transcript = readFileSync(record.transcriptPath, 'utf8');
-    writeFileSync(join(runDir, 'logs', 'oms-transcript.jsonl'), transcript, { mode: 0o600 });
+    writeFileSync(join(runDir, 'logs', 'oms-transcript.jsonl'), redactTranscriptReasoningSignatures(transcript), {
+      mode: 0o600,
+    });
     writeAgentActionLog({ harness: 'oms', source: transcript, outDir: join(runDir, 'logs') });
   }
   const sum = (key: keyof Tokens) => record.dispatches.reduce((total, d) => total + (d.usage?.[key] ?? 0), 0);

@@ -54,16 +54,24 @@ const isPiMessage = (value: unknown): value is Record<string, unknown> & { role:
 function piMessageToProviderItems(message: Record<string, unknown>): unknown[] {
   const content = Array.isArray(message.content) ? (message.content as Array<Record<string, unknown>>) : [];
   if (message.role === 'user' || message.role === 'system') {
-    const text = typeof message.content === 'string' ? message.content : textOf(content);
-    return text ? [{ type: 'message', role: message.role, content: [{ type: 'input_text', text }] }] : [];
+    if (typeof message.content === 'string')
+      return [{ type: 'message', role: message.role, content: [{ type: 'input_text', text: message.content }] }];
+    const text = textOf(content);
+    const unknown = content.filter((block) => block?.type !== 'text');
+    return [
+      ...(text ? [{ type: 'message', role: message.role, content: [{ type: 'input_text', text }] }] : []),
+      ...unknown,
+    ];
   }
   if (message.role === 'toolResult') {
+    const unknown = content.filter((block) => block?.type !== 'text');
     return [
       {
         type: 'function_call_output',
         call_id: String(message.toolCallId ?? '').split('|')[0],
         output: textOf(content),
       },
+      ...unknown,
     ];
   }
   return content.flatMap((block) => {
@@ -71,7 +79,7 @@ function piMessageToProviderItems(message: Record<string, unknown>): unknown[] {
       try {
         return [JSON.parse(block.thinkingSignature) as unknown];
       } catch {
-        return [];
+        return [block];
       }
     }
     if (block.type === 'text')
@@ -276,6 +284,42 @@ export function createContextTrimmer(
             ],
           };
     const shrunk = (m: M): M => stub(m);
+    const resultIndices = messages.flatMap((m, i) => (m.role === 'toolResult' ? [i] : []));
+    const applyToolResultWatermark = (source: M[]): M[] => {
+      const count = Math.min(fallbackToolResultStubs, resultIndices.length);
+      if (!count) return source;
+      const marked = new Set(resultIndices.slice(0, count));
+      return source.map((message, index) => (marked.has(index) && !isStub(message) ? stub(message) : message));
+    };
+    if (appendOnly) {
+      const applyWatermarks = (): M[] => applyToolResultWatermark(applyReasoningWatermark(forgottenMessages));
+      // Both existing watermarks are part of the stable prefix. Measure after applying them; otherwise
+      // an already-stubbed oversized history would keep advancing the reasoning watermark on every turn.
+      messages = applyWatermarks();
+      let sizes = messages.map(bytes);
+      let total = sizes.reduce((a, b) => a + b, 1);
+      // Correctly accounted replay normally stays under the cap. If it still cannot fit, sacrifice only
+      // reasoning older than the newest assistant turns, advancing this watermark in blocks and never backward.
+      while (total > usable && reasoningDrops < reasoningEligible.length) {
+        reasoningDrops = Math.min(reasoningEligible.length, reasoningDrops + REASONING_WATERMARK_BLOCK);
+        messages = applyWatermarks();
+        sizes = messages.map(bytes);
+        total = sizes.reduce((a, b) => a + b, 1);
+      }
+      // Proactive trimming stays off in append-only benchmark mode. Once even discounted reasoning
+      // cannot fit the serialized body, though, refusing the request would end the run. Stub oldest
+      // tool results in forward-only blocks instead; messages before the watermark never change again.
+      while (total > usable && fallbackToolResultStubs < resultIndices.length) {
+        fallbackToolResultStubs = Math.min(
+          resultIndices.length,
+          fallbackToolResultStubs + HARD_LIMIT_TOOL_RESULT_BLOCK,
+        );
+        messages = applyWatermarks();
+        sizes = messages.map(bytes);
+        total = sizes.reduce((a, b) => a + b, 1);
+      }
+      return messages === input ? input : messages;
+    }
     let sizes = messages.map(bytes);
     const pending = pendingResults();
     let total = sizes.reduce((a, b) => a + b, 1);
@@ -286,31 +330,6 @@ export function createContextTrimmer(
       messages = applyReasoningWatermark(forgottenMessages);
       sizes = messages.map(bytes);
       total = sizes.reduce((a, b) => a + b, 1);
-    }
-    if (appendOnly) {
-      const resultIndices = messages.flatMap((m, i) => (m.role === 'toolResult' ? [i] : []));
-      const applyToolResultWatermark = (source: M[]): M[] => {
-        const count = Math.min(fallbackToolResultStubs, resultIndices.length);
-        if (!count) return source;
-        const marked = new Set(resultIndices.slice(0, count));
-        return source.map((message, index) => (marked.has(index) && !isStub(message) ? stub(message) : message));
-      };
-      // Proactive trimming stays off in append-only benchmark mode. Once even discounted reasoning
-      // cannot fit the serialized body, though, refusing the request would end the run. Stub oldest
-      // tool results in forward-only blocks instead; messages before the watermark never change again.
-      messages = applyToolResultWatermark(messages);
-      sizes = messages.map(bytes);
-      total = sizes.reduce((a, b) => a + b, 1);
-      while (total > usable && fallbackToolResultStubs < resultIndices.length) {
-        fallbackToolResultStubs = Math.min(
-          resultIndices.length,
-          fallbackToolResultStubs + HARD_LIMIT_TOOL_RESULT_BLOCK,
-        );
-        messages = applyToolResultWatermark(messages);
-        sizes = messages.map(bytes);
-        total = sizes.reduce((a, b) => a + b, 1);
-      }
-      return messages === input ? input : messages;
     }
     const shrunkSet = new Set<number>();
     // A stub is only written where it saves bytes — a short result keeps its content rather than

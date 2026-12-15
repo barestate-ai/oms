@@ -362,6 +362,54 @@ export function isReadOnlyToolCall(call: GuardedToolCall): boolean {
   return typeof command === 'string' && isReadOnlyShellCommand(command);
 }
 
+function heredocDelimiters(line: string): string[] {
+  const delimiters: string[] = [];
+  let quote: '"' | "'" | undefined;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char !== '<' || line[i + 1] !== '<' || line[i + 2] === '<') continue;
+    let cursor = i + 2;
+    if (line[cursor] === '-') cursor += 1;
+    while (line[cursor] === ' ' || line[cursor] === '\t') cursor += 1;
+    let delimiter = '';
+    const opening = line[cursor];
+    if (opening === '"' || opening === "'") {
+      cursor += 1;
+      while (cursor < line.length && line[cursor] !== opening) delimiter += line[cursor++];
+      if (line[cursor] === opening) cursor += 1;
+    } else {
+      while (cursor < line.length) {
+        if (line[cursor] === '\\' && /[A-Za-z0-9_-]/.test(line[cursor + 1] ?? '')) {
+          delimiter += line[cursor + 1];
+          cursor += 2;
+        } else if (/[A-Za-z0-9_-]/.test(line[cursor]!)) {
+          delimiter += line[cursor++];
+        } else break;
+      }
+    }
+    if (delimiter) delimiters.push(delimiter);
+    i = Math.max(i, cursor - 1);
+  }
+  return delimiters;
+}
+
 /** Remove heredoc bodies before shell-head scans: their lines are data to the command, not later shell commands. */
 export function shellCommandWithoutHeredocBodies(command: string): string {
   const terminators: string[] = [];
@@ -372,7 +420,7 @@ export function shellCommandWithoutHeredocBodies(command: string): string {
       continue;
     }
     kept.push(line);
-    for (const match of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/g)) terminators.push(match[2]!);
+    terminators.push(...heredocDelimiters(line));
   }
   return kept.join('\n');
 }
@@ -589,58 +637,65 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
       return undefined;
     });
     let lastNonReadOnlyCommandKey: string | undefined;
-    pi.on('tool_result', async (event) => {
-      const call: GuardedToolCall = { toolName: String(event.toolName), input: event.input };
-      const resultKey = canonicalizeToolCall(call);
-      const writeStateChanged = !event.isError && (event.toolName === 'write' || event.toolName === 'edit');
-      const submissionExecuted =
-        event.toolName === 'measured_submit_tx' &&
-        event.content.some((part) => part.type === 'text' && /"executed"\s*:\s*true/.test(part.text));
-      let commandStateChanged = false;
-      if (COMMAND_TOOLS.has(event.toolName) && !isReadOnlyToolCall(call)) {
-        commandStateChanged = resultKey !== lastNonReadOnlyCommandKey;
-        if (commandStateChanged) lastNonReadOnlyCommandKey = resultKey;
-      }
-      if (writeStateChanged || submissionExecuted) {
-        history.length = 0;
-        lastNonReadOnlyCommandKey = undefined;
-      } else if (commandStateChanged) {
-        // Keep this command as the first sample after the state reset, so a second identical run can count toward repetition.
-        history.length = 0;
-        history.push({ key: resultKey });
-      }
-      const progress = options.benchmarkProgress;
-      if (!progress) return undefined;
-      const nowMs = Date.now();
-      if (nowMs - lastClockNoteMs < BENCHMARK_CLOCK_NOTE_MS) return undefined;
-      if (event.content.some((part) => part.type === 'text' && part.text.startsWith('blocked ('))) return undefined;
-      let note = benchmarkClockNote(progress, nowMs);
-      if (note && options.benchmarkStatus) {
-        try {
-          const status = await options.benchmarkStatus();
-          const used = status?.score?.submissions;
-          if (typeof used === 'number' && used > (progress.actionsUsed ?? 0)) {
-            progress.actionsUsed = used;
-            if (typeof status?.submissionsLeft === 'number') progress.submissionsLeft = status.submissionsLeft;
-            if (typeof status?.secondsLeft === 'number') progress.secondsLeft = status.secondsLeft;
-            progress.budgetReadMs = nowMs;
-            progress.lastSubmissionMs = nowMs;
-          }
-        } catch {
-          // A transient status read failure must never block or alter the real tool result.
+    let toolResultQueue: Promise<unknown> = Promise.resolve();
+    pi.on('tool_result', (event) => {
+      const result = toolResultQueue.then(async () => {
+        const call: GuardedToolCall = { toolName: String(event.toolName), input: event.input };
+        const resultKey = canonicalizeToolCall(call);
+        const writeStateChanged = !event.isError && (event.toolName === 'write' || event.toolName === 'edit');
+        const submissionExecuted =
+          event.toolName === 'measured_submit_tx' &&
+          event.content.some((part) => part.type === 'text' && /"executed"\s*:\s*true/.test(part.text));
+        let commandStateChanged = false;
+        const blockedResult = event.content.some((part) => part.type === 'text' && part.text.startsWith('blocked ('));
+        if (COMMAND_TOOLS.has(event.toolName) && !event.isError && !blockedResult && !isReadOnlyToolCall(call)) {
+          commandStateChanged = resultKey !== lastNonReadOnlyCommandKey;
+          if (commandStateChanged) lastNonReadOnlyCommandKey = resultKey;
         }
-        note = benchmarkClockNote(progress, nowMs);
-      }
-      if (!note) return undefined;
-      lastClockNoteMs = nowMs;
-      const content = [...event.content];
-      const last = content.at(-1);
-      if (last?.type === 'text') content[content.length - 1] = { ...last, text: `${last.text}\n${note}` };
-      else content.push({ type: 'text' as const, text: note });
-      return {
-        content,
-        ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
-      };
+        if (writeStateChanged || submissionExecuted) {
+          history.length = 0;
+          lastNonReadOnlyCommandKey = undefined;
+        } else if (commandStateChanged) {
+          // Keep this command as the first sample after the state reset, so a second identical run can count toward repetition.
+          history.length = 0;
+          history.push({ key: resultKey });
+        }
+        const progress = options.benchmarkProgress;
+        if (!progress) return undefined;
+        const nowMs = Date.now();
+        if (nowMs - lastClockNoteMs < BENCHMARK_CLOCK_NOTE_MS) return undefined;
+        if (event.content.some((part) => part.type === 'text' && part.text.startsWith('blocked ('))) return undefined;
+        let note = benchmarkClockNote(progress, nowMs);
+        if (note && options.benchmarkStatus) {
+          try {
+            const status = await options.benchmarkStatus();
+            const used = status?.score?.submissions;
+            const previousUsed = progress.actionsUsed;
+            if (typeof used === 'number' && (previousUsed === undefined || used > previousUsed)) {
+              progress.actionsUsed = used;
+              if (typeof status?.submissionsLeft === 'number') progress.submissionsLeft = status.submissionsLeft;
+              if (typeof status?.secondsLeft === 'number') progress.secondsLeft = status.secondsLeft;
+              progress.budgetReadMs = nowMs;
+              if (previousUsed !== undefined || used > 0) progress.lastSubmissionMs = nowMs;
+            }
+          } catch {
+            // A transient status read failure must never block or alter the real tool result.
+          }
+          note = benchmarkClockNote(progress, nowMs);
+        }
+        if (!note) return undefined;
+        lastClockNoteMs = nowMs;
+        const content = [...event.content];
+        const last = content.at(-1);
+        if (last?.type === 'text') content[content.length - 1] = { ...last, text: `${last.text}\n${note}` };
+        else content.push({ type: 'text' as const, text: note });
+        return {
+          content,
+          ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+        };
+      });
+      toolResultQueue = result.catch(() => undefined);
+      return result;
     });
   };
 }

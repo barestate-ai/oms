@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { writeAgentActionLog } from '../src/agent-action-log.ts';
+import { redactTranscriptReasoningSignatures, writeAgentActionLog } from '../src/agent-action-log.ts';
 
 test('codex action logging preserves commands, outputs, failures and submit behavior in a normalized ledger', () => {
   const dir = mkdtempSync(join(tmpdir(), 'oms-action-log-'));
@@ -108,4 +108,27 @@ test('oms action logging preserves full tool inputs and results but not encrypte
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('copied OMS transcripts keep behavior but omit encrypted reasoning signatures', () => {
+  const transcript = [
+    JSON.stringify({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'visible reasoning', thinkingSignature: '{"encrypted_content":"ciphertext"}' },
+          { type: 'text', text: 'answer', textSignature: 'opaque-text-signature' },
+        ],
+      },
+    }),
+    JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'next' }] } }),
+  ].join('\n');
+  const redacted = redactTranscriptReasoningSignatures(transcript);
+  assert.match(redacted, /visible reasoning/);
+  assert.match(redacted, /answer/);
+  assert.doesNotMatch(redacted, /ciphertext|encrypted_content/);
+  const first = JSON.parse(redacted.split('\n')[0]!);
+  assert.equal(first.message.content[0].thinking, 'visible reasoning');
+  assert.equal(typeof first.message.content[0].thinkingSignature, 'string');
 });

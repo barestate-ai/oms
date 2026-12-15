@@ -55,6 +55,33 @@ function summarizeBase() {
 
 type Summary = ReturnType<typeof summarizeBase>;
 
+/** Deep-copy benchmark transcript JSONL with opaque provider ciphertext removed. Visible reasoning text stays:
+ * it is model behavior; signatures are only replay tokens and must not be copied into run artifacts. */
+export function redactTranscriptReasoningSignatures(source: string): string {
+  const redact = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(redact);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        key === 'thinkingSignature' || key === 'encrypted_content' ? '[encrypted reasoning omitted]' : redact(item),
+      ]),
+    );
+  };
+  const redacted = source
+    .split('\n')
+    .map((line) => {
+      if (!line.trim()) return line;
+      try {
+        return JSON.stringify(redact(JSON.parse(line)));
+      } catch {
+        return line;
+      }
+    })
+    .join('\n');
+  return redacted.endsWith('\n') || !source.endsWith('\n') ? redacted : `${redacted}\n`;
+}
+
 function finish(harness: string, actions: Json[], summary: Summary, outDir: string): AgentActionLogArtifacts {
   summary.actionCount = actions.length;
   mkdirSync(outDir, { recursive: true });

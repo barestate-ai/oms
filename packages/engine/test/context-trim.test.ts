@@ -433,6 +433,97 @@ test('append-only cap pressure stubs oldest tool results in forward-only blocks'
   );
 });
 
+test('Pi context byte cost keeps unknown blocks at their raw size instead of dropping them', () => {
+  const opaque = 'opaque-anthropic-thinking-signature';
+  const messages = [
+    {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: 'visible', thinkingSignature: opaque }],
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'next' },
+        { type: 'custom-user-block', payload: 'x'.repeat(200) },
+      ],
+    },
+    {
+      role: 'toolResult',
+      toolName: 'bash',
+      toolCallId: 'c1',
+      content: [
+        { type: 'text', text: 'output' },
+        { type: 'custom-tool-block', payload: 'y'.repeat(200) },
+      ],
+    },
+  ];
+  const rawCost = Buffer.byteLength(JSON.stringify(messages));
+  const piCost = piContextInputCostBytes(messages);
+  assert.ok(
+    piCost >= rawCost - 100,
+    `Pi conversion cost ${piCost} dropped the unknown blocks from raw cost ${rawCost}`,
+  );
+});
+
+test('append-only hard fallback does not keep advancing the reasoning watermark after small growth', () => {
+  const cap = 10_000;
+  const sig = (n: number) => JSON.stringify({ type: 'reasoning', id: `rs_${n}`, encrypted_content: 'e'.repeat(200) });
+  const reasonedStep = (n: number, bytes = 500) => [
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: sig(n) },
+        { type: 'toolCall', id: `c${n}|fc_${n}`, name: 'bash', arguments: { command: `step ${n}` } },
+      ],
+    },
+    result(n, bytes, `c${n}|fc_${n}`),
+  ];
+  const reasonedTranscript = (count: number) => [
+    { role: 'user', content: 'go' },
+    ...Array.from({ length: count }, (_, n) => reasonedStep(n)).flat(),
+  ];
+  const trim = createContextTrimmer(
+    () => Math.ceil(cap / BYTES_PER_TOKEN),
+    () => 0,
+    () => undefined,
+    true,
+  );
+  const base = reasonedTranscript(25);
+  const first = trim(base) as Array<{
+    role?: string;
+    content?: Array<{ type?: string; thinkingSignature?: string; text?: string }>;
+  }>;
+  const reasoningIds = (sent: typeof first) =>
+    sent.flatMap((message) =>
+      message.role === 'assistant'
+        ? (message.content ?? []).flatMap((block) =>
+            block.type === 'thinking' && block.thinkingSignature
+              ? [String(JSON.parse(block.thinkingSignature).id)]
+              : [],
+          )
+        : [],
+    );
+  const stubCount = (sent: typeof first) =>
+    sent.filter(
+      (message) =>
+        message.role === 'toolResult' &&
+        Array.isArray(message.content) &&
+        String(message.content[0]?.text ?? '').startsWith('[earlier '),
+    ).length;
+  assert.ok(stubCount(first) > 0, 'the oversized transcript activates the hard fallback');
+  assert.ok(reasoningIds(first).includes('rs_9'), 'the first still-fitting boundary turn keeps its reasoning');
+
+  const later = trim([...base, ...reasonedStep(25, 1)]) as typeof first;
+  assert.deepEqual(
+    reasoningIds(later).slice(0, reasoningIds(first).length),
+    reasoningIds(first),
+    'one tiny new turn does not drop another existing reasoning block',
+  );
+  assert.equal(reasoningIds(later).at(-1), 'rs_25', 'the new in-window turn keeps its own reasoning');
+  assert.equal(stubCount(later), stubCount(first));
+  assert.deepEqual(later.slice(0, first.length), first, 'no existing prefix changes without new pressure');
+});
+
 test('withoutAssistantReasoning removes every reasoning block deterministically and normalizes paired call ids', () => {
   const sig = (n: number) => JSON.stringify({ type: 'reasoning', id: `rs_${n}`, encrypted_content: 'e'.repeat(500) });
   const step = (n: number) => [
