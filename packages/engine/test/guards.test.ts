@@ -237,6 +237,14 @@ test('submission exemption does not disable repetition guarding for read-only st
   const decision = decideToolCall(poll, config, pollHistory);
   assert.equal(decision.block, true, 'the read-only poll is still repetition-guarded');
   assert.equal(decision.block === true && decision.rule, 'repetition');
+
+  const nodePoll: GuardedToolCall = { toolName: 'bash', input: { command: 'node submit-tx --status' } };
+  const nodePollHistory = [nodePoll, nodePoll].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(
+    decideToolCall(nodePoll, config, nodePollHistory).block,
+    true,
+    'node-launched status polls stay read-only',
+  );
 });
 
 test('benchmark repetition guarding does not refuse repeated build commands but still catches read-only polls', () => {
