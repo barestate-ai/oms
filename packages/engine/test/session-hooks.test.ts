@@ -149,7 +149,7 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.match(text, /have the build script write the signed base64 transaction to a file and pass transactionFile/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
   assert.match(text, /Probe breadth across independent ledger families early/);
-  assert.match(text, /best measured scorer/);
+  assert.match(text, /measurably gains at least 2 new pairs per action over its last 3 submissions/);
   assert.match(text, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     text,
