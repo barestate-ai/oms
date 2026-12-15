@@ -87,5 +87,5 @@ export async function assembleSession(
     extras.extensionTools,
     account.searchCredential,
   );
-  return { options, life, env, tools, model, account, owner: extras.owner };
+  return { options, life, env, tools, hooks, model, account, owner: extras.owner };
 }

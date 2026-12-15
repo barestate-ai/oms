@@ -96,6 +96,8 @@ export interface CommonSessionOptions {
   outputMode?: 'head-tail';
   /** Benchmark runner only: an already-admitted final provider stream may finish this far after the logical wall cap so its usage receipt can settle. New provider dispatches still stop at caps.wallClockMs. */
   wallClockCompletionGraceMs?: number;
+  /** Trusted launcher metadata recorded for benchmark comparability; never repository-discovered. */
+  engineCommit?: string;
   /** Trusted clock injection for deterministic execution-window tests. */
   clock?: () => number;
   sessionId?: string;
@@ -154,6 +156,8 @@ export interface SessionCore extends ProviderControls {
   root: string;
   runtime: AgentSessionRuntime;
   session: AgentSession;
+  /** Exact leading prompt after session hook additions, once the first model turn has started. */
+  effectiveSystemPrompt(): string | undefined;
   budget: BudgetLedger;
   settings: HarnessSettingsControls;
   account: OmsAccountControls;

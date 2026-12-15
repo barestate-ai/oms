@@ -113,6 +113,53 @@ export const RunRecordSchema = Type.Object(
       object,
     ),
     caps: Type.Object({ tokens: count, spendMicroUsd: count, wallClockMs: count }, object),
+    /** Exact comparability metadata for benchmark analysis. Optional only so records written before this field parse. */
+    configuration: Type.Optional(
+      Type.Object(
+        {
+          engineCommit: Type.Union([digest, Type.Null()]),
+          systemPrompt: Type.String(),
+          systemPromptSha256: digest,
+          systemPromptBytes: count,
+          knowledge: Type.Object(
+            {
+              mode: Type.Union([
+                Type.Literal('none'),
+                Type.Literal('bundled-static'),
+                Type.Literal('service'),
+                Type.Literal('service+inject'),
+              ]),
+              staticReference: Type.Boolean(),
+              serviceConfigured: Type.Boolean(),
+              hint: Type.Boolean(),
+              inject: Type.Boolean(),
+            },
+            object,
+          ),
+          guards: Type.Object(
+            {
+              repetitionThreshold: count,
+              repetitionWindow: count,
+              exemptSubmissions: Type.Boolean(),
+              benchmarkStallWindow: count,
+              maxNoProgressTurns: Type.Union([count, Type.Literal('unlimited')]),
+            },
+            object,
+          ),
+          pace: Type.Object(
+            {
+              cappedWorkRules: Type.Union([Type.Literal('standard'), Type.Literal('benchmark')]),
+              inputTokens: Type.Union([count, Type.Null()]),
+              outputTokens: count,
+              subscriptionSpendExempt: Type.Boolean(),
+              wallClockCompletionGraceMs: Type.Union([count, Type.Null()]),
+            },
+            object,
+          ),
+        },
+        object,
+      ),
+    ),
     /** Set only on the online head-to-head cells; every other cell ran without web. */
     online: Type.Optional(Type.Union([Type.Literal('web + Solana MCP'), Type.Literal('web: fetch only')])),
     /** Web tool calls in the run (all zero when web is off, as in every offline bench cell). Optional so earlier records still parse.

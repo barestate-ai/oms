@@ -10,6 +10,7 @@ import type { OmsAccountControls } from './oms-account.ts';
 import { createProviderControls } from './provider-controls.ts';
 import type { RuntimeEnvironment, TaskEnvironment } from './session-environment.ts';
 import type { SessionLifecycle } from './session-lifecycle.ts';
+import type { SessionHooks } from './session-hooks.ts';
 import type { SessionModel } from './session-model.ts';
 import type { SessionTools } from './session-tools.ts';
 import type {
@@ -30,6 +31,7 @@ export interface SessionApiParts {
   life: SessionLifecycle;
   env: RuntimeEnvironment;
   tools: SessionTools;
+  hooks: SessionHooks;
   model: SessionModel;
   account: OmsAccountControls;
   /** Names the session in the warning printed when cleanup is uncertain. */
@@ -98,7 +100,7 @@ function createTaskRuntime(parts: SessionApiParts): AgentSessionRuntime {
 
 /** What every session returns: commands, controls for settings, providers, web and chain, and `close`. */
 export function createCoreApi(parts: SessionApiParts): SessionCore {
-  const { options, life, env, tools, model, account } = parts;
+  const { options, life, env, tools, hooks, model, account } = parts;
   const { session } = model;
   const { sandboxTools } = tools;
   const { web } = tools;
@@ -174,6 +176,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     root: env.root.codeRoot,
     runtime,
     session,
+    effectiveSystemPrompt: hooks.effectiveSystemPrompt,
     budget: env.budget,
     settings,
     runCommand,

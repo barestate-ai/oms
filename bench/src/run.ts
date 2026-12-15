@@ -366,6 +366,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
     selection: { provider: model.provider, id: model.id },
     modelDefinition: model,
     jsonOut,
+    engineCommit: execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     ...(claude
       ? { claudeHome: home }
       : isInklingModel(model)

@@ -21,6 +21,8 @@ export interface OmsContenderRun {
   /** Claude Code cell: private home holding the staged, refresh-token-free `.claude/.credentials.json`. */
   claudeHome?: string;
   jsonOut: string;
+  /** Engine checkout commit verified by the operator launch path; recorded without changing behavior. */
+  engineCommit?: string;
   /** Headless `oms run` arguments other than provider, model and JSON output. */
   args: string[];
 }
@@ -209,6 +211,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         cappedWorkRules: 'benchmark',
         // New dispatches still stop at the scoring wall; this grace only lets an already-started final stream settle usage.
         wallClockCompletionGraceMs: 120_000,
+        ...(o.engineCommit ? { engineCommit: o.engineCommit } : {}),
         ...(inkling ? { useProviderContextWindow: true } : {}),
       },
     ).finally(() => {

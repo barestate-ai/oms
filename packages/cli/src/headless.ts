@@ -15,6 +15,8 @@ import {
   knowledgeRequestMessages,
   measuredInputBound,
   modelReadiness,
+  OMS_REFERENCE_PREFIX,
+  BENCHMARK_STALL_WINDOW,
   parseRunRecord,
   promptWithKnowledge,
   type HarnessSession,
@@ -287,6 +289,11 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
       };
     });
     const items = itemStates(harness);
+    const effectiveSystemPrompt = harness?.effectiveSystemPrompt() ?? harness?.session.systemPrompt ?? '';
+    const staticReference = effectiveSystemPrompt.includes(OMS_REFERENCE_PREFIX);
+    const knowledgeService = Boolean(harness?.knowledge.config());
+    const knowledgeInject = options.knowledgeInject !== false;
+    const engineCommit = /^[0-9a-f]{64}$/.test(options.engineCommit ?? '') ? options.engineCommit! : null;
     record = {
       schema: 'oms.run/1',
       taskId: options.task.id,
@@ -316,6 +323,42 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         forwarderImage: options.environment.forwarderImage,
       },
       caps: options.caps,
+      configuration: {
+        engineCommit,
+        systemPrompt: effectiveSystemPrompt,
+        systemPromptSha256: digest(effectiveSystemPrompt),
+        systemPromptBytes: Buffer.byteLength(effectiveSystemPrompt),
+        knowledge: {
+          mode: !knowledgeService
+            ? staticReference
+              ? 'bundled-static'
+              : 'none'
+            : knowledgeInject
+              ? 'service+inject'
+              : 'service',
+          staticReference,
+          serviceConfigured: knowledgeService,
+          hint: knowledgeService && options.knowledgeHint !== false,
+          inject: knowledgeService && knowledgeInject,
+        },
+        guards: {
+          repetitionThreshold: options.toolCallRepetition?.threshold ?? 3,
+          repetitionWindow: options.toolCallRepetition?.window ?? 12,
+          exemptSubmissions: options.toolCallRepetition?.exemptSubmissions === true,
+          benchmarkStallWindow: BENCHMARK_STALL_WINDOW,
+          maxNoProgressTurns:
+            options.maxNoProgressTurns === Number.POSITIVE_INFINITY
+              ? 'unlimited'
+              : (options.maxNoProgressTurns ?? MAX_NO_PROGRESS_TURNS),
+        },
+        pace: {
+          cappedWorkRules: options.cappedWorkRules ?? 'standard',
+          inputTokens: options.maxInputTokens ?? null,
+          outputTokens: options.maxOutputTokens,
+          subscriptionSpendExempt: options.subscriptionSpendExempt === true,
+          wallClockCompletionGraceMs: options.wallClockCompletionGraceMs ?? null,
+        },
+      },
       web: harness?.web?.usage() ?? { webSearch: 0, webFetch: 0, solanaMcp: 0, searchBy: {}, fetchBy: {} },
       ...(injection ? { injection } : {}),
       ...(injectionFallback ? { injectionFallback } : {}),

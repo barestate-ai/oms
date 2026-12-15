@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -181,6 +182,28 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           assert.equal(record.dispatches[0]?.cause?.classification, 'usage-unknown');
           assert.equal(record.dispatches[0]?.cause?.errorClass, 'missing-final-usage');
         }
+        assert.equal(record.configuration?.engineCommit, null);
+        assert.equal(
+          record.configuration?.systemPromptSha256,
+          createHash('sha256')
+            .update(record.configuration?.systemPrompt ?? '')
+            .digest('hex'),
+        );
+        assert.equal(
+          record.configuration?.systemPromptBytes,
+          Buffer.byteLength(record.configuration?.systemPrompt ?? ''),
+        );
+        assert.match(record.configuration?.systemPrompt ?? '', /Capped Solana work procedure:/);
+        assert.equal(record.configuration?.knowledge.mode, 'bundled-static');
+        assert.deepEqual(record.configuration?.guards, {
+          repetitionThreshold: 3,
+          repetitionWindow: 12,
+          exemptSubmissions: false,
+          benchmarkStallWindow: 6,
+          maxNoProgressTurns: MAX_NO_PROGRESS_TURNS,
+        });
+        assert.equal(record.configuration?.pace.cappedWorkRules, 'standard');
+        assert.equal(record.configuration?.pace.outputTokens, 128);
         assert.throws(() => parseRunRecord({ ...raw, wallMs: -1 }));
         assert.throws(() => parseRunRecord({ ...raw, unexpected: true }));
       } finally {

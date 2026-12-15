@@ -229,3 +229,35 @@ test('byte-capped openai-codex sessions omit replayed reasoning deterministicall
   );
   assert.equal(await uncapped({ messages }), undefined, 'ordinary uncapped sessions keep provider reasoning replay');
 });
+
+test('effectiveSystemPrompt captures the exact prompt after benchmark hook additions', async () => {
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    { taskRoot: '/work', toolchainSummary: 'ok' } as SessionTools,
+  );
+  let handler: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult> | undefined;
+  await hooks.policy({
+    on(name: string, registered: unknown) {
+      if (name === 'before_agent_start') handler = registered as typeof handler;
+      return () => {};
+    },
+    registerTool() {},
+  } as unknown as ExtensionAPI);
+  assert.ok(handler);
+  const base = hooks.promptFor(undefined);
+  const event = {
+    type: 'before_agent_start',
+    messageType: 'user',
+    prompt: 'run',
+    systemPrompt: base,
+    systemPromptOptions: { cwd: '/volatile' },
+  } as BeforeAgentStartEvent;
+  const result = await handler(event, {} as ExtensionContext);
+  const expected = [base, BENCH_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE].join('\n\n');
+  assert.equal(result?.systemPrompt, expected);
+  assert.equal(hooks.effectiveSystemPrompt(), expected);
+  assert.notEqual(hooks.effectiveSystemPrompt(), base, 'the recorded prompt includes the hook additions');
+  assert.match(hooks.effectiveSystemPrompt() ?? '', /pack as many distinct useful instructions per transaction as fit/);
+});

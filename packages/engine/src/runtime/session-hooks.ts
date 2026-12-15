@@ -157,6 +157,8 @@ export interface SessionHooks {
   trim: ReturnType<typeof createContextTrimmer>;
   /** The system prompt for each state of the knowledge credential; the turn start picks the one that matches. */
   promptFor(config: KnowledgeConfig | undefined): string;
+  /** The exact leading prompt after before_agent_start additions; undefined until the first model turn starts. */
+  effectiveSystemPrompt(): string | undefined;
   /** The extension that applies the prompt and context hooks, blocks session surgery and registers the status tools. */
   policy: ExtensionFactory;
 }
@@ -172,6 +174,7 @@ export function createSessionHooks(
   // The context hook sees no system messages, so the rendered prompt bytes are measured at turn
   // start; the trimmer reserves them plus the tool-schema and envelope allowance under the cap.
   let promptBytes = 0;
+  let effectivePrompt: string | undefined;
   // A local input cap is enforced on serialized bytes (one byte can be one token), so it is
   // converted back to the trimmer's tokens-bytes estimate; the model window stays an estimate.
   const trim = createContextTrimmer(
@@ -217,8 +220,10 @@ export function createSessionHooks(
       const attribution = options.commitAttribution?.();
       const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';
       if (attributionHint) additions.push(attributionHint);
+      effectivePrompt = event.systemPrompt;
       if (additions.length) {
         const systemPrompt = [event.systemPrompt, ...additions].join('\n\n');
+        effectivePrompt = systemPrompt;
         promptBytes = Buffer.byteLength(systemPrompt);
         return { systemPrompt };
       }
@@ -280,5 +285,5 @@ export function createSessionHooks(
         )(pi);
     }
   };
-  return { turn, trim, promptFor, policy };
+  return { turn, trim, promptFor, effectiveSystemPrompt: () => effectivePrompt, policy };
 }

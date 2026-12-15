@@ -32,7 +32,8 @@ const DEFAULT_MAX_EDIT_BYTES = 64 * 1024;
 const DEFAULT_REPETITION_THRESHOLD = 3;
 const DEFAULT_REPETITION_WINDOW = 12;
 
-export type GuardBlockRule = 'protected_write' | 'denied_root' | 'repetition' | 'benchmark_stall' | 'diff_size' | 'guard_error';
+export type GuardBlockRule =
+  'protected_write' | 'denied_root' | 'repetition' | 'benchmark_stall' | 'diff_size' | 'guard_error';
 
 export type GuardDecision =
   { readonly block: false } | { readonly block: true; readonly rule: GuardBlockRule; readonly reason: string };
@@ -484,7 +485,7 @@ const GUARD_FAILED_CLOSED: GuardDecision = Object.freeze({
  * Pi extension: one `tool_call` handler applying all three rules. A throw anywhere in
  * the decision path blocks the call.
  */
-const BENCHMARK_STALL_WINDOW = 6;
+export const BENCHMARK_STALL_WINDOW = 6;
 const URGENT_STATE_BLOCK = 3;
 const URGENT_TERMINATE_BLOCK = 8;
 
