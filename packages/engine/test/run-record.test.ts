@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { parseRunRecord } from '../src/runtime/run-record.ts';
 
 const digest = 'a'.repeat(64);
+const commit = 'c'.repeat(40);
 const base = {
   schema: 'oms.run/1',
   taskId: 'task',
@@ -30,7 +31,7 @@ const base = {
 test('run records round-trip exact benchmark comparability configuration', () => {
   const prompt = 'system prompt with hook additions';
   const configuration = {
-    engineCommit: digest,
+    engineCommit: commit,
     systemPrompt: prompt,
     systemPromptSha256: 'b'.repeat(64),
     systemPromptBytes: Buffer.byteLength(prompt),

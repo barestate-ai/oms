@@ -15,6 +15,7 @@ import { skipUnavailable } from '../../sandbox/test-support/infrastructure.ts';
 const binary = process.env.SURFPOOL_BINARY;
 const image = process.env.OMS_SANDBOX_IMAGE;
 const forwarderImage = process.env.OMS_SANDBOX_FORWARDER_IMAGE ?? image;
+const engineCommit = 'd'.repeat(40);
 
 for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] as const) {
   test(
@@ -110,7 +111,11 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           '--json-out',
           jsonOut,
         ];
-        const exitCode = await runHarnessCommand('run', args, { modelRuntime: f.modelRuntime, clock: () => now });
+        const exitCode = await runHarnessCommand('run', args, {
+          modelRuntime: f.modelRuntime,
+          clock: () => now,
+          engineCommit,
+        });
         assert.equal(exitCode, ['usd', 'wall'].includes(scenario) ? 2 : scenario === 'closed' ? 0 : 1);
         const raw = JSON.parse(readFileSync(jsonOut, 'utf8'));
         const { parseRunRecord, RunRecordSchema } = await import('@oms/engine');
@@ -182,7 +187,7 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           assert.equal(record.dispatches[0]?.cause?.classification, 'usage-unknown');
           assert.equal(record.dispatches[0]?.cause?.errorClass, 'missing-final-usage');
         }
-        assert.equal(record.configuration?.engineCommit, null);
+        assert.equal(record.configuration?.engineCommit, engineCommit);
         assert.equal(
           record.configuration?.systemPromptSha256,
           createHash('sha256')

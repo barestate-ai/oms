@@ -294,7 +294,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
     const staticReference = effectiveSystemPrompt.includes(OMS_REFERENCE_PREFIX);
     const knowledgeService = Boolean(harness?.knowledge.config());
     const knowledgeInject = options.knowledgeInject !== false;
-    const engineCommit = /^[0-9a-f]{64}$/.test(options.engineCommit ?? '') ? options.engineCommit! : null;
+    const engineCommit = /^[0-9a-f]{40}$/.test(options.engineCommit ?? '') ? options.engineCommit! : null;
     record = {
       schema: 'oms.run/1',
       taskId: options.task.id,

@@ -4,6 +4,7 @@ import { Value } from 'typebox/value';
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const text = Type.String({ minLength: 1 });
 const digest = Type.String({ pattern: '^[0-9a-f]{64}$' });
+const gitCommit = Type.String({ pattern: '^[0-9a-f]{40}$' });
 const nullable = <T extends ReturnType<typeof Type.String> | typeof count>(schema: T) =>
   Type.Union([schema, Type.Null()]);
 const object = { additionalProperties: false } as const;
@@ -117,7 +118,7 @@ export const RunRecordSchema = Type.Object(
     configuration: Type.Optional(
       Type.Object(
         {
-          engineCommit: Type.Union([digest, Type.Null()]),
+          engineCommit: Type.Union([gitCommit, Type.Null()]),
           systemPrompt: Type.String(),
           systemPromptSha256: digest,
           systemPromptBytes: count,
