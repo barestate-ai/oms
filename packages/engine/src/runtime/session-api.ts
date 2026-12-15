@@ -72,16 +72,25 @@ function createTaskRuntime(parts: SessionApiParts): AgentSessionRuntime {
     #disposal: Promise<void> | undefined;
     override dispose(): Promise<void> {
       return (this.#disposal ??= (async () => {
+        let failure: unknown;
         try {
           await life.releaseResources();
         } catch (error) {
           process.stderr.write(
             `OMS cleanup uncertain for ${parts.owner}; ownership retained. Stop and inspect task processes before lease recovery.\n`,
           );
-          throw error;
-        } finally {
-          await super.dispose();
+          failure = error;
         }
+        try {
+          await super.dispose();
+        } catch (error) {
+          if (!failure) throw error;
+          throw new AggregateError(
+            [failure, error],
+            'Harness cleanup is uncertain; task ownership retained for recovery',
+          );
+        }
+        if (failure) throw failure;
       })());
     }
   }
