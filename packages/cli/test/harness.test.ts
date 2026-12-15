@@ -225,3 +225,8 @@ test('the benchmark knowledge switches are still admitted and are off unless pas
     false,
   );
 });
+
+test('runHarnessCommand accepts the exact benchmark reasoning summary option', () => {
+  const options: Parameters<typeof runHarnessCommand>[2] = { reasoningSummary: 'none' };
+  assert.equal(options?.reasoningSummary, 'none');
+});
