@@ -532,3 +532,12 @@ test('programs whose lifecycle runs on accounts the wallet creates are marked st
     assert.match(index, new RegExp(`\\n${name} \\S+ \\[[^\\]]+\\] [^\\n]*\\(standalone\\)`), name);
   assert.doesNotMatch(index, /\nOrca Whirlpools [^\n]*\(standalone\)/);
 });
+
+test('the bundled governance reference warns that deployments and instruction layouts vary by version', async () => {
+  const { lookupProgramReference } = await import('../src/runtime/program-reference.ts');
+  const text = lookupProgramReference('Governance');
+  assert.match(text, /deployments run different versions/);
+  assert.match(text, /logs its VERSION on any call/);
+  assert.match(text, /account lists and available instructions differ by version/);
+  assert.match(text, /legacy tags can still execute/);
+});

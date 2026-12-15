@@ -107,6 +107,7 @@ export const NATIVE: ProgramSpec[] = [
     clients: [...repoClient('@solana/spl-single-pool', '3.0.1', `${PROGRAM}/single-pool`, '0e77ea057db1219a7c8fdb2f551e913161f71100', 'clients/js/package.json'),
       ...repoClient('@solana/spl-single-pool-classic', '3.0.1', `${PROGRAM}/single-pool`, '0e77ea057db1219a7c8fdb2f551e913161f71100', 'clients/js-legacy/package.json')] },
   { name: 'Governance', id: 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw', purpose: 'SPL Governance (Realms): realms, proposals, voting, treasuries; besides this shared instance, many DAOs run their own deployment of the same program under another id, listed with each realm in the public Realms registry (governance-ui public/realms/mainnet-beta.json, field programId)',
+    deploymentNote: 'Governance deployments run different versions. The program logs its VERSION on any call; account lists and available instructions differ by version, and legacy tags can still execute on older deployments. Read the deployment version before assuming one instruction layout.',
     kind: 'rust-enum', url: raw('solana-labs/solana-program-library', SPL_SHA, 'governance/program/src/instruction.rs'),
     version: `solana-labs/solana-program-library@${SPL_SHA}`, licence: APACHE, idSources: [raw('solana-labs/solana-program-library', SPL_SHA, 'governance/README.md')],
     rust: { enumName: 'GovernanceInstruction', width: 1 },

@@ -169,7 +169,24 @@ export function createSessionExtensions(
     guards: {
       approveHostCommands: tools.backend.approvesCommands,
       ...(options.toolCallRepetition ? { repetition: options.toolCallRepetition } : {}),
-      ...(options.benchmarkProgress ? { benchmarkProgress: options.benchmarkProgress } : {}),
+      ...(options.benchmarkProgress
+        ? {
+            benchmarkProgress: options.benchmarkProgress,
+            benchmarkStatus: async () => {
+              try {
+                const run = await tools.sandboxTools.execute(['./submit-tx', '--status'], undefined, 5_000);
+                if (run.exitCode !== 0) return undefined;
+                return JSON.parse(run.stdout) as {
+                  submissionsLeft?: number;
+                  secondsLeft?: number;
+                  score?: { submissions?: number };
+                };
+              } catch {
+                return undefined;
+              }
+            },
+          }
+        : {}),
     },
     cwd: taskRoot,
     trace: life.trace!,

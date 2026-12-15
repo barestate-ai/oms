@@ -563,6 +563,49 @@ test('session: 20 distinct bash build calls while behind the clock execute with 
   }
 });
 
+test('session: benchmark clock note refreshes status and stays silent when direct submissions advanced', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 5,
+    submissionsLeft: 45,
+    secondsLeft: 900,
+    budgetReadMs: now,
+    lastSubmissionMs: now - 5 * 60_000,
+  };
+  let statusReads = 0;
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        benchmarkProgress: progress,
+        benchmarkStatus: async () => {
+          statusReads += 1;
+          return { submissionsLeft: 40, secondsLeft: 890, score: { submissions: 10 } };
+        },
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'echo status-refresh' })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('probe');
+    const results = toolResults(h);
+    assert.equal(statusReads, 1);
+    assert.equal(progress.actionsUsed, 10);
+    assert.equal(progress.submissionsLeft, 40);
+    assert.equal(progress.secondsLeft, 890);
+    assert.ok(
+      !JSON.stringify(results).includes('Benchmark clock:'),
+      'an externally advanced submission suppresses the idle note',
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
 test('session: benchmark clock note does not appear inside four minutes of an executed submission', async () => {
   const now = Date.now();
   const progress = {

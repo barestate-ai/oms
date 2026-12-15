@@ -1082,6 +1082,25 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.equal(calls.length, 2, 'the same bytes are simulated again rather than permanently blocked');
   assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
 });
+test('simulation failures explain lookup-table and blockhash recovery and the tool discloses sigVerify false', async () => {
+  for (const error of [
+    { err: { InstructionError: [0, { Custom: 3012 }] }, logs: ['address lookup table account missing'] },
+    { err: 'BlockhashNotFound', logs: [] },
+  ]) {
+    const tool = await directMeasuredTool({
+      simulate: async () => sandboxResult(JSON.stringify({ ...error, unitsConsumed: 1 })),
+      submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+    });
+    assert.match(tool.description, /sigVerify false|does not check extra-signer signatures/);
+    const result = await tool.execute('call', { transaction: 'AAECAwQ=', family: 'system' });
+    assert.match(
+      result.content[0].text,
+      /wait a few seconds, then rebuild with a fresh blockhash/,
+      JSON.stringify(error),
+    );
+  }
+});
+
 test('session wiring passes benchmarkSimulationPreflight false to measured_submit_tx', async () => {
   const nodeScripts: string[] = [];
   const hooks = createSessionHooks(

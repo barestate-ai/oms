@@ -53,6 +53,12 @@ export interface RepetitionConfig {
   readonly exemptSubmissions?: boolean;
 }
 
+export interface BenchmarkStatusSnapshot {
+  readonly submissionsLeft?: number;
+  readonly secondsLeft?: number;
+  readonly score?: { readonly submissions?: number };
+}
+
 export interface GuardsConfig {
   /** Digest-pinned files or directories. Writes are refused; reads are allowed. */
   readonly protectedPaths?: readonly string[];
@@ -63,6 +69,8 @@ export interface GuardsConfig {
   readonly repetition?: RepetitionConfig;
   /** Benchmark-only mutable measured-action budget state used by urgency text and the nonblocking clock note. */
   readonly benchmarkProgress?: BenchmarkProgressState;
+  /** Benchmark-only exact environment status reader, used before emitting an idle clock note. */
+  readonly benchmarkStatus?: () => Promise<BenchmarkStatusSnapshot | undefined>;
   readonly maxEditBytes?: number;
   /** Base for relative paths. Defaults to `process.cwd()`. */
   readonly cwd?: string;
@@ -581,7 +589,7 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
       return undefined;
     });
     let lastNonReadOnlyCommandKey: string | undefined;
-    pi.on('tool_result', (event) => {
+    pi.on('tool_result', async (event) => {
       const call: GuardedToolCall = { toolName: String(event.toolName), input: event.input };
       const resultKey = canonicalizeToolCall(call);
       const writeStateChanged = !event.isError && (event.toolName === 'write' || event.toolName === 'edit');
@@ -606,7 +614,23 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
       const nowMs = Date.now();
       if (nowMs - lastClockNoteMs < BENCHMARK_CLOCK_NOTE_MS) return undefined;
       if (event.content.some((part) => part.type === 'text' && part.text.startsWith('blocked ('))) return undefined;
-      const note = benchmarkClockNote(progress, nowMs);
+      let note = benchmarkClockNote(progress, nowMs);
+      if (note && options.benchmarkStatus) {
+        try {
+          const status = await options.benchmarkStatus();
+          const used = status?.score?.submissions;
+          if (typeof used === 'number' && used > (progress.actionsUsed ?? 0)) {
+            progress.actionsUsed = used;
+            if (typeof status?.submissionsLeft === 'number') progress.submissionsLeft = status.submissionsLeft;
+            if (typeof status?.secondsLeft === 'number') progress.secondsLeft = status.secondsLeft;
+            progress.budgetReadMs = nowMs;
+            progress.lastSubmissionMs = nowMs;
+          }
+        } catch {
+          // A transient status read failure must never block or alter the real tool result.
+        }
+        note = benchmarkClockNote(progress, nowMs);
+      }
       if (!note) return undefined;
       lastClockNoteMs = nowMs;
       const content = [...event.content];

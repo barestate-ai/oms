@@ -393,7 +393,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -637,8 +637,9 @@ export function createMeasuredSubmitExtension(
                     reason: 'simulation-failed',
                     budgetConsumed: false,
                     error: simulationFailureText(simulation),
-                    instruction:
-                      'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
+                    instruction: simulationFailureText(simulation).match(/lookup table|blockhash/i)
+                      ? 'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. For lookup-table or blockhash failures, wait a few seconds, then rebuild with a fresh blockhash against the current fork state before retrying.'
+                      : 'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
                   },
                 };
               }

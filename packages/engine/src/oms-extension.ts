@@ -33,7 +33,10 @@ export interface OmsExtensionOptions {
   maxAttempts?: number;
   /** Bounded runs stop at a successful propose_done; the settle gate then verifies without a closing model reply. */
   endRunOnProposal?: boolean;
-  guards?: Pick<GuardsConfig, 'repetition' | 'maxEditBytes' | 'approveHostCommands'>;
+  guards?: Pick<
+    GuardsConfig,
+    'repetition' | 'maxEditBytes' | 'approveHostCommands' | 'benchmarkProgress' | 'benchmarkStatus'
+  >;
   now?: () => number;
   /** Extra extensions composed after the core ones. */
   extra?: readonly ExtensionFactory[];
