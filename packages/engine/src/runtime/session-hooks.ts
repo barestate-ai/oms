@@ -284,6 +284,7 @@ export function createSessionHooks(
             submit: (transaction, signal) => tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
             simulate: (transaction, signal) =>
               tools.sandboxTools.execute(['node', '-e', SIMULATE_TRANSACTION_SCRIPT, transaction], signal, 20_000),
+            readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
           },
           options.benchmarkProgress,
         )(pi);

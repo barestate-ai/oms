@@ -255,6 +255,104 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /governance 1\/1 new-pairs\/action/);
 });
 
+async function measuredToolWithFiles(catResult?: { exitCode?: number; stdout?: string; stderr?: string }) {
+  const measured = submitResult(1, 49, 1700, ['11111111111111111111111111111111:2']);
+  const calls: string[][] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv);
+          if (argv[0] === 'cat') {
+            return {
+              exitCode: catResult?.exitCode ?? 0,
+              stdout: catResult?.stdout ?? '',
+              stderr: catResult?.stderr ?? '',
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(measured),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  return { tool: registered.get('measured_submit_tx'), calls };
+}
+
+test('measured_submit_tx reads transactionFile inside the sandbox and submits the same trimmed bytes', async () => {
+  const transaction = 'AAECAwQ=';
+  const inline = await measuredToolWithFiles();
+  await inline.tool.execute('inline', { transaction, family: 'system' });
+  const file = await measuredToolWithFiles({ stdout: `  ${transaction}\n` });
+  const result = await file.tool.execute('file', { transactionFile: 'built/tx.base64', family: 'system' });
+
+  assert.deepEqual(
+    file.calls.filter((argv) => argv[0] !== 'cat'),
+    inline.calls,
+    'the file form reaches simulation and submission with the same bytes as the inline form',
+  );
+  assert.deepEqual(file.calls[0], ['cat', 'built/tx.base64']);
+  assert.match(result.content[0].text, /"ok": true/);
+});
+
+test('measured_submit_tx refuses transactionFile paths outside the workspace shape', async () => {
+  for (const transactionFile of ['../tx.base64', 'built/../tx.base64', '/tmp/tx.base64']) {
+    const { tool, calls } = await measuredToolWithFiles({ stdout: 'AAECAwQ=' });
+    await assert.rejects(
+      tool.execute('bad-path', { transactionFile, family: 'system' }),
+      /workspace-relative|must not contain "\.\."|must not be absolute/,
+    );
+    assert.deepEqual(calls, [], transactionFile);
+  }
+});
+
+test('measured_submit_tx returns a clear non-consuming error for a missing transactionFile', async () => {
+  const { tool, calls } = await measuredToolWithFiles({ exitCode: 1, stderr: 'cat: missing.base64: No such file or directory' });
+  const result = await tool.execute('missing', { transactionFile: 'missing.base64', family: 'system' });
+  const text = result.content[0].text;
+  assert.match(text, /"reason": "transaction-file-unavailable"/);
+  assert.match(text, /"budgetConsumed": false/);
+  assert.match(text, /missing\.base64/);
+  assert.equal(result.isError, true);
+  assert.deepEqual(calls, [['cat', 'missing.base64']], 'the file read is the only sandbox operation');
+});
+
+test('measured_submit_tx requires exactly one transaction source', async () => {
+  const { tool, calls } = await measuredToolWithFiles({ stdout: 'AAECAwQ=' });
+  await assert.rejects(tool.execute('neither', { family: 'system' }), /exactly one of transaction or transactionFile/);
+  await assert.rejects(
+    tool.execute('both', { transaction: 'AA==', transactionFile: 'tx.base64', family: 'system' }),
+    /exactly one of transaction or transactionFile/,
+  );
+  assert.deepEqual(calls, []);
+});
+
 test('measured_submit_tx pace-gates a too-early retry before it consumes budget', async () => {
   const measured = submitResult(25, 25, 1740, ['ComputeBudget111111111111111111111111111111:0']);
   const calls: string[] = [];

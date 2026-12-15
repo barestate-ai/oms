@@ -332,6 +332,15 @@ export interface MeasuredSubmitExecutors {
   submit: MeasuredSubmitExecutor;
   /** Uncapped local simulation of the exact transaction; a failing simulation must never consume a measured action. */
   simulate?: MeasuredSubmitExecutor;
+  /** Reads a workspace-relative transaction file inside the session sandbox. */
+  readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
+}
+
+function validateTransactionFilePath(path: string): void {
+  if (path.length === 0 || path.includes('\u0000')) throw new Error('transactionFile must be a workspace-relative path');
+  if (path.startsWith('/')) throw new Error('transactionFile must be workspace-relative and must not be absolute');
+  if (path.split(/[\\/]+/).includes('..'))
+    throw new Error('transactionFile must be workspace-relative and must not contain ".."');
 }
 
 export interface TransactionSimulationResult {
@@ -377,9 +386,14 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit and clock-pace reading.',
       parameters: Type.Object({
-        transaction: Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' }),
+        transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
+        transactionFile: Type.Optional(
+          Type.String({
+            description: 'Workspace-relative path to a file containing the base64 transaction; no absolute paths or ..',
+          }),
+        ),
         family: Type.String({
           description:
             'Stable lowercase ledger family label for this work, such as spl-token, governance, ore-mine, or precompile; reuse the exact label across submissions',
@@ -392,12 +406,58 @@ export function createMeasuredSubmitExtension(
         const family = params.family.trim().toLowerCase();
         if (!/^[a-z0-9][a-z0-9._/-]{0,79}$/.test(family))
           throw new Error('family must be a stable lowercase label of at most 80 characters');
-        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(params.transaction) || params.transaction.length > 32_768)
+        const hasInlineTransaction = params.transaction !== undefined;
+        const hasTransactionFile = params.transactionFile !== undefined;
+        if (hasInlineTransaction === hasTransactionFile)
+          throw new Error('provide exactly one of transaction or transactionFile');
+        let transaction = params.transaction;
+        if (hasTransactionFile) {
+          const transactionFile = params.transactionFile!;
+          validateTransactionFilePath(transactionFile);
+          if (!execute.readFile) throw new Error('transactionFile requires a sandbox file reader');
+          let fileRun: SandboxResult;
+          try {
+            fileRun = await execute.readFile(transactionFile, signal);
+          } catch (error) {
+            fileRun = {
+              exitCode: 1,
+              stdout: '',
+              stderr: (error as Error).message,
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          }
+          if (fileRun.exitCode !== 0 || fileRun.timedOut || fileRun.cancelled || fileRun.truncated) {
+            const detail = (fileRun.stderr || fileRun.stdout).trim() || `cat exited with ${fileRun.exitCode}`;
+            const reply = {
+              executed: false,
+              reason: 'transaction-file-unavailable',
+              budgetConsumed: false,
+              transactionFile,
+              error: detail,
+              instruction:
+                'The transaction file could not be read inside the workspace sandbox, so nothing was simulated or submitted and no measured budget was consumed. Have the build script write the signed base64 transaction to the file before calling measured_submit_tx.',
+            };
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${JSON.stringify(reply, null, 2)}\n\n${benchmarkScoreboardText(scoreboard)}`,
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+          transaction = fileRun.stdout.trim();
+        }
+        if (typeof transaction !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length > 32_768)
           throw new Error('transaction must be one base64 transaction');
         if (
-          inFlightTransactions.has(params.transaction) ||
-          completedTransactions.has(params.transaction) ||
-          invalidTransactions.has(params.transaction)
+          inFlightTransactions.has(transaction) ||
+          completedTransactions.has(transaction) ||
+          invalidTransactions.has(transaction)
         ) {
           scoreboard.duplicateTransactions += 1;
           const reply = {
@@ -419,7 +479,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
             details: undefined,
           };
         }
-        const coveredBlock = provablyCoveredTransaction(scoreboard, params.transaction);
+        const coveredBlock = provablyCoveredTransaction(scoreboard, transaction);
         if (coveredBlock) {
           scoreboard.coveredPairBlocks += 1;
           const reply = {
@@ -442,10 +502,10 @@ ${benchmarkScoreboardText(scoreboard)}`,
             details: undefined,
           };
         }
-        inFlightTransactions.add(params.transaction);
+        inFlightTransactions.add(transaction);
         try {
           if (execute.simulate) {
-            const simulationRun = await execute.simulate(params.transaction, signal);
+            const simulationRun = await execute.simulate(transaction, signal);
             let simulation: TransactionSimulationResult;
             try {
               simulation = parseTransactionSimulationOutput(simulationRun.stdout);
@@ -473,7 +533,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
               };
             }
             if (simulation.err !== null && simulation.err !== undefined) {
-              invalidTransactions.add(params.transaction);
+              invalidTransactions.add(transaction);
               scoreboard.simulationFailures += 1;
               const reply = {
                 executed: false,
@@ -518,8 +578,8 @@ ${benchmarkScoreboardText(scoreboard)}`,
               details: undefined,
             };
           }
-          completedTransactions.add(params.transaction);
-          const run = await execute.submit(params.transaction, signal);
+          completedTransactions.add(transaction);
+          const run = await execute.submit(transaction, signal);
           const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
           let measured: MeasuredSubmitResult;
           try {
@@ -538,7 +598,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
           }
           recordMeasuredSubmission(scoreboard, family, measured);
           if (measured.ok) {
-            const extraction = extractTransactionPairs(params.transaction);
+            const extraction = extractTransactionPairs(transaction);
             if (extraction?.complete) {
               const gained = new Set(measured.newPairs ?? []);
               for (const pair of extraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
@@ -573,7 +633,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
             details: undefined,
           };
         } finally {
-          inFlightTransactions.delete(params.transaction);
+          inFlightTransactions.delete(transaction);
         }
       },
     });
