@@ -321,7 +321,15 @@ async function runVendor(
 }
 
 /** OMS through its production headless path; its sandbox's one Surfpool port is the env (through the shim). */
-async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string, envUrl: string, imageId: string) {
+async function runOms(
+  cell: Cell,
+  runIndex: number,
+  runDir: string,
+  repo: string,
+  envUrl: string,
+  imageId: string,
+  benchmarkProgress: { submissionsLeft: number; secondsLeft: number; budgetReadMs: number },
+) {
   const { model } = CELLS[cell];
   const wrapper = join(runDir, 'surfpool');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${SHIM} ${envUrl} "$@"\n`);
@@ -372,6 +380,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
       : isInklingModel(model)
         ? {}
         : { subscriptionCredential: codexCredential(join(homedir(), '.codex/auth.json')) }),
+    benchmarkProgress,
     args: omsCellArgs({
       cell,
       model,
@@ -446,9 +455,15 @@ async function runOne(
     });
     servers.push(...(await listenEnv(env, ['127.0.0.1', ONLINE_NETWORK.gateway], port)));
     const stopTrace = startWorkspaceTrace(repo, join(runDir, 'trace'));
+    const initialBenchmarkStatus = env.status();
+    const benchmarkProgress = {
+      submissionsLeft: initialBenchmarkStatus.submissionsLeft,
+      secondsLeft: initialBenchmarkStatus.secondsLeft,
+      budgetReadMs: Date.now(),
+    };
     const ran = await (
       CELLS[cell].harness === 'oms3'
-        ? runOms(cell, runIndex, runDir, repo, `http://127.0.0.1:${port}`, o.imageId)
+        ? runOms(cell, runIndex, runDir, repo, `http://127.0.0.1:${port}`, o.imageId, benchmarkProgress)
         : runVendor(cell, runDir, repo, `http://${ONLINE_NETWORK.gateway}:${port}`)
     ).finally(stopTrace);
     if (process.env.SOLBENCH_HARNESS_EGRESS_LOG) {

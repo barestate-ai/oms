@@ -44,18 +44,18 @@ test('benchmark continuation states budget facts and never asks for filler submi
 });
 
 test('benchmark progress is one shared object across the headless launch copy', () => {
-  const options = { cappedWorkRules: 'benchmark' } as Parameters<typeof ensureBenchmarkProgress>[0];
+  const initial = { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: 1_000_000 };
+  const options = {
+    cappedWorkRules: 'benchmark',
+    benchmarkProgress: initial,
+  } as Parameters<typeof ensureBenchmarkProgress>[0];
   const progress = ensureBenchmarkProgress(options);
-  assert.ok(progress);
+  assert.equal(progress, initial, 'an exactly seeded benchmark budget is preserved');
   assert.equal(options.benchmarkProgress, progress);
   const launchCopy = { ...options, endRunOnProposal: true };
-  progress.submissionsLeft = 17;
-  progress.secondsLeft = 600;
-  progress.startedMs = 1_000_000;
-  progress.budgetReadMs = 1_000_000;
   assert.equal(launchCopy.benchmarkProgress, progress);
   assert.match(
     benchmarkContinuationInstruction(launchCopy.benchmarkProgress, 1_000_000),
-    /17 submissions and 600 seconds/,
+    /50 submissions and 1800 seconds/,
   );
 });

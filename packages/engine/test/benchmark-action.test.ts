@@ -246,8 +246,9 @@ test('the benchmark bash tool rejects a long idle sleep before execution', async
 test('benchmark sessions register measured_submit_tx and it returns exact submit feedback plus the scoreboard', async () => {
   const measured = submitResult(1, 49, 1700, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']);
   const calls: string[] = [];
+  const progress = { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() };
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkProgress: progress } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -291,6 +292,10 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
   assert.match(text, /Measured-action scoreboard:/);
   assert.match(text, /governance 1\/1 new-pairs\/action/);
+  assert.equal(progress.actionsUsed, 1);
+  assert.equal(progress.submissionsLeft, 49);
+  assert.equal(progress.secondsLeft, 1700);
+  assert.equal(typeof progress.lastSubmissionMs, 'number');
 });
 
 async function measuredToolWithFiles(catResult?: { exitCode?: number; stdout?: string; stderr?: string }) {
