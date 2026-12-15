@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { acquireTaskLease, parseRunRecord } from '@oms/engine';
 import { runHarnessCommand, parseLaunchOptions } from '../src/harness.ts';
-import { MAX_NO_PROGRESS_TURNS } from '../src/headless.ts';
+import { MAX_NO_PROGRESS_TURNS, benchmarkContinuationInstruction } from '../src/headless.ts';
 import { createHarnessFixture } from '../../engine/test-support/runtime-fixture.ts';
 import { skipUnavailable } from '../../sandbox/test-support/infrastructure.ts';
 
@@ -488,3 +488,11 @@ test(
     }
   },
 );
+
+test('benchmark continuation text always carries numeric budget facts and never says unknown', () => {
+  for (const progress of [undefined, {}, { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() }]) {
+    const text = benchmarkContinuationInstruction(progress, Date.now());
+    assert.doesNotMatch(text, /unknown/i);
+    assert.match(text, /Benchmark continuation: \d+ submissions and \d+ seconds are left/);
+  }
+});

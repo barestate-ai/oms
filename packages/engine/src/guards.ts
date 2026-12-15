@@ -354,13 +354,34 @@ export function isReadOnlyToolCall(call: GuardedToolCall): boolean {
   return typeof command === 'string' && isReadOnlyShellCommand(command);
 }
 
+/** Remove heredoc bodies before shell-head scans: their lines are data to the command, not later shell commands. */
+export function shellCommandWithoutHeredocBodies(command: string): string {
+  const terminators: string[] = [];
+  const kept: string[] = [];
+  for (const line of command.split('\n')) {
+    if (terminators.length) {
+      if (line.trim() === terminators[0]) terminators.shift();
+      continue;
+    }
+    kept.push(line);
+    for (const match of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/g)) terminators.push(match[2]!);
+  }
+  return kept.join('\n');
+}
+
+function isDirectSubmitShellCommand(command: string): boolean {
+  return /(?:^|[;&|\n])\s*(?:node\s+)?(?:[\w.-]*\/)*submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(
+    shellCommandWithoutHeredocBodies(command),
+  );
+}
+
 /** Real measured submissions are progress actions, unlike read-only `./submit-tx --status` polls. */
 export function isSubmissionToolCall(call: GuardedToolCall): boolean {
   if (call.toolName === 'measured_submit_tx') return true;
   if (!COMMAND_TOOLS.has(call.toolName)) return false;
   const command = call.input.command;
   if (typeof command !== 'string') return false;
-  return /(?:^|[;&|\n])\s*(?:node\s+)?(?:[\w.-]*\/)*submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(command);
+  return isDirectSubmitShellCommand(command);
 }
 
 function effectiveProgressSecondsLeft(progress: BenchmarkProgressState, nowMs: number): number | undefined {
@@ -397,7 +418,7 @@ function repetitionDecision(
   history: GuardHistory,
   exemptSubmissions: boolean,
 ): GuardDecision | null {
-  if (exemptSubmissions && (isSubmissionToolCall(call) || !isReadOnlyToolCall(call))) return null;
+  if (exemptSubmissions && isSubmissionToolCall(call)) return null;
   const key = canonicalizeToolCall(call);
   const recent = history.slice(Math.max(0, history.length - window));
   let seen = 0;
@@ -559,7 +580,27 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
         };
       return undefined;
     });
+    let lastNonReadOnlyCommandKey: string | undefined;
     pi.on('tool_result', (event) => {
+      const call: GuardedToolCall = { toolName: String(event.toolName), input: event.input };
+      const resultKey = canonicalizeToolCall(call);
+      const writeStateChanged = !event.isError && (event.toolName === 'write' || event.toolName === 'edit');
+      const submissionExecuted =
+        event.toolName === 'measured_submit_tx' &&
+        event.content.some((part) => part.type === 'text' && /"executed"\s*:\s*true/.test(part.text));
+      let commandStateChanged = false;
+      if (COMMAND_TOOLS.has(event.toolName) && !isReadOnlyToolCall(call)) {
+        commandStateChanged = resultKey !== lastNonReadOnlyCommandKey;
+        if (commandStateChanged) lastNonReadOnlyCommandKey = resultKey;
+      }
+      if (writeStateChanged || submissionExecuted) {
+        history.length = 0;
+        lastNonReadOnlyCommandKey = undefined;
+      } else if (commandStateChanged) {
+        // Keep this command as the first sample after the state reset, so a second identical run can count toward repetition.
+        history.length = 0;
+        history.push({ key: resultKey });
+      }
       const progress = options.benchmarkProgress;
       if (!progress) return undefined;
       const nowMs = Date.now();

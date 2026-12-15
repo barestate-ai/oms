@@ -85,12 +85,12 @@ export function ensureBenchmarkProgress(options: HarnessSessionOptions): Benchma
 
 /** Benchmark turn continuations carry the measured budget facts and the no-filler rule rather than generic task completion pressure. */
 export function benchmarkContinuationInstruction(progress?: BenchmarkProgress, nowMs = Date.now()): string {
-  const submissions = progress?.submissionsLeft ?? 'unknown';
-  let seconds: number | 'unknown' = 'unknown';
-  if (progress?.secondsLeft !== undefined) {
-    const readMs = progress.budgetReadMs ?? progress.startedMs;
-    if (readMs !== undefined) seconds = Math.max(0, Math.floor(progress.secondsLeft - (nowMs - readMs) / 1000));
-  }
+  // The benchmark contract fixes the starting budget; use it as the pre-first-status fallback so continuations
+  // never regress to meaningless "unknown" text when setup status was unavailable.
+  const submissions = progress?.submissionsLeft ?? 50;
+  const baselineSeconds = progress?.secondsLeft ?? 1800;
+  const readMs = progress?.budgetReadMs ?? progress?.startedMs ?? nowMs;
+  const seconds = Math.max(0, Math.floor(baselineSeconds - (nowMs - readMs) / 1000));
   return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends.`;
 }
 

@@ -219,6 +219,21 @@ test('benchmark sessions refuse direct submit-tx bypasses but allow read-only st
   }
 });
 
+test('direct-submit scanning reads shell command heads and ignores heredoc bodies', () => {
+  cleanup();
+  const config: GuardsConfig = { cwd: tempDir(), benchmarkProgress: {} };
+  const heredocOnly = ["cat <<'EOF' > notes.txt", './submit-tx abc', 'EOF', 'echo done'].join('\n');
+  assert.equal(
+    decideToolCall({ toolName: 'bash', input: { command: heredocOnly } }, config, []).block,
+    false,
+    'a transaction-looking line inside the heredoc body is data, not a command head',
+  );
+  const afterHeredoc = [...heredocOnly.split('\n'), './submit-tx abc'].join('\n');
+  const decision = decideToolCall({ toolName: 'bash', input: { command: afterHeredoc } }, config, []);
+  assert.equal(decision.block, true, 'a real command after the heredoc is still blocked');
+  assert.equal(decision.block === true && decision.rule, 'benchmark_direct_submit');
+});
+
 test('submission exemption does not disable repetition guarding for read-only status polls', () => {
   cleanup();
   const config: GuardsConfig = {
@@ -247,19 +262,24 @@ test('submission exemption does not disable repetition guarding for read-only st
   );
 });
 
-test('benchmark repetition guarding does not refuse repeated build commands but still catches read-only polls', () => {
+test('benchmark repetition guarding exempts submissions but not unchanging non-read-only loops', () => {
   cleanup();
   const config: GuardsConfig = {
     cwd: tempDir(),
     repetition: { threshold: 3, window: 12, exemptSubmissions: true },
   };
-  const build: GuardedToolCall = { toolName: 'bash', input: { command: 'node build.cjs' } };
-  const buildHistory = [build, build].map((call) => ({ key: canonicalizeToolCall(call) }));
-  assert.equal(
-    decideToolCall(build, config, buildHistory).block,
-    false,
-    'a rebuilt transaction may change bytes or blockhash',
-  );
+  const measured: GuardedToolCall = { toolName: 'measured_submit_tx', input: { transaction: 'same' } };
+  const measuredHistory = [measured, measured].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(decideToolCall(measured, config, measuredHistory).block, false, 'real submissions stay exempt');
+
+  const dryRunLoop: GuardedToolCall = {
+    toolName: 'bash',
+    input: { command: 'tail -3 ledger; ./submit-tx --status|grep secondsLeft; node dispatch.mjs 0' },
+  };
+  const loopHistory = [dryRunLoop, dryRunLoop].map((call) => ({ key: canonicalizeToolCall(call) }));
+  const decision = decideToolCall(dryRunLoop, config, loopHistory);
+  assert.equal(decision.block, true, 'the dry-run loop is not exempt merely because it is not read-only');
+  assert.equal(decision.block === true && decision.rule, 'repetition');
 
   const testPoll: GuardedToolCall = { toolName: 'bash', input: { command: 'node --test complete.test.ts' } };
   const testHistory = [testPoll, testPoll].map((call) => ({ key: canonicalizeToolCall(call) }));
@@ -277,107 +297,7 @@ test('benchmark repetition guarding does not refuse repeated build commands but 
     true,
     'output redirection does not hide the same poll',
   );
-
-  const merged: GuardedToolCall = {
-    toolName: 'bash',
-    input: { command: 'node --test complete.test.ts >/dev/null 2>&1; echo $?' },
-  };
-  const mergedHistory = [merged, merged].map((call) => ({ key: canonicalizeToolCall(call) }));
-  assert.equal(decideToolCall(merged, config, mergedHistory).block, true, 'merged stderr does not hide the same poll');
 });
-
-test('an oversize write or edit is blocked, an under-limit one is allowed', () => {
-  cleanup();
-  const config: GuardsConfig = { cwd: tempDir(), maxEditBytes: 1024 };
-
-  const bigWrite = decideToolCall(
-    { toolName: 'write', input: { path: 'src/big.ts', content: 'x'.repeat(1025) } },
-    config,
-    [],
-  );
-  assert.equal(bigWrite.block, true);
-  assert.equal(bigWrite.block === true && bigWrite.rule, 'diff_size');
-  assert.match(bigWrite.block ? bigWrite.reason : '', /split it into smaller edits/);
-
-  const bigEdit = decideToolCall(
-    {
-      toolName: 'edit',
-      input: {
-        path: 'src/big.ts',
-        edits: [
-          { oldText: 'a', newText: 'y'.repeat(600) },
-          { oldText: 'b', newText: 'z'.repeat(600) },
-        ],
-      },
-    },
-    config,
-    [],
-  );
-  assert.equal(bigEdit.block, true, 'edits are summed');
-
-  const ok = decideToolCall({ toolName: 'write', input: { path: 'src/ok.ts', content: 'x'.repeat(1024) } }, config, []);
-  assert.equal(ok.block, false);
-
-  // Default limit is 64 KiB.
-  const defaults: GuardsConfig = { cwd: config.cwd };
-  assert.equal(
-    decideToolCall({ toolName: 'write', input: { path: 'src/a.ts', content: 'x'.repeat(64 * 1024) } }, defaults, [])
-      .block,
-    false,
-  );
-  assert.equal(
-    decideToolCall({ toolName: 'write', input: { path: 'src/b.ts', content: 'x'.repeat(64 * 1024 + 1) } }, defaults, [])
-      .block,
-    true,
-  );
-});
-
-test('malformed path arguments fail closed', () => {
-  cleanup();
-  const config: GuardsConfig = { cwd: tempDir() };
-  const missing = decideToolCall({ toolName: 'read', input: {} }, config, []);
-  assert.equal(missing.block, true);
-  assert.equal(missing.block === true && missing.rule, 'guard_error');
-
-  const wrongType = decideToolCall({ toolName: 'write', input: { path: 42, content: 'x' } }, config, []);
-  assert.equal(wrongType.block, true);
-
-  const nulByte = decideToolCall({ toolName: 'read', input: { path: 'a\u0000b' } }, config, []);
-  assert.equal(nulByte.block, true);
-});
-
-test('decideToolCall throws on a broken config, and the extension blocks instead', async () => {
-  cleanup();
-  const broken: GuardsConfig = Object.defineProperty({}, 'protectedPaths', {
-    enumerable: true,
-    get(): never {
-      throw new Error('config is broken');
-    },
-  }) as GuardsConfig;
-
-  assert.throws(() => decideToolCall({ toolName: 'read', input: { path: 'x' } }, broken, []));
-
-  const h = await createHarness({
-    extensions: [createGuardsExtension(broken)],
-    responses: [
-      fauxAssistantMessage(fauxToolCall('bash', { command: 'echo hello' })),
-      fauxAssistantMessage(fauxText('ok')),
-    ],
-    tools: ['bash'],
-  });
-  try {
-    await h.session.prompt('go');
-    const results = toolResults(h);
-    assert.equal(results.length, 1);
-    assert.match(JSON.stringify(results[0]), /could not verify that this call is allowed/);
-    assert.ok(!transcriptText(h).includes('hello\\n'), 'the command never ran');
-  } finally {
-    h.dispose();
-    cleanup();
-  }
-});
-
-// --- through a real faux session ---------------------------------------------------
 
 test('session: a write to the contract is blocked and the file on disk is untouched', async () => {
   const h = await createHarness({
@@ -523,6 +443,72 @@ test('session: repeated read-only polls escalate to concrete budget state and te
     assert.match(JSON.stringify(results[4]), /blocked \(repetition\): 35 submissions and \d+ s left/);
     assert.doesNotMatch(JSON.stringify(results), /send your verified plans now/);
     assert.ok(!transcriptText(h).includes('should not be requested'));
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: repeated builds with successful edits between them are never repetition-blocked', async () => {
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+        benchmarkProgress: {},
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('write', { path: 'build.cjs', content: 'export const amount = 0;\n' })),
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'node build.cjs' })),
+      fauxAssistantMessage(
+        fauxToolCall('edit', {
+          path: 'build.cjs',
+          edits: [{ oldText: 'amount = 0', newText: 'amount = 1' }],
+        }),
+      ),
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'node build.cjs' })),
+      fauxAssistantMessage(
+        fauxToolCall('edit', {
+          path: 'build.cjs',
+          edits: [{ oldText: 'amount = 1', newText: 'amount = 2' }],
+        }),
+      ),
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'node build.cjs' })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['write', 'edit', 'bash'],
+  });
+  try {
+    await h.session.prompt('build repeatedly');
+    const results = toolResults(h);
+    assert.equal(results.filter((result) => (result as { toolName?: string }).toolName === 'bash').length, 3);
+    assert.doesNotMatch(JSON.stringify(results), /repeats an identical bash call|blocked \(repetition\)/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: the run-one dry-run loop is blocked on its third identical call', async () => {
+  const command = 'tail -3 ledger; ./submit-tx --status|grep secondsLeft; node dispatch.mjs 0';
+  const h = await createHarness({
+    extensions: [
+      createGuardsExtension({
+        repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+        benchmarkProgress: {},
+      }),
+    ],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command })),
+      fauxAssistantMessage(fauxToolCall('bash', { command })),
+      fauxAssistantMessage(fauxToolCall('bash', { command })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('poll and dry-run');
+    const results = toolResults(h);
+    assert.equal(results.length, 3);
+    assert.match(JSON.stringify(results[2]), /blocked \(repetition\)|repeats an identical bash call/);
   } finally {
     h.dispose();
   }

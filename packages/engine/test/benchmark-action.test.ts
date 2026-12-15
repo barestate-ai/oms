@@ -497,7 +497,7 @@ test('measured_submit_tx batch returns a non-consuming result for a bad path and
     calls.filter((argv) => argv[0] === './submit-tx'),
     [['./submit-tx', 'BQYHCAk=']],
   );
-  assert.equal(result.isError, true);
+  assert.equal(result.isError, false, 'one successful batch item keeps the call out of tool-error state');
 });
 
 test('measured_submit_tx batch applies per-transaction duplicate checks and continues in order', async () => {
@@ -524,6 +524,186 @@ test('measured_submit_tx batch applies per-transaction duplicate checks and cont
       ['./submit-tx', 'BQYHCAk='],
     ],
   );
+});
+
+async function directMeasuredTool(executors: {
+  submit: (
+    transaction: string,
+  ) => Promise<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    truncated: boolean;
+    timedOut: boolean;
+    cancelled: boolean;
+  }>;
+  simulate?: (
+    transaction: string,
+  ) => Promise<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    truncated: boolean;
+    timedOut: boolean;
+    cancelled: boolean;
+  }>;
+  files?: Record<string, string>;
+  progress?: BenchmarkProgressState;
+}) {
+  const registered = new Map<string, any>();
+  createMeasuredSubmitExtension(
+    {
+      submit: executors.submit,
+      simulate: executors.simulate,
+      readFile: executors.files
+        ? async (path) => ({
+            exitCode: path in executors.files! ? 0 : 1,
+            stdout: executors.files![path] ?? '',
+            stderr: path in executors.files! ? '' : `cat: ${path}: missing`,
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          })
+        : undefined,
+    },
+    executors.progress,
+  )({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  return registered.get('measured_submit_tx');
+}
+
+const sandboxResult = (stdout: string, stderr = '') => ({
+  exitCode: 0,
+  stdout,
+  stderr,
+  truncated: false,
+  timedOut: false,
+  cancelled: false,
+});
+const simulationOk = async () => sandboxResult(JSON.stringify({ err: null, logs: [], unitsConsumed: 1 }));
+
+test('measured_submit_tx replies submit-unconfirmed on an exception and allows the bytes to retry', async () => {
+  const submissions: string[] = [];
+  let fail = true;
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      if (fail) throw new Error('sandbox timed out after submission was dispatched');
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AAECAwQ=', family: 'system' });
+  const firstReply = replyJson(first.content[0].text);
+  assert.equal(firstReply.reason, 'submit-unconfirmed');
+  assert.equal(firstReply.executed, false);
+  assert.equal(firstReply.budgetConsumed, 'unknown');
+  assert.equal(first.isError, true);
+
+  fail = false;
+  const second = await tool.execute('second', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(second.content[0].text).executed, true);
+  assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the unconfirmed bytes were not blocked as a duplicate');
+});
+
+test('measured_submit_tx re-simulates bytes after a failed simulation instead of blocking them permanently', async () => {
+  const simulationResults = [
+    { err: { InstructionError: [0, 'MissingAccount'] }, logs: ['prerequisite missing'], unitsConsumed: 1 },
+    { err: null, logs: [], unitsConsumed: 1 },
+  ];
+  let simulations = 0;
+  const submissions: string[] = [];
+  const tool = await directMeasuredTool({
+    simulate: async () => {
+      simulations += 1;
+      return sandboxResult(JSON.stringify(simulationResults.shift() ?? { err: null, logs: [], unitsConsumed: 1 }));
+    },
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(first.content[0].text).reason, 'simulation-failed');
+  const second = await tool.execute('second', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(second.content[0].text).executed, true);
+  assert.equal(simulations, 2);
+  assert.deepEqual(submissions, ['AAECAwQ=']);
+});
+
+test('measured_submit_tx accepts whitespace and newlines inside a transaction file', async () => {
+  const submitted: string[] = [];
+  const simulated: string[] = [];
+  const tool = await directMeasuredTool({
+    files: { 'built/tx.base64': '  AAEC\nAwQ=\t\n' },
+    simulate: async (transaction) => {
+      simulated.push(transaction);
+      return simulationOk();
+    },
+    submit: async (transaction) => {
+      submitted.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const result = await tool.execute('file', { transactionFile: 'built/tx.base64', family: 'system' });
+  assert.equal(replyJson(result.content[0].text).executed, true);
+  assert.deepEqual(simulated, ['AAECAwQ=']);
+  assert.deepEqual(submitted, ['AAECAwQ=']);
+});
+
+test('transactionFiles carry per-item families and expectations through their individual results', async () => {
+  const tool = await directMeasuredTool({
+    files: { 'built/one.base64': 'AAECAwQ=', 'built/two.base64': 'BQYHCAk=' },
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+  });
+  const result = await tool.execute('batch', {
+    transactionFiles: [
+      { transactionFile: 'built/one.base64', family: 'system', expectedNewPairs: 1 },
+      { transactionFile: 'built/two.base64', family: 'spl-token', expectedNewPairs: 3 },
+    ],
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.deepEqual(
+    reply.results.map((entry: any) => [entry.family, entry.expectation?.expectedNewPairs]),
+    [
+      ['system', 1],
+      ['spl-token', 3],
+    ],
+  );
+});
+
+test('batch isError only when every item fails, and remaining entries stop at the benchmark wall', async () => {
+  const submissions: string[] = [];
+  const tool = await directMeasuredTool({
+    files: { 'built/one.base64': 'AAECAwQ=', 'built/two.base64': 'BQYHCAk=' },
+    simulate: simulationOk,
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify({ ...submitResult(1, 0, 0, []), secondsLeft: 0 }));
+    },
+  });
+  const mixed = await tool.execute('mixed', {
+    transactionFiles: ['missing.base64', 'built/one.base64', 'built/two.base64'],
+    family: 'system',
+  });
+  assert.equal(mixed.isError, false);
+  const mixedReply = replyJson(mixed.content[0].text);
+  assert.equal(mixedReply.results.length, 3);
+  assert.equal(mixedReply.results[2].reason, 'benchmark-wall');
+  assert.deepEqual(submissions, ['AAECAwQ=']);
+
+  const allFailed = await tool.execute('all-failed', {
+    transactionFiles: ['missing.base64', '../outside.base64'],
+    family: 'system',
+  });
+  assert.equal(allFailed.isError, true);
 });
 
 test('measured_submit_tx never clock-pace-gates an immediate retry', async () => {
@@ -849,13 +1029,12 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.match(text, /InvalidInstructionData/);
   assert.match(text, /preflight: 1 failing simulations blocked without budget/);
 
-  const duplicate = await registered.get('measured_submit_tx').execute('duplicate', {
+  const retried = await registered.get('measured_submit_tx').execute('retry', {
     transaction: 'AA==',
     family: 'spl-token',
   });
-  assert.equal(calls.length, 1);
-  assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
-  assert.match(duplicate.content[0].text, /1 duplicate transactions blocked without budget/);
+  assert.equal(calls.length, 2, 'the same bytes are simulated again rather than permanently blocked');
+  assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
 });
 
 test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {

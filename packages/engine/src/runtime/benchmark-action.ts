@@ -367,7 +367,13 @@ export function createMeasuredSubmitExtension(
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
   const scoreboard = createBenchmarkScoreboard();
-  if (progress) progress.startedMs = scoreboard.startedMs;
+  if (progress) {
+    if (progress.startedMs !== undefined) scoreboard.startedMs = progress.startedMs;
+    else progress.startedMs = scoreboard.startedMs;
+    scoreboard.submissionsLeft = progress.submissionsLeft;
+    scoreboard.secondsLeft = progress.secondsLeft;
+    scoreboard.budgetReadMs = progress.budgetReadMs;
+  }
   const publishProgress = () => {
     if (!progress) return;
     progress.actionsUsed = scoreboard.actionsUsed;
@@ -378,7 +384,6 @@ export function createMeasuredSubmitExtension(
   };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
-  const invalidTransactions = new Set<string>();
   return (pi) => {
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
@@ -393,24 +398,42 @@ export function createMeasuredSubmitExtension(
           }),
         ),
         transactionFiles: Type.Optional(
-          Type.Array(Type.String(), {
-            minItems: 1,
-            maxItems: 50,
-            description: 'Workspace-relative transaction files to submit in order in this one call',
+          Type.Array(
+            Type.Union([
+              Type.String(),
+              Type.Object({
+                transactionFile: Type.String(),
+                family: Type.Optional(Type.String()),
+                expectedNewPairs: Type.Optional(Type.Integer({ minimum: 0 })),
+              }),
+            ]),
+            {
+              minItems: 1,
+              maxItems: 50,
+              description:
+                'Workspace-relative transaction files to submit in order in this one call; each entry may be a path string or an object with transactionFile, family and expectedNewPairs',
+            },
+          ),
+        ),
+        family: Type.Optional(
+          Type.String({
+            description:
+              'Stable lowercase ledger family label for this work, such as spl-token, governance, ore-mine, or precompile; reuse the exact label across submissions',
           }),
         ),
-        family: Type.String({
-          description:
-            'Stable lowercase ledger family label for this work, such as spl-token, governance, ore-mine, or precompile; reuse the exact label across submissions',
-        }),
         expectedNewPairs: Type.Optional(
           Type.Integer({ minimum: 0, description: 'The new headline pairs this transaction is expected to add' }),
         ),
       }),
       async execute(_id, params, signal) {
-        const family = params.family.trim().toLowerCase();
-        if (!/^[a-z0-9][a-z0-9._/-]{0,79}$/.test(family))
-          throw new Error('family must be a stable lowercase label of at most 80 characters');
+        const normalizeFamily = (value: unknown): string => {
+          if (typeof value !== 'string')
+            throw new Error('family is required on the call or on every transactionFiles object');
+          const family = value.trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9._/-]{0,79}$/.test(family))
+            throw new Error('family must be a stable lowercase label of at most 80 characters');
+          return family;
+        };
         const sourceCount =
           (params.transaction !== undefined ? 1 : 0) +
           (params.transactionFile !== undefined ? 1 : 0) +
@@ -419,11 +442,38 @@ export function createMeasuredSubmitExtension(
           throw new Error('provide exactly one of transaction, transactionFile, or transactionFiles');
         scoreboard.attemptedSubmitCalls += 1;
         const batch = params.transactionFiles !== undefined;
-        const sources: Array<{ transaction?: string; transactionFile?: string }> = batch
-          ? params.transactionFiles!.map((transactionFile) => ({ transactionFile }))
+        type Source = { transaction?: string; transactionFile?: string; family: string; expectedNewPairs?: number };
+        const sources: Source[] = batch
+          ? params.transactionFiles!.map((entry) =>
+              typeof entry === 'string'
+                ? {
+                    transactionFile: entry,
+                    family: normalizeFamily(params.family),
+                    ...(params.expectedNewPairs === undefined ? {} : { expectedNewPairs: params.expectedNewPairs }),
+                  }
+                : {
+                    transactionFile: entry.transactionFile,
+                    family: normalizeFamily(entry.family ?? params.family),
+                    ...(entry.expectedNewPairs === undefined && params.expectedNewPairs === undefined
+                      ? {}
+                      : { expectedNewPairs: entry.expectedNewPairs ?? params.expectedNewPairs }),
+                  },
+            )
           : params.transactionFile !== undefined
-            ? [{ transactionFile: params.transactionFile }]
-            : [{ transaction: params.transaction! }];
+            ? [
+                {
+                  transactionFile: params.transactionFile,
+                  family: normalizeFamily(params.family),
+                  ...(params.expectedNewPairs === undefined ? {} : { expectedNewPairs: params.expectedNewPairs }),
+                },
+              ]
+            : [
+                {
+                  transaction: params.transaction!,
+                  family: normalizeFamily(params.family),
+                  ...(params.expectedNewPairs === undefined ? {} : { expectedNewPairs: params.expectedNewPairs }),
+                },
+              ];
         if (batch && sources.length === 0) throw new Error('transactionFiles must contain at least one path');
         if (!batch && params.transactionFile !== undefined) validateTransactionFilePath(params.transactionFile);
         if ((params.transactionFile !== undefined || batch) && !execute.readFile)
@@ -442,10 +492,9 @@ export function createMeasuredSubmitExtension(
           isError: true,
         });
 
-        const readTransaction = async (source: {
-          transaction?: string;
-          transactionFile?: string;
-        }): Promise<{ transaction?: string; failure?: { reply: Record<string, unknown>; isError?: boolean } }> => {
+        const readTransaction = async (
+          source: Source,
+        ): Promise<{ transaction?: string; failure?: { reply: Record<string, unknown>; isError?: boolean } }> => {
           if (source.transaction !== undefined) return { transaction: source.transaction };
           const transactionFile = source.transactionFile!;
           let fileRun: SandboxResult;
@@ -465,10 +514,10 @@ export function createMeasuredSubmitExtension(
             const detail = (fileRun.stderr || fileRun.stdout).trim() || `cat exited with ${fileRun.exitCode}`;
             return { failure: unavailableFile(transactionFile, detail) };
           }
-          return { transaction: fileRun.stdout.trim() };
+          return { transaction: fileRun.stdout.replace(/\s+/g, '') };
         };
 
-        const processOne = async (source: { transaction?: string; transactionFile?: string }) => {
+        const processOne = async (source: Source) => {
           scoreboard.attemptedTransactions += 1;
           if (source.transactionFile !== undefined)
             try {
@@ -498,11 +547,7 @@ export function createMeasuredSubmitExtension(
               },
               isError: true,
             };
-          if (
-            inFlightTransactions.has(transaction) ||
-            completedTransactions.has(transaction) ||
-            invalidTransactions.has(transaction)
-          ) {
+          if (inFlightTransactions.has(transaction) || completedTransactions.has(transaction)) {
             scoreboard.duplicateTransactions += 1;
             return {
               reply: {
@@ -510,7 +555,7 @@ export function createMeasuredSubmitExtension(
                 reason: 'duplicate-transaction',
                 budgetConsumed: false,
                 instruction:
-                  'These exact transaction bytes were already submitted, are already in flight, or already failed simulation, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
+                  'These exact transaction bytes were already submitted or are already in flight, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
               },
             };
           }
@@ -550,7 +595,6 @@ export function createMeasuredSubmitExtension(
                 };
               }
               if (simulation.err !== null && simulation.err !== undefined) {
-                invalidTransactions.add(transaction);
                 scoreboard.simulationFailures += 1;
                 return {
                   reply: {
@@ -564,8 +608,23 @@ export function createMeasuredSubmitExtension(
                 };
               }
             }
-            completedTransactions.add(transaction);
-            const run = await execute.submit(transaction, signal);
+            let run: SandboxResult;
+            try {
+              run = await execute.submit(transaction, signal);
+            } catch (error) {
+              return {
+                reply: {
+                  executed: false,
+                  reason: 'submit-unconfirmed',
+                  budgetConsumed: 'unknown',
+                  family: source.family,
+                  error: (error as Error).message,
+                  instruction:
+                    'The submission path threw or timed out before submit-tx returned, so the wrapper cannot confirm whether the transaction or budget was consumed. Do not assume these bytes executed; inspect the ledger/status before deciding whether to rebuild.',
+                },
+                isError: true,
+              };
+            }
             const submissionExtraction = extractTransactionPairs(transaction);
             scoreboard.executedTransactions += 1;
             scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
@@ -585,22 +644,24 @@ export function createMeasuredSubmitExtension(
                 isError: true,
               };
             }
-            recordMeasuredSubmission(scoreboard, family, measured);
+            completedTransactions.add(transaction);
+            recordMeasuredSubmission(scoreboard, source.family, measured);
             if (measured.ok && submissionExtraction?.complete) {
               const gained = new Set(measured.newPairs ?? []);
               for (const pair of submissionExtraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
             }
             publishProgress();
             const expectation =
-              params.expectedNewPairs === undefined
+              source.expectedNewPairs === undefined
                 ? undefined
                 : {
-                    expectedNewPairs: params.expectedNewPairs,
+                    expectedNewPairs: source.expectedNewPairs,
                     actualNewPairs: measured.newPairs?.length ?? 0,
                   };
             return {
               reply: {
                 executed: true,
+                family: source.family,
                 ok: measured.ok,
                 signature: measured.signature ?? null,
                 error: measured.error ?? null,
@@ -618,21 +679,39 @@ export function createMeasuredSubmitExtension(
         };
 
         const results: Array<Record<string, unknown>> = [];
-        let isError = false;
+        const itemFailed: boolean[] = [];
         for (const [index, source] of sources.entries()) {
-          const processed = await processOne(source);
-          isError ||= processed.isError === true;
+          const wallSecondsLeft = batch ? effectiveSecondsLeft(scoreboard, Date.now()) : undefined;
+          const processed =
+            wallSecondsLeft !== undefined && wallSecondsLeft <= 0
+              ? {
+                  reply: {
+                    executed: false,
+                    reason: 'benchmark-wall',
+                    budgetConsumed: false,
+                    family: source.family,
+                    error:
+                      'the benchmark wall clock is exhausted; remaining batch entries were not simulated or submitted',
+                  },
+                  isError: true,
+                }
+              : await processOne(source);
+          itemFailed.push(
+            processed.isError === true || processed.reply.executed !== true || processed.reply.ok === false,
+          );
           results.push(
             batch
               ? {
                   index,
                   ...(source.transactionFile ? { transactionFile: source.transactionFile } : {}),
+                  family: source.family,
                   ...processed.reply,
                 }
               : processed.reply,
           );
         }
         if (results.some((result) => result.executed === true)) scoreboard.executedSubmitCalls += 1;
+        const isError = itemFailed.length > 0 && itemFailed.every(Boolean);
         const reply = batch ? { results } : results[0]!;
         return {
           content: [
@@ -644,7 +723,7 @@ ${benchmarkScoreboardText(scoreboard)}`,
             },
           ],
           details: undefined,
-          ...(isError ? { isError: true } : {}),
+          isError,
         };
       },
     });
