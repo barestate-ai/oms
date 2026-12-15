@@ -40,11 +40,12 @@ test('run records round-trip exact benchmark comparability configuration', () =>
       repetitionThreshold: 3,
       repetitionWindow: 12,
       exemptSubmissions: true,
-      benchmarkStallWindow: 6,
+      benchmarkStallWindow: 0,
       maxNoProgressTurns: 'unlimited',
     },
     pace: {
       cappedWorkRules: 'benchmark',
+      tokens: 40000000,
       inputTokens: 816000,
       outputTokens: 32768,
       subscriptionSpendExempt: true,

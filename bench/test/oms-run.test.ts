@@ -112,6 +112,7 @@ test('the Claude Code cell launches with web on, no input cap and no key; the Co
   assert.ok(!claude.some((arg) => /api|key|token$/i.test(arg) && arg !== '--output-tokens' && arg !== '--tokens'));
   const codex = omsCellArgs(cellInput('oms3-web:gpt-sol', SUBSCRIPTION_MODELS.oms3!['gpt-sol']!), search);
   assert.equal(codex[codex.indexOf('--input-tokens') + 1], '1000000');
+  assert.equal(codex[codex.indexOf('--tokens') + 1], '40000000');
   const inkling = omsCellArgs(cellInput('oms3-web:inkling-2-mini', INKLING_MODEL), search);
   assert.ok(!inkling.includes('--input-tokens'));
 });

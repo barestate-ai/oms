@@ -104,7 +104,7 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     String(o.outputTokens),
     ...(isClaudeCodeCell(o.model) || isInklingModel(o.model) ? [] : ['--input-tokens', String(o.inputTokens)]),
     '--tokens',
-    '20000000',
+    '40000000',
     '--surfpool-binary',
     o.surfpoolWrapper,
     ...omsWebArgs(o.cell, env),

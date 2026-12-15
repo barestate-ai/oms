@@ -32,8 +32,7 @@ const DEFAULT_MAX_EDIT_BYTES = 64 * 1024;
 const DEFAULT_REPETITION_THRESHOLD = 3;
 const DEFAULT_REPETITION_WINDOW = 12;
 
-export type GuardBlockRule =
-  'protected_write' | 'denied_root' | 'repetition' | 'benchmark_stall' | 'diff_size' | 'guard_error';
+export type GuardBlockRule = 'protected_write' | 'denied_root' | 'repetition' | 'diff_size' | 'guard_error';
 
 export type GuardDecision =
   { readonly block: false } | { readonly block: true; readonly rule: GuardBlockRule; readonly reason: string };
@@ -61,7 +60,7 @@ export interface GuardsConfig {
   /** Host shell access is mediated by an approval callback instead. */
   readonly approveHostCommands?: boolean;
   readonly repetition?: RepetitionConfig;
-  /** Benchmark-only mutable measured-action budget state used by the no-progress stall guard. */
+  /** Benchmark-only mutable measured-action budget state used by urgency text and the nonblocking clock note. */
   readonly benchmarkProgress?: BenchmarkProgressState;
   readonly maxEditBytes?: number;
   /** Base for relative paths. Defaults to `process.cwd()`. */
@@ -368,6 +367,20 @@ export function benchmarkProgressSendNowText(progress: BenchmarkProgressState, n
   return `${submissions} submissions and ${roundedSeconds} s left: send your verified plans now`;
 }
 
+export const BENCHMARK_CLOCK_NOTE_MS = 4 * 60_000;
+
+/** One factual clock reminder appended to a real tool result; it never blocks work or pressures a junk submission. */
+export function benchmarkClockNote(progress: BenchmarkProgressState, nowMs = Date.now()): string | undefined {
+  if (progress.submissionsLeft === 0) return undefined;
+  const sinceMs = progress.lastSubmissionMs ?? progress.startedMs;
+  if (!sinceMs || nowMs - sinceMs < BENCHMARK_CLOCK_NOTE_MS) return undefined;
+  const minutes = Math.floor((nowMs - sinceMs) / 60_000);
+  const submissions = progress.submissionsLeft ?? 'unknown';
+  const seconds = effectiveProgressSecondsLeft(progress, nowMs);
+  const roundedSeconds = seconds === undefined ? 'unknown' : Math.max(0, Math.floor(seconds));
+  return `Benchmark clock: no measured submission for ${minutes} min. ${submissions} submissions and ${roundedSeconds} s are left. Submit each transaction as soon as simulation shows it adds a new pair; a duplicate, already-covered or failing transaction adds nothing.`;
+}
+
 function repetitionDecision(
   call: GuardedToolCall,
   threshold: number,
@@ -485,7 +498,6 @@ const GUARD_FAILED_CLOSED: GuardDecision = Object.freeze({
  * Pi extension: one `tool_call` handler applying all three rules. A throw anywhere in
  * the decision path blocks the call.
  */
-export const BENCHMARK_STALL_WINDOW = 6;
 const URGENT_STATE_BLOCK = 3;
 const URGENT_TERMINATE_BLOCK = 8;
 
@@ -494,8 +506,7 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
   return (pi) => {
     const history: ToolCallSample[] = [];
     let consecutiveUrgencyBlocks = 0;
-    let stallCalls = 0;
-    let stallSubmissionsLeft: number | undefined;
+    let lastClockNoteMs = 0;
     pi.on('tool_call', (event, ctx) => {
       const call: GuardedToolCall = {
         toolName: String(event.toolName),
@@ -506,26 +517,7 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
         decision = decideToolCall(call, { ...options, cwd: options.cwd ?? ctx?.cwd ?? process.cwd() }, history);
 
         const progress = options.benchmarkProgress;
-        if (progress && !isSubmissionToolCall(call) && benchmarkProgressBehindPace(progress)) {
-          if (stallSubmissionsLeft !== progress.submissionsLeft) {
-            stallSubmissionsLeft = progress.submissionsLeft;
-            stallCalls = 1;
-          } else {
-            stallCalls += 1;
-          }
-          if (!decision.block && stallCalls >= BENCHMARK_STALL_WINDOW) {
-            decision = block(
-              'benchmark_stall',
-              `${benchmarkProgressSendNowText(progress)}; never answer pace pressure with duplicate, already-covered, or locally failing shapes. If no verified uncovered transaction is ready, use the next work window to finish verification or pivot to an untried independent family`,
-            );
-            stallCalls = 0;
-          }
-        } else {
-          stallCalls = 0;
-          stallSubmissionsLeft = undefined;
-        }
-
-        if (decision.block && (decision.rule === 'repetition' || decision.rule === 'benchmark_stall')) {
+        if (decision.block && decision.rule === 'repetition') {
           consecutiveUrgencyBlocks += 1;
           if (progress && consecutiveUrgencyBlocks >= URGENT_STATE_BLOCK) {
             decision = {
@@ -552,6 +544,24 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
           ...(consecutiveUrgencyBlocks >= URGENT_TERMINATE_BLOCK ? { terminate: true } : {}),
         };
       return undefined;
+    });
+    pi.on('tool_result', (event) => {
+      const progress = options.benchmarkProgress;
+      if (!progress) return undefined;
+      const nowMs = Date.now();
+      if (nowMs - lastClockNoteMs < BENCHMARK_CLOCK_NOTE_MS) return undefined;
+      if (event.content.some((part) => part.type === 'text' && part.text.startsWith('blocked ('))) return undefined;
+      const note = benchmarkClockNote(progress, nowMs);
+      if (!note) return undefined;
+      lastClockNoteMs = nowMs;
+      const content = [...event.content];
+      const last = content.at(-1);
+      if (last?.type === 'text') content[content.length - 1] = { ...last, text: `${last.text}\n${note}` };
+      else content.push({ type: 'text' as const, text: note });
+      return {
+        content,
+        ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+      };
     });
   };
 }

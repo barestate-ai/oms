@@ -150,6 +150,7 @@ export const RunRecordSchema = Type.Object(
           pace: Type.Object(
             {
               cappedWorkRules: Type.Union([Type.Literal('standard'), Type.Literal('benchmark')]),
+              tokens: Type.Optional(count),
               inputTokens: Type.Union([count, Type.Null()]),
               outputTokens: count,
               subscriptionSpendExempt: Type.Boolean(),

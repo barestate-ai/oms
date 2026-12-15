@@ -16,7 +16,6 @@ import {
   measuredInputBound,
   modelReadiness,
   OMS_REFERENCE_PREFIX,
-  BENCHMARK_STALL_WINDOW,
   parseRunRecord,
   promptWithKnowledge,
   type HarnessSession,
@@ -346,7 +345,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
           repetitionThreshold: options.toolCallRepetition?.threshold ?? 3,
           repetitionWindow: options.toolCallRepetition?.window ?? 12,
           exemptSubmissions: options.toolCallRepetition?.exemptSubmissions === true,
-          benchmarkStallWindow: BENCHMARK_STALL_WINDOW,
+          benchmarkStallWindow: 0,
           maxNoProgressTurns:
             options.maxNoProgressTurns === Number.POSITIVE_INFINITY
               ? 'unlimited'
@@ -354,6 +353,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         },
         pace: {
           cappedWorkRules: options.cappedWorkRules ?? 'standard',
+          tokens: options.caps.tokens,
           inputTokens: options.maxInputTokens ?? null,
           outputTokens: options.maxOutputTokens,
           subscriptionSpendExempt: options.subscriptionSpendExempt === true,

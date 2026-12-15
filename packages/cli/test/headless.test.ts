@@ -206,10 +206,11 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           repetitionThreshold: 3,
           repetitionWindow: 12,
           exemptSubmissions: false,
-          benchmarkStallWindow: 6,
+          benchmarkStallWindow: 0,
           maxNoProgressTurns: MAX_NO_PROGRESS_TURNS,
         });
         assert.equal(record.configuration?.pace.cappedWorkRules, 'standard');
+        assert.equal(record.configuration?.pace.tokens, record.caps.tokens);
         assert.equal(record.configuration?.pace.outputTokens, 128);
         assert.throws(() => parseRunRecord({ ...raw, wallMs: -1 }));
         assert.throws(() => parseRunRecord({ ...raw, unexpected: true }));

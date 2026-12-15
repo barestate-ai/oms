@@ -453,7 +453,7 @@ test('session: repeated read-only polls escalate to concrete budget state and te
   }
 });
 
-test('session: diverse no-progress calls receive periodic stall warnings without a construction trap', async () => {
+test('session: 20 distinct bash build calls while behind the clock execute with one nonblocking clock note', async () => {
   const now = Date.now();
   const progress = {
     startedMs: now - 10 * 60_000,
@@ -461,7 +461,7 @@ test('session: diverse no-progress calls receive periodic stall warnings without
     submissionsLeft: 35,
     secondsLeft: 240,
     budgetReadMs: now,
-    lastSubmissionMs: now,
+    lastSubmissionMs: now - 5 * 60_000,
   };
   const h = await createHarness({
     extensions: [
@@ -471,7 +471,7 @@ test('session: diverse no-progress calls receive periodic stall warnings without
       }),
     ],
     responses: [
-      ...Array.from({ length: 14 }, (_, index) =>
+      ...Array.from({ length: 20 }, (_, index) =>
         fauxAssistantMessage(fauxToolCall('bash', { command: `echo stall-probe-${index}` })),
       ),
       fauxAssistantMessage(fauxText('done')),
@@ -482,24 +482,81 @@ test('session: diverse no-progress calls receive periodic stall warnings without
     await h.session.prompt('probe');
 
     const results = toolResults(h);
-    assert.equal(results.length, 14);
-    assert.ok(!JSON.stringify(results.slice(0, 5)).includes('benchmark_stall'), 'the first five distinct calls run');
-    const firstWarning = JSON.stringify(results[5]);
+    assert.equal(results.length, 20);
+    const text = JSON.stringify(results);
+    assert.ok(!text.includes('blocked ('), 'no call is blocked');
+    for (let index = 0; index < 20; index++)
+      assert.match(JSON.stringify(results[index]), new RegExp(`stall-probe-${index}`));
+    const notes = results.filter((result) =>
+      JSON.stringify(result).includes('Benchmark clock: no measured submission for 5 min.'),
+    );
+    assert.equal(notes.length, 1, 'the note is appended once, then throttled');
+    assert.match(JSON.stringify(notes[0]), /35 submissions and \d+ s are left\./);
     assert.match(
-      firstWarning,
-      /blocked \(benchmark_stall\): 35 submissions and \d+ s left: send your verified plans now/,
+      JSON.stringify(notes[0]),
+      /Submit each transaction as soon as simulation shows it adds a new pair; a duplicate, already-covered or failing transaction adds nothing\./,
     );
-    assert.match(firstWarning, /never answer pace pressure with duplicate, already-covered, or locally failing shapes/);
-    assert.match(firstWarning, /finish verification or pivot to an untried independent family/);
-    assert.ok(
-      !JSON.stringify(results.slice(6, 11)).includes('benchmark_stall'),
-      'the warning resets the window instead of trapping construction until a submission',
-    );
-    assert.match(
-      JSON.stringify(results[11]),
-      /blocked \(benchmark_stall\)/,
-      'the warning recurs after another full window',
-    );
+    assert.ok(!text.includes('benchmark_stall'), 'the old blocking rule is gone');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: benchmark clock note does not appear inside four minutes of an executed submission', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 15,
+    submissionsLeft: 35,
+    secondsLeft: 240,
+    budgetReadMs: now,
+    lastSubmissionMs: now - 3 * 60_000,
+  };
+  const h = await createHarness({
+    extensions: [createGuardsExtension({ benchmarkProgress: progress })],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'echo inside-window' })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('probe');
+    const results = toolResults(h);
+    assert.equal(results.length, 1);
+    assert.match(JSON.stringify(results[0]), /inside-window/);
+    assert.ok(!JSON.stringify(results).includes('Benchmark clock:'));
+    assert.ok(!JSON.stringify(results).includes('blocked ('));
+  } finally {
+    h.dispose();
+  }
+});
+
+test('session: benchmark clock note does not appear when no submissions are left', async () => {
+  const now = Date.now();
+  const progress = {
+    startedMs: now - 10 * 60_000,
+    actionsUsed: 50,
+    submissionsLeft: 0,
+    secondsLeft: 240,
+    budgetReadMs: now,
+    lastSubmissionMs: now - 5 * 60_000,
+  };
+  const h = await createHarness({
+    extensions: [createGuardsExtension({ benchmarkProgress: progress })],
+    responses: [
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'echo no-submissions-left' })),
+      fauxAssistantMessage(fauxText('done')),
+    ],
+    tools: ['bash'],
+  });
+  try {
+    await h.session.prompt('probe');
+    const results = toolResults(h);
+    assert.equal(results.length, 1);
+    assert.match(JSON.stringify(results[0]), /no-submissions-left/);
+    assert.ok(!JSON.stringify(results).includes('Benchmark clock:'));
+    assert.ok(!JSON.stringify(results).includes('blocked ('));
   } finally {
     h.dispose();
   }
