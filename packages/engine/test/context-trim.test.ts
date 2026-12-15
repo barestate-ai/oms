@@ -7,6 +7,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import {
   BYTES_PER_TOKEN,
   createContextTrimmer,
+  piContextInputCostBytes,
   withoutAssistantReasoning,
   CONTEXT_TRIM_KEEP,
   CONTEXT_TRIM_START,
@@ -387,6 +388,49 @@ test('cap pressure drops reasoning only before the newest sixteen assistant turn
   }
   const longer = trim([...messages, ...step(30)]) as typeof sent;
   assert.deepEqual(longer.slice(0, 29), sent.slice(0, 29), 'the watermark never rewrites the prefix before it');
+});
+test('append-only cap pressure stubs oldest tool results in forward-only blocks', () => {
+  const cap = 2_300;
+  const trim = createContextTrimmer(
+    () => Math.ceil(cap / BYTES_PER_TOKEN),
+    () => 0,
+    () => undefined,
+    true,
+  );
+  const fits = transcript(2, 500);
+  assert.equal(trim(fits), fits, 'no prefix rewrite before the hard cap is actually reached');
+
+  const messages = transcript(5, 500);
+  const first = trim(messages) as Array<{ role?: string; content?: Array<{ text?: string }> }>;
+  assert.ok(
+    piContextInputCostBytes(first) <= cap,
+    `hard fallback leaves ${piContextInputCostBytes(first)} bytes inside ${cap}`,
+  );
+  const stubCount = (sent: typeof first) =>
+    sent.filter(
+      (m) =>
+        m.role === 'toolResult' && Array.isArray(m.content) && String(m.content[0]?.text ?? '').startsWith('[earlier '),
+    ).length;
+  const firstStubs = stubCount(first);
+  assert.ok(firstStubs > 0, 'the hard fallback uses tool-result stubs');
+  assert.equal(firstStubs % 4, 0, 'the fallback advances in blocks');
+
+  const stableInput = [...messages, call(10), result(10, 20)];
+  const stable = trim(stableInput) as typeof first;
+  assert.deepEqual(stable.slice(0, first.length), first, 'small growth never rewrites the existing prefix');
+  assert.equal(stubCount(stable), firstStubs);
+
+  const pressured = trim(transcript(8, 500)) as typeof first;
+  assert.ok(
+    piContextInputCostBytes(pressured) <= cap,
+    `later hard fallback leaves ${piContextInputCostBytes(pressured)} bytes inside ${cap}`,
+  );
+  assert.ok(stubCount(pressured) > firstStubs, 'new pressure advances the watermark');
+  assert.deepEqual(
+    pressured.slice(0, 1 + firstStubs * 2),
+    first.slice(0, 1 + firstStubs * 2),
+    'advancing the watermark never rewrites messages before it',
+  );
 });
 
 test('withoutAssistantReasoning removes every reasoning block deterministically and normalizes paired call ids', () => {

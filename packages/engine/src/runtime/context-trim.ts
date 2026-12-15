@@ -18,6 +18,7 @@ export const ENCRYPTED_REASONING_BYTES_PER_TOKEN = 56;
 /** The newest assistant turns always keep replayable reasoning; older reasoning is the only reasoning cap pressure may drop. */
 export const CONTEXT_REASONING_KEEP_TURNS = 16;
 const REASONING_WATERMARK_BLOCK = 4;
+const HARD_LIMIT_TOOL_RESULT_BLOCK = 4;
 
 const STUB_PREFIX = '[earlier ';
 type ContextMessage = { role?: string; toolName?: string; content?: unknown; details?: unknown };
@@ -95,7 +96,7 @@ function piMessageToProviderItems(message: Record<string, unknown>): unknown[] {
         },
       ];
     }
-    return [];
+    return [block];
   });
 }
 
@@ -127,31 +128,21 @@ function discountedEncryptedReasoning(value: unknown): unknown {
       Math.ceil(record.encrypted_content.length / ENCRYPTED_REASONING_BYTES_PER_TOKEN),
     );
   }
-  if (record.type === 'thinking' && typeof record.thinkingSignature === 'string') {
-    try {
-      const reasoning = JSON.parse(record.thinkingSignature) as Record<string, unknown>;
-      if (reasoning?.type === 'reasoning' && typeof reasoning.encrypted_content === 'string') {
-        copy.thinkingSignature = JSON.stringify({
-          ...reasoning,
-          encrypted_content: 'e'.repeat(
-            Math.ceil(reasoning.encrypted_content.length / ENCRYPTED_REASONING_BYTES_PER_TOKEN),
-          ),
-        });
-      }
-    } catch {
-      // A malformed signature still costs its serialized bytes.
-    }
-  }
   return copy;
 }
 
-/** Serialized byte cost after correcting encrypted reasoning for its measured billed-token density. */
+/** Serialized byte cost after correcting only provider Responses reasoning items for their measured billed-token density. */
 export function serializedInputCostBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(discountedEncryptedReasoning(providerVisibleInput(value))));
+  return Buffer.byteLength(JSON.stringify(discountedEncryptedReasoning(value)));
+}
+
+/** Serialized byte cost of Pi context messages after converting them into the provider-visible Responses items. */
+export function piContextInputCostBytes(value: unknown): number {
+  return serializedInputCostBytes(providerVisibleInput(value));
 }
 
 /** Bytes the provider receives: tool-result `details` (pi's read truncation copy, edit diffs) are never sent. */
-const bytes = (message: ContextMessage) => serializedInputCostBytes({ ...message, details: undefined }) + 1;
+const bytes = (message: ContextMessage) => piContextInputCostBytes({ ...message, details: undefined }) + 1;
 const isStub = (m: ContextMessage) =>
   Array.isArray(m.content) &&
   m.content.length === 1 &&
@@ -234,6 +225,7 @@ export function createContextTrimmer(
 ) {
   let trimmed = 0;
   let reasoningDrops = 0;
+  let fallbackToolResultStubs = 0;
   let forget = false;
   let floor = 0;
   const trimmer = <M extends ContextMessage>(input: M[]): M[] => {
@@ -295,7 +287,31 @@ export function createContextTrimmer(
       sizes = messages.map(bytes);
       total = sizes.reduce((a, b) => a + b, 1);
     }
-    if (appendOnly) return messages === input ? input : messages;
+    if (appendOnly) {
+      const resultIndices = messages.flatMap((m, i) => (m.role === 'toolResult' ? [i] : []));
+      const applyToolResultWatermark = (source: M[]): M[] => {
+        const count = Math.min(fallbackToolResultStubs, resultIndices.length);
+        if (!count) return source;
+        const marked = new Set(resultIndices.slice(0, count));
+        return source.map((message, index) => (marked.has(index) && !isStub(message) ? stub(message) : message));
+      };
+      // Proactive trimming stays off in append-only benchmark mode. Once even discounted reasoning
+      // cannot fit the serialized body, though, refusing the request would end the run. Stub oldest
+      // tool results in forward-only blocks instead; messages before the watermark never change again.
+      messages = applyToolResultWatermark(messages);
+      sizes = messages.map(bytes);
+      total = sizes.reduce((a, b) => a + b, 1);
+      while (total > usable && fallbackToolResultStubs < resultIndices.length) {
+        fallbackToolResultStubs = Math.min(
+          resultIndices.length,
+          fallbackToolResultStubs + HARD_LIMIT_TOOL_RESULT_BLOCK,
+        );
+        messages = applyToolResultWatermark(messages);
+        sizes = messages.map(bytes);
+        total = sizes.reduce((a, b) => a + b, 1);
+      }
+      return messages === input ? input : messages;
+    }
     const shrunkSet = new Set<number>();
     // A stub is only written where it saves bytes — a short result keeps its content rather than
     // trading it for a longer replacement.

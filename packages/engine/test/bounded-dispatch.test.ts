@@ -11,7 +11,7 @@ import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { createBudgetLedger, type BudgetLedgerEvent } from '@oms/core';
 import { createDispatchAllocator } from '@oms/core/dispatch';
 import { modelReservationBound } from '@oms/core/usage';
-import { BYTES_PER_TOKEN, createContextTrimmer } from '../src/runtime/context-trim.ts';
+import { BYTES_PER_TOKEN, createContextTrimmer, serializedInputCostBytes } from '../src/runtime/context-trim.ts';
 import {
   createMeteredStream,
   modelReadiness,
@@ -357,6 +357,38 @@ test('the input cap is enforced on serialized bytes: one byte can be one token, 
   );
   assert.equal(payloadWithinInputCap(payload(cap), cap), false, 'no room left for the request envelope');
   assert.equal(payloadWithinInputCap(payload(cap * 4), cap), false);
+});
+test('provider payload byte accounting never drops unknown or non-Pi content blocks', () => {
+  const long = 'x'.repeat(200 * 1024);
+  const shapes = [
+    {
+      role: 'user',
+      content: [
+        { type: 'tool_result', content: long },
+        { type: 'text', text: 'next' },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'calling' },
+        { type: 'tool_use', id: 'toolu_1', name: 'bash', input: { script: long } },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: 'calling',
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ script: long }) } },
+      ],
+    },
+  ];
+  for (const shape of shapes) {
+    assert.ok(
+      serializedInputCostBytes(shape) >= Buffer.byteLength(JSON.stringify(shape)),
+      `undercounted provider shape: ${JSON.stringify(shape).slice(0, 120)}`,
+    );
+  }
 });
 
 test('encrypted reasoning counts at billed-token density in the input cap, while ordinary text stays byte-conservative', () => {

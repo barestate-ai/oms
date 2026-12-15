@@ -50,7 +50,7 @@ import {
   scrubProviderCause,
   providerName,
 } from './provider-rejection.ts';
-import { serializedInputCostBytes } from './context-trim.ts';
+import { piContextInputCostBytes, serializedInputCostBytes } from './context-trim.ts';
 import {
   modelOutputCap,
   modelReservationBound,
@@ -297,7 +297,7 @@ export function measuredInputBound(model: Model<Api>, context: { messages: reado
   if (unboundedInput(sent)) return undefined;
   let bytes: number;
   try {
-    bytes = serializedInputCostBytes(sent);
+    bytes = piContextInputCostBytes(sent);
   } catch {
     return undefined;
   }
