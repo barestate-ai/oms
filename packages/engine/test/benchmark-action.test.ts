@@ -29,7 +29,7 @@ import { sessionToolNames } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import type { SessionTools } from '../src/runtime/session-tools.ts';
-import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
+import type { BenchmarkProgressState, CommonSessionOptions } from '../src/runtime/session-types.ts';
 
 const submitResult = (submissions: number, submissionsLeft: number, secondsLeft: number, gained: string[]) => ({
   ok: true,
@@ -246,7 +246,7 @@ test('the benchmark bash tool rejects a long idle sleep before execution', async
 test('benchmark sessions register measured_submit_tx and it returns exact submit feedback plus the scoreboard', async () => {
   const measured = submitResult(1, 49, 1700, ['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1']);
   const calls: string[] = [];
-  const progress = { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() };
+  const progress: BenchmarkProgressState = { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() };
   const hooks = createSessionHooks(
     { cappedWorkRules: 'benchmark', benchmarkProgress: progress } as CommonSessionOptions,
     {} as SessionLifecycle,
