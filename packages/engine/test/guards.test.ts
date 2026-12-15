@@ -189,6 +189,22 @@ test('submission detection exempts only direct measured submissions', () => {
   assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: 'echo ./submit-tx abc' } }), false);
 });
 
+test('benchmark sessions refuse direct submit-tx bypasses but allow read-only status', () => {
+  cleanup();
+  const config: GuardsConfig = { cwd: tempDir(), benchmarkProgress: {} };
+  const direct = decideToolCall(
+    { toolName: 'bash', input: { command: 'cat tx.b64 | ./submit-tx --dummy' } },
+    config,
+    [],
+  );
+  assert.equal(direct.block, true);
+  assert.equal(direct.block === true && direct.rule, 'benchmark_direct_submit');
+  assert.match(direct.block ? direct.reason : '', /measured_submit_tx/);
+
+  const status = decideToolCall({ toolName: 'bash', input: { command: './submit-tx --status' } }, config, []);
+  assert.equal(status.block, false);
+});
+
 test('submission exemption does not disable repetition guarding for read-only status polls', () => {
   cleanup();
   const config: GuardsConfig = {
@@ -207,6 +223,38 @@ test('submission exemption does not disable repetition guarding for read-only st
   const decision = decideToolCall(poll, config, pollHistory);
   assert.equal(decision.block, true, 'the read-only poll is still repetition-guarded');
   assert.equal(decision.block === true && decision.rule, 'repetition');
+});
+
+test('benchmark repetition guarding does not refuse repeated build commands but still catches read-only polls', () => {
+  cleanup();
+  const config: GuardsConfig = {
+    cwd: tempDir(),
+    repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+  };
+  const build: GuardedToolCall = { toolName: 'bash', input: { command: 'node build.cjs' } };
+  const buildHistory = [build, build].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(
+    decideToolCall(build, config, buildHistory).block,
+    false,
+    'a rebuilt transaction may change bytes or blockhash',
+  );
+
+  const testPoll: GuardedToolCall = { toolName: 'bash', input: { command: 'node --test complete.test.ts' } };
+  const testHistory = [testPoll, testPoll].map((call) => ({ key: canonicalizeToolCall(call) }));
+  const testDecision = decideToolCall(testPoll, config, testHistory);
+  assert.equal(testDecision.block, true, 'a repeated completion-test poll is read-only');
+  assert.equal(testDecision.block === true && testDecision.rule, 'repetition');
+
+  const redirected: GuardedToolCall = {
+    toolName: 'bash',
+    input: { command: 'node --test complete.test.ts >/dev/null; echo complete_test_exit:$?' },
+  };
+  const redirectedHistory = [redirected, redirected].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(
+    decideToolCall(redirected, config, redirectedHistory).block,
+    true,
+    'output redirection does not hide the same poll',
+  );
 });
 
 test('an oversize write or edit is blocked, an under-limit one is allowed', () => {

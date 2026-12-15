@@ -32,7 +32,8 @@ const DEFAULT_MAX_EDIT_BYTES = 64 * 1024;
 const DEFAULT_REPETITION_THRESHOLD = 3;
 const DEFAULT_REPETITION_WINDOW = 12;
 
-export type GuardBlockRule = 'protected_write' | 'denied_root' | 'repetition' | 'diff_size' | 'guard_error';
+export type GuardBlockRule =
+  'protected_write' | 'denied_root' | 'repetition' | 'diff_size' | 'benchmark_direct_submit' | 'guard_error';
 
 export type GuardDecision =
   { readonly block: false } | { readonly block: true; readonly rule: GuardBlockRule; readonly reason: string };
@@ -329,6 +330,28 @@ function diffSizeDecision(call: GuardedToolCall, maxEditBytes: number): GuardDec
   );
 }
 
+const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'task_status', 'program_reference']);
+const READ_ONLY_COMMAND =
+  /^(?:\.\/submit-tx\s+--status(?:\s|$)|node\s+--test(?:\s|$)|npm(?:\s+run)?\s+test(?:\s|$)|cat\s|tail\s|head\s|grep\s|find\s|ls(?:\s|$)|sha256sum\s|wc\s|date(?:\s|$)|pwd(?:\s|$)|echo(?:\s|$)|printf\s)/i;
+
+function isReadOnlyShellCommand(command: string): boolean {
+  // Shell redirection/evaluation can write even when the leading utility is normally read-only.
+  const withoutDiscardedOutput = command.replace(/(?:^|\s)\d*>\s*\/dev\/null(?=\s|$|;|&|\|)/g, ' ');
+  if (/[>`]/.test(withoutDiscardedOutput) || withoutDiscardedOutput.includes('$(')) return false;
+  return withoutDiscardedOutput
+    .split(/&&|\|\||[;|]/)
+    .map((part) => part.trim())
+    .every((part) => part.length > 0 && READ_ONLY_COMMAND.test(part));
+}
+
+/** Conservative read-only detection for repetition guarding; uncertain shell commands are treated as state-changing work. */
+export function isReadOnlyToolCall(call: GuardedToolCall): boolean {
+  if (READ_ONLY_TOOLS.has(call.toolName)) return true;
+  if (!COMMAND_TOOLS.has(call.toolName)) return false;
+  const command = call.input.command;
+  return typeof command === 'string' && isReadOnlyShellCommand(command);
+}
+
 /** Real measured submissions are progress actions, unlike read-only `./submit-tx --status` polls. */
 export function isSubmissionToolCall(call: GuardedToolCall): boolean {
   if (call.toolName === 'measured_submit_tx') return true;
@@ -388,7 +411,7 @@ function repetitionDecision(
   history: GuardHistory,
   exemptSubmissions: boolean,
 ): GuardDecision | null {
-  if (exemptSubmissions && isSubmissionToolCall(call)) return null;
+  if (exemptSubmissions && (isSubmissionToolCall(call) || !isReadOnlyToolCall(call))) return null;
   const key = canonicalizeToolCall(call);
   const recent = history.slice(Math.max(0, history.length - window));
   let seen = 0;
@@ -476,6 +499,11 @@ export function decideToolCall(call: GuardedToolCall, config: GuardsConfig, hist
   if (command !== null) return command;
   const size = diffSizeDecision(call, maxEditBytesOf(config));
   if (size !== null) return size;
+  if (config.benchmarkProgress && isSubmissionToolCall(call) && call.toolName !== 'measured_submit_tx')
+    return block(
+      'benchmark_direct_submit',
+      'direct ./submit-tx bypasses measured simulation, duplicate and coverage checks; use measured_submit_tx with transactionFile',
+    );
   const repeat = repetitionDecision(
     call,
     repetitionThreshold(config),
