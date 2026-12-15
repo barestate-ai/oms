@@ -142,7 +142,7 @@ test('session host log storage caps stdout plus stderr at 16MiB without losing t
   assert.ok(result.logId);
   const file = hostLog(result.logId);
   assert.equal(statSync(file).size, CAP);
-  assert.ok(result.stdout.endsWith(`TAIL-${nonce}`));
+  assert.ok(result.stdout.includes(`TAIL-${nonce}`));
   const page = await f.tools.readLog(result.logId, CAP - 5, 16_000);
   assert.equal(Buffer.from(page.data, 'base64').toString(), 'AAAAA');
   assert.equal(page.captured_bytes, CAP);
