@@ -359,6 +359,20 @@ test('the input cap is enforced on serialized bytes: one byte can be one token, 
   assert.equal(payloadWithinInputCap(payload(cap * 4), cap), false);
 });
 
+test('encrypted reasoning counts at billed-token density in the input cap, while ordinary text stays byte-conservative', () => {
+  const cap = 20_000;
+  const payload = {
+    model: 'm',
+    input: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'e'.repeat(56_000) }],
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) > cap, 'the raw body is over the cap');
+  assert.equal(payloadWithinInputCap(payload, cap), true, '56k encrypted bytes cost about 3k cap bytes');
+  assert.equal(
+    payloadWithinInputCap({ model: 'm', input: [{ type: 'message', content: 'e'.repeat(56_000) }] }, cap),
+    false,
+  );
+});
+
 test('the default headless cap stubs oversized recent reads so the follow-up still dispatches', async () => {
   // Default --input-tokens is 65,536: two 28 KiB reads (57,344 bytes) leave no room for the
   // prompt, schemas and envelope, so the trimmer stubs even the newest results and the guarded

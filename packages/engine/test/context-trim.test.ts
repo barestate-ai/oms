@@ -325,7 +325,7 @@ test('an interactive session with no input cap trims by the live model window', 
   }
 });
 
-test('old assistant reasoning is trimmed with the tool results, and its paired item ids go with it, while calls and arguments stay', () => {
+test('encrypted reasoning is costed at billed-token density, so ordinary replay does not start a trim', () => {
   const sig = (n: number) =>
     JSON.stringify({ type: 'reasoning', id: `rs_${n}`, encrypted_content: 'e'.repeat(12_000) });
   const thinkingCall = (n: number) => ({
@@ -339,26 +339,54 @@ test('old assistant reasoning is trimmed with the tool results, and its paired i
     { role: 'user', content: 'go' },
     ...Array.from({ length: 10 }, (_, n) => [thinkingCall(n), result(n, 200, `c${n}|fc_${n}`)]).flat(),
   ];
-  assert.ok(size(messages) > CAP * CONTEXT_TRIM_START, 'reasoning alone passes the trim start');
-  const sent = createContextTrimmer(() => CAP_TOKENS)(messages) as typeof messages;
-  assert.ok(size(sent) <= CAP * CONTEXT_TRIM_TARGET, `trimmed to ${size(sent)}`);
-  assert.equal(sent.length, messages.length);
-  const first = sent[1] as { content: Array<{ type: string; id?: string }> };
-  assert.deepEqual(
-    first.content.map((b) => b.type),
-    ['toolCall'],
+  assert.ok(size(messages) > CAP * CONTEXT_TRIM_START, 'raw bytes alone would pass the old trim start');
+  assert.equal(
+    createContextTrimmer(() => CAP_TOKENS)(messages),
+    messages,
+    'discounted reasoning cost stays append-only',
   );
-  assert.equal(first.content[0]!.id, 'c0');
-  const last = sent[sent.length - 2] as { content: Array<{ type: string; id?: string }> };
-  assert.deepEqual(
-    last.content.map((b) => b.type),
-    ['thinking', 'toolCall'],
-    'the newest reasoning is kept',
+});
+
+test('cap pressure drops reasoning only before the newest sixteen assistant turns through a forward watermark', () => {
+  const cap = 8_000;
+  const sig = (n: number) =>
+    JSON.stringify({ type: 'reasoning', id: `rs_${n}`, encrypted_content: 'e'.repeat(20_000) });
+  const step = (n: number) => [
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: sig(n) },
+        { type: 'toolCall', id: `c${n}|fc_${n}`, name: 'bash', arguments: { command: `step ${n}` } },
+      ],
+    },
+    result(n, 20, `c${n}|fc_${n}`),
+  ];
+  const trim = createContextTrimmer(
+    () => Math.ceil(cap / BYTES_PER_TOKEN),
+    () => 0,
+    () => undefined,
+    true,
   );
-  assert.equal(last.content[1]!.id, 'c9|fc_9');
-  assert.equal((sent[2] as { toolCallId: string }).toolCallId, 'c0', 'the result of a renamed call is renamed with it');
-  assert.equal((sent[sent.length - 1] as { toolCallId: string }).toolCallId, 'c9|fc_9');
-  for (let n = 0; n < 10; n++) assert.match(JSON.stringify(sent), new RegExp(`step ${n}`));
+  const messages = [{ role: 'user', content: 'go' }, ...Array.from({ length: 30 }, (_, n) => step(n)).flat()];
+  const sent = trim(messages) as Array<{ content?: Array<{ type: string; id?: string }>; toolCallId?: string }>;
+  assert.notEqual(sent, messages, 'the reduced real cost still exceeds this small cap');
+  const assistantAt = (n: number) => sent[1 + n * 2]!;
+  assert.equal(
+    JSON.stringify(assistantAt(0).content).includes('thinkingSignature'),
+    false,
+    'oldest reasoning is dropped',
+  );
+  assert.equal(assistantAt(0).content![0]!.id, 'c0');
+  assert.equal(sent[2]!.toolCallId, 'c0');
+  for (const n of [14, 15, 29]) {
+    assert.equal(
+      JSON.stringify(assistantAt(n).content).includes('thinkingSignature'),
+      true,
+      `assistant turn ${n} is inside the newest sixteen and keeps reasoning`,
+    );
+  }
+  const longer = trim([...messages, ...step(30)]) as typeof sent;
+  assert.deepEqual(longer.slice(0, 29), sent.slice(0, 29), 'the watermark never rewrites the prefix before it');
 });
 
 test('withoutAssistantReasoning removes every reasoning block deterministically and normalizes paired call ids', () => {

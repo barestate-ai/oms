@@ -13,11 +13,145 @@ export const CONTEXT_TRIM_START = 0.6;
 export const CONTEXT_TRIM_TARGET = 0.4;
 /** Newest tool results are sent in full while they fit; when they alone would overflow the budget they are stubbed too. */
 export const CONTEXT_TRIM_KEEP = 2;
+/** Encrypted reasoning is billed close to its decrypted token count, not one token per opaque byte. */
+export const ENCRYPTED_REASONING_BYTES_PER_TOKEN = 56;
+/** The newest assistant turns always keep replayable reasoning; older reasoning is the only reasoning cap pressure may drop. */
+export const CONTEXT_REASONING_KEEP_TURNS = 16;
+const REASONING_WATERMARK_BLOCK = 4;
 
 const STUB_PREFIX = '[earlier ';
 type ContextMessage = { role?: string; toolName?: string; content?: unknown; details?: unknown };
+const textOf = (content: unknown): string =>
+  Array.isArray(content)
+    ? content
+        .filter((block) => block && typeof block === 'object' && (block as { type?: string }).type === 'text')
+        .map((block) => String((block as { text?: unknown }).text ?? ''))
+        .join('\n')
+    : typeof content === 'string'
+      ? content
+      : '';
+
+const isPiMessage = (value: unknown): value is Record<string, unknown> & { role: string; content?: unknown } => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as { role?: unknown; content?: unknown };
+  if (record.role === 'toolResult') return true;
+  if (
+    (record.role !== 'assistant' && record.role !== 'user' && record.role !== 'system') ||
+    !Array.isArray(record.content)
+  )
+    return false;
+  return record.content.some(
+    (block) =>
+      block &&
+      typeof block === 'object' &&
+      ['thinking', 'toolCall', 'text'].includes(String((block as { type?: unknown }).type)),
+  );
+};
+
+/** The provider-visible Responses items a Pi transcript message becomes. Usage metadata, timestamps and readable
+ * thinking text are session state, not request bytes; signed reasoning is replayed as its reasoning item. */
+function piMessageToProviderItems(message: Record<string, unknown>): unknown[] {
+  const content = Array.isArray(message.content) ? (message.content as Array<Record<string, unknown>>) : [];
+  if (message.role === 'user' || message.role === 'system') {
+    const text = typeof message.content === 'string' ? message.content : textOf(content);
+    return text ? [{ type: 'message', role: message.role, content: [{ type: 'input_text', text }] }] : [];
+  }
+  if (message.role === 'toolResult') {
+    return [
+      {
+        type: 'function_call_output',
+        call_id: String(message.toolCallId ?? '').split('|')[0],
+        output: textOf(content),
+      },
+    ];
+  }
+  return content.flatMap((block) => {
+    if (block.type === 'thinking' && typeof block.thinkingSignature === 'string') {
+      try {
+        return [JSON.parse(block.thinkingSignature) as unknown];
+      } catch {
+        return [];
+      }
+    }
+    if (block.type === 'text')
+      return [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: String(block.text ?? ''), annotations: [] }],
+          status: 'completed',
+        },
+      ];
+    if (block.type === 'toolCall') {
+      const [callId, itemId] = String(block.id ?? '').split('|');
+      return [
+        {
+          type: 'function_call',
+          ...(itemId?.startsWith('fc_') ? { id: itemId } : {}),
+          call_id: callId,
+          name: block.name,
+          status: 'completed',
+          arguments: JSON.stringify(block.arguments),
+        },
+      ];
+    }
+    return [];
+  });
+}
+
+function providerVisibleInput(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      const converted = providerVisibleInput(item);
+      return isPiMessage(item) ? (converted as unknown[]) : [converted];
+    });
+  }
+  if (!value || typeof value !== 'object') return value;
+  if (isPiMessage(value)) return piMessageToProviderItems(value);
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, providerVisibleInput(item)]),
+  );
+}
+
+/** A copy with encrypted reasoning discounted to its billed-token cost in the caller's byte units.
+ * Normal text is measured as serialized bytes (the conservative token bound); encrypted reasoning inflates by about 56 bytes per token. */
+function discountedEncryptedReasoning(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => discountedEncryptedReasoning(item));
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  const copy = Object.fromEntries(
+    Object.entries(record).map(([key, item]) => [key, discountedEncryptedReasoning(item)]),
+  );
+  if (record.type === 'reasoning' && typeof record.encrypted_content === 'string') {
+    copy.encrypted_content = 'e'.repeat(
+      Math.ceil(record.encrypted_content.length / ENCRYPTED_REASONING_BYTES_PER_TOKEN),
+    );
+  }
+  if (record.type === 'thinking' && typeof record.thinkingSignature === 'string') {
+    try {
+      const reasoning = JSON.parse(record.thinkingSignature) as Record<string, unknown>;
+      if (reasoning?.type === 'reasoning' && typeof reasoning.encrypted_content === 'string') {
+        copy.thinkingSignature = JSON.stringify({
+          ...reasoning,
+          encrypted_content: 'e'.repeat(
+            Math.ceil(reasoning.encrypted_content.length / ENCRYPTED_REASONING_BYTES_PER_TOKEN),
+          ),
+        });
+      }
+    } catch {
+      // A malformed signature still costs its serialized bytes.
+    }
+  }
+  return copy;
+}
+
+/** Serialized byte cost after correcting encrypted reasoning for its measured billed-token density. */
+export function serializedInputCostBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(discountedEncryptedReasoning(providerVisibleInput(value))));
+}
+
 /** Bytes the provider receives: tool-result `details` (pi's read truncation copy, edit diffs) are never sent. */
-const bytes = (message: ContextMessage) => Buffer.byteLength(JSON.stringify({ ...message, details: undefined })) + 1;
+const bytes = (message: ContextMessage) => serializedInputCostBytes({ ...message, details: undefined }) + 1;
 const isStub = (m: ContextMessage) =>
   Array.isArray(m.content) &&
   m.content.length === 1 &&
@@ -95,8 +229,11 @@ export function createContextTrimmer(
    * batch sends them to its MCP socket unchanged, so a stub there would make the model re-issue the
    * call, and the next result would stub again. Results without such an id are trimmed as usual. */
   pendingResults: () => ReadonlySet<string> | undefined = () => undefined,
+  /** Benchmark byte caps must stay append-only for prompt-cache reuse: no proactive tool-result rewriting. */
+  appendOnly = false,
 ) {
   let trimmed = 0;
+  let reasoningDrops = 0;
   let forget = false;
   let floor = 0;
   const trimmer = <M extends ContextMessage>(input: M[]): M[] => {
@@ -108,9 +245,22 @@ export function createContextTrimmer(
     const forgotten = new Set(
       input.flatMap((m, i) => (i < floor && m.role === 'assistant' && !reasoningFree(m) ? [i] : [])),
     );
-    const messages = forgotten.size ? stripReasoning(input, forgotten, withoutReasoning) : input;
+    const assistantTurns = input.flatMap((m, i) => (m.role === 'assistant' ? [i] : []));
+    const newestKeptAssistant =
+      assistantTurns.length > CONTEXT_REASONING_KEEP_TURNS
+        ? assistantTurns[assistantTurns.length - CONTEXT_REASONING_KEEP_TURNS]!
+        : Number.POSITIVE_INFINITY;
+    const reasoningEligible = input.flatMap((m, i) =>
+      i < newestKeptAssistant && m.role === 'assistant' && !reasoningFree(m) ? [i] : [],
+    );
+    const applyReasoningWatermark = (source: M[]): M[] => {
+      const count = Math.min(reasoningDrops, reasoningEligible.length);
+      return count ? stripReasoning(source, new Set(reasoningEligible.slice(0, count)), withoutReasoning) : source;
+    };
+    const forgottenMessages = forgotten.size ? stripReasoning(input, forgotten, withoutReasoning) : input;
+    let messages = applyReasoningWatermark(forgottenMessages);
     const tokens = capTokens();
-    if (tokens === undefined) return forgotten.size ? messages : input;
+    if (tokens === undefined) return messages === input ? input : messages;
     const capBytes = tokens * BYTES_PER_TOKEN;
     // The absolute budget leaves room for what the hook cannot see: the measured system prompt plus
     // the tool schemas, routing advisory and serialized request envelope in CONTEXT_FIXED_OVERHEAD.
@@ -119,9 +269,7 @@ export function createContextTrimmer(
     const target = Math.min(capBytes * CONTEXT_TRIM_TARGET, usable);
     const results = messages.flatMap((m, i) => (m.role === 'toolResult' ? [i] : []));
     const cutoff = results.length > CONTEXT_TRIM_KEEP ? results[results.length - CONTEXT_TRIM_KEEP]! : 0;
-    const candidates = messages.flatMap((m, i) =>
-      i < cutoff && (m.role === 'toolResult' || (m.role === 'assistant' && !reasoningFree(m))) ? [i] : [],
-    );
+    const candidates = messages.flatMap((m, i) => (i < cutoff && m.role === 'toolResult' ? [i] : []));
     const stub = (m: M): M =>
       isStub(m)
         ? m
@@ -135,10 +283,19 @@ export function createContextTrimmer(
               },
             ],
           };
-    const shrunk = (m: M): M => (m.role === 'toolResult' ? stub(m) : withoutReasoning(m));
-    const sizes = messages.map(bytes);
+    const shrunk = (m: M): M => stub(m);
+    let sizes = messages.map(bytes);
     const pending = pendingResults();
     let total = sizes.reduce((a, b) => a + b, 1);
+    // Correctly accounted replay normally stays under the cap. If it still cannot fit, sacrifice only
+    // reasoning older than the newest assistant turns, advancing this watermark in blocks and never backward.
+    while (total > usable && reasoningDrops < reasoningEligible.length) {
+      reasoningDrops = Math.min(reasoningEligible.length, reasoningDrops + REASONING_WATERMARK_BLOCK);
+      messages = applyReasoningWatermark(forgottenMessages);
+      sizes = messages.map(bytes);
+      total = sizes.reduce((a, b) => a + b, 1);
+    }
+    if (appendOnly) return messages === input ? input : messages;
     const shrunkSet = new Set<number>();
     // A stub is only written where it saves bytes — a short result keeps its content rather than
     // trading it for a longer replacement.
@@ -163,7 +320,7 @@ export function createContextTrimmer(
         if (messages[i]!.role === 'toolResult' && !isStub(messages[i]!)) shrink(i);
       }
     }
-    if (shrunkSet.size === 0) return forgotten.size ? messages : input;
+    if (shrunkSet.size === 0) return messages === input ? input : messages;
     return stripReasoning(messages, shrunkSet, shrunk);
   };
   /** After the provider rejects a request without saying why, the next call and every later one leave out the reasoning

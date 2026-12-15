@@ -2,12 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { KnowledgeConfig } from './knowledge-service.ts';
-import {
-  BYTES_PER_TOKEN,
-  CONTEXT_FIXED_OVERHEAD,
-  createContextTrimmer,
-  withoutAssistantReasoning,
-} from './context-trim.ts';
+import { BYTES_PER_TOKEN, CONTEXT_FIXED_OVERHEAD, createContextTrimmer } from './context-trim.ts';
 import type { SessionLifecycle } from './session-lifecycle.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionTools } from './session-tools.ts';
@@ -191,6 +186,7 @@ export function createSessionHooks(
     // A result a native tool batch is still owed reaches its MCP socket verbatim; a stub makes the
     // model re-issue the call and stubs the next result too. Read per call so an in-flight batch is seen.
     () => life.nativeSession?.pendingCallIds(),
+    options.cappedWorkRules === 'benchmark',
   );
   const promptFor = (config: KnowledgeConfig | undefined) => {
     const tail = `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`;
@@ -198,13 +194,6 @@ export function createSessionHooks(
       ? omsSystemPrompt(taskRoot, tools.toolchainSummary, tail, options.cappedWorkRules)
       : omsChatPrompt(taskRoot, tools.toolchainSummary, tail);
   };
-  // Byte-capped Codex sessions must use the metered SSE transport. Replaying every encrypted reasoning item makes
-  // the serialized history grow by orders of magnitude more than its billed tokens, then the incremental trimmer rewrites
-  // an early prefix and destroys prompt-cache reuse. Drop reasoning in one deterministic transform instead; the session
-  // transcript still keeps it, while every request stays append-only.
-  const dropReplayedReasoning =
-    options.maxInputTokens !== undefined &&
-    (options.model?.api === 'openai-codex-responses' || options.modelSelection?.provider === 'openai-codex');
   const withHookAdditions = (base: string): string => {
     const additions: string[] = [];
     if (env.contract)
@@ -234,8 +223,7 @@ export function createSessionHooks(
     });
     pi.on('context', (event) => {
       const fetched = web ? elideOldFetches(event.messages) : event.messages;
-      const replayable = dropReplayedReasoning ? withoutAssistantReasoning(fetched) : fetched;
-      const messages = trim(replayable);
+      const messages = trim(fetched);
       return messages === event.messages ? undefined : { messages };
     });
     pi.on('cache_warming_decision', () => ({ action: 'stop' }));

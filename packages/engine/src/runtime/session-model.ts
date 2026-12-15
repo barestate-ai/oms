@@ -314,6 +314,7 @@ export async function createSessionModel(
     maxOutputTokens: options.maxOutputTokens,
     maxInputTokens: options.maxInputTokens,
     subscriptionExempt: options.subscriptionSpendExempt,
+    ...(options.reasoningSummary === undefined ? {} : { reasoningSummary: options.reasoningSummary }),
     subscribed: (provider) => modelRuntime.isUsingSubscription(provider),
     logicalTurnId: () => hooks.turn.id,
     onBareBadRequest: () => hooks.trim.forgetReasoning(),

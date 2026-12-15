@@ -167,7 +167,7 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.doesNotMatch(text, /more than a quarter of the time left/);
 });
 
-test('byte-capped openai-codex sessions omit replayed reasoning deterministically; uncapped sessions keep it', async () => {
+test('byte-capped openai-codex sessions keep replayed reasoning deterministically', async () => {
   const hooksFor = (options: CommonSessionOptions) => {
     const hooks = createSessionHooks(
       options,
@@ -215,10 +215,7 @@ test('byte-capped openai-codex sessions omit replayed reasoning deterministicall
       modelSelection: { provider: 'openai-codex', id: 'gpt-6-luna' },
     } as CommonSessionOptions),
   );
-  const transformed = (await capped({ messages })) as { messages: Array<{ content?: unknown; toolCallId?: string }> };
-  assert.ok(transformed.messages);
-  assert.equal(JSON.stringify(transformed.messages).includes('thinkingSignature'), false);
-  assert.equal(transformed.messages[2]!.toolCallId, 'c1');
+  assert.equal(await capped({ messages }), undefined, 'small capped requests keep provider reasoning replay unchanged');
 
   const uncapped = await contextHandler(
     hooksFor({ modelSelection: { provider: 'openai-codex', id: 'gpt-6-luna' } } as CommonSessionOptions),

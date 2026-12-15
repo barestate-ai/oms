@@ -118,6 +118,8 @@ export interface CommonSessionOptions {
   knowledgeInject?: boolean;
   /** Trusted RPC endpoint for chain reads and command environments. Absent means the session's local Surfpool. */
   chainRpcUrl?: string;
+  /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
+  reasoningSummary?: string;
   /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
   modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */

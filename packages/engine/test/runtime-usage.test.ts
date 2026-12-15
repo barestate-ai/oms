@@ -168,6 +168,38 @@ test('cache diagnostics record final payload item hashes and completed cached-to
   assert.equal(JSON.stringify(record).includes('private prompt text'), false);
 });
 
+test('benchmark reasoning summary is forced into the metered provider payload', async () => {
+  let reasoning: unknown;
+  const codexModel = { ...model, api: 'openai-codex-responses' as const, provider: 'openai-codex', reasoning: true };
+  const metered = createMeteredStream({
+    ledger: createBudgetLedger({ caps, clock: Date.now, persist() {} }),
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 50,
+    maxInputTokens: 20_000,
+    logicalTurnId: () => 'reasoning-summary-test',
+    reasoningSummary: 'none',
+    async streamFunction(selected, _context, options) {
+      const body = (await options?.onPayload?.(
+        { model: selected.id, input: [], reasoning: { effort: 'medium', summary: 'auto' } },
+        selected,
+      )) as { reasoning?: unknown };
+      reasoning = body.reasoning;
+      const stream = createAssistantMessageEventStream();
+      stream.push({
+        type: 'done',
+        reason: 'stop',
+        message: { ...message(), api: codexModel.api, provider: codexModel.provider },
+      });
+      stream.end();
+      return stream;
+    },
+  });
+  const stream = await metered(codexModel, normalizeContext({ messages: [] }), {});
+  for await (const _event of stream) void _event;
+  assert.equal((await stream.result()).stopReason, 'stop');
+  assert.deepEqual(reasoning, { effort: 'medium', summary: 'none' });
+});
+
 function fixture(streamFunction?: StreamFn, customCaps = caps, onBareBadRequest?: () => void) {
   const events: BudgetLedgerEvent[] = [];
   const ledger = createBudgetLedger({

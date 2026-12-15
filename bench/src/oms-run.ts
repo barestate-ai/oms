@@ -211,6 +211,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         maxReopen: 100,
         toolCallRepetition: { threshold: 3, window: 12, exemptSubmissions: true },
         cappedWorkRules: 'benchmark',
+        ...(model.provider === 'openai-codex' ? { reasoningSummary: 'none' } : {}),
         ...(o.benchmarkProgress ? { benchmarkProgress: o.benchmarkProgress } : {}),
         // New dispatches still stop at the scoring wall; this grace only lets an already-started final stream settle usage.
         wallClockCompletionGraceMs: 120_000,

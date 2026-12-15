@@ -50,6 +50,7 @@ import {
   scrubProviderCause,
   providerName,
 } from './provider-rejection.ts';
+import { serializedInputCostBytes } from './context-trim.ts';
 import {
   modelOutputCap,
   modelReservationBound,
@@ -154,6 +155,8 @@ export interface MeteredStreamOptions {
   readonly observeModelUsage?: ModelUsageObserver;
   /** Content-free cache diagnostic sink. Called once when a metered stream finishes, including failed streams; must never throw into inference. */
   readonly observeCacheRequest?: (record: MeteredCacheObservation) => void;
+  /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
+  readonly reasoningSummary?: string;
   /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
   readonly wallClockCompletionGraceMs?: number;
 }
@@ -244,7 +247,7 @@ export function payloadWithinInputCap(payload: unknown, maxInputTokens: number):
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
   let bytes: number;
   try {
-    bytes = Buffer.byteLength(JSON.stringify(payload));
+    bytes = serializedInputCostBytes(payload);
   } catch {
     return false;
   }
@@ -260,7 +263,7 @@ const WRAPPER_SLACK_BYTES = 32 * 1024;
 function payloadWithinMeasuredBound(payload: unknown, bound: number): boolean {
   if (unboundedInput(payload)) return false;
   try {
-    return Buffer.byteLength(JSON.stringify(payload)) <= bound;
+    return serializedInputCostBytes(payload) <= bound;
   } catch {
     return false;
   }
@@ -294,7 +297,7 @@ export function measuredInputBound(model: Model<Api>, context: { messages: reado
   if (unboundedInput(sent)) return undefined;
   let bytes: number;
   try {
-    bytes = Buffer.byteLength(JSON.stringify(sent));
+    bytes = serializedInputCostBytes(sent);
   } catch {
     return undefined;
   }
@@ -882,6 +885,13 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               if ('max_completion_tokens' in body) body.max_completion_tokens = modelCap;
               body.n = 1;
             }
+            if (
+              config.reasoningSummary !== undefined &&
+              body.reasoning &&
+              typeof body.reasoning === 'object' &&
+              !Array.isArray(body.reasoning)
+            )
+              body.reasoning = { ...(body.reasoning as Record<string, unknown>), summary: config.reasoningSummary };
             enforceCachePolicy(model, body);
             payloadObservation = summarizeMeteredPayload(body);
             return body;
