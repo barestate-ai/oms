@@ -513,11 +513,13 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
           } else {
             stallCalls += 1;
           }
-          if (!decision.block && stallCalls >= BENCHMARK_STALL_WINDOW)
+          if (!decision.block && stallCalls >= BENCHMARK_STALL_WINDOW) {
             decision = block(
               'benchmark_stall',
-              'tool calls are not changing submissionsLeft while the clock is behind pace',
+              `${benchmarkProgressSendNowText(progress)}; never answer pace pressure with duplicate, already-covered, or locally failing shapes. If no verified uncovered transaction is ready, use the next work window to finish verification or pivot to an untried independent family`,
             );
+            stallCalls = 0;
+          }
         } else {
           stallCalls = 0;
           stallSubmissionsLeft = undefined;

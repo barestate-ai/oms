@@ -180,7 +180,10 @@ test('submission detection exempts only direct measured submissions', () => {
   assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: 'node build.mjs; ./submit-tx abc' } }), true);
   assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: './submit-tx --status' } }), false);
   assert.equal(
-    isSubmissionToolCall({ toolName: 'bash', input: { command: 'tail -3 ledger; ./submit-tx --status|grep secondsLeft' } }),
+    isSubmissionToolCall({
+      toolName: 'bash',
+      input: { command: 'tail -3 ledger; ./submit-tx --status|grep secondsLeft' },
+    }),
     false,
   );
   assert.equal(isSubmissionToolCall({ toolName: 'bash', input: { command: 'echo ./submit-tx abc' } }), false);
@@ -433,7 +436,11 @@ test('session: repeated read-only polls escalate to concrete budget state and te
     await h.session.prompt('poll');
 
     const results = toolResults(h);
-    assert.equal(h.faux.state.callCount, 10, 'the eighth consecutive block terminates instead of asking for another turn');
+    assert.equal(
+      h.faux.state.callCount,
+      10,
+      'the eighth consecutive block terminates instead of asking for another turn',
+    );
     assert.equal(results.length, 10);
     assert.match(JSON.stringify(results[2]), /repeats an identical bash call/);
     assert.match(
@@ -446,7 +453,7 @@ test('session: repeated read-only polls escalate to concrete budget state and te
   }
 });
 
-test('session: diverse no-progress calls trigger the benchmark stall detector', async () => {
+test('session: diverse no-progress calls receive periodic stall warnings without a construction trap', async () => {
   const now = Date.now();
   const progress = {
     startedMs: now - 10 * 60_000,
@@ -464,7 +471,7 @@ test('session: diverse no-progress calls trigger the benchmark stall detector', 
       }),
     ],
     responses: [
-      ...Array.from({ length: 8 }, (_, index) =>
+      ...Array.from({ length: 14 }, (_, index) =>
         fauxAssistantMessage(fauxToolCall('bash', { command: `echo stall-probe-${index}` })),
       ),
       fauxAssistantMessage(fauxText('done')),
@@ -475,12 +482,23 @@ test('session: diverse no-progress calls trigger the benchmark stall detector', 
     await h.session.prompt('probe');
 
     const results = toolResults(h);
-    assert.equal(results.length, 8);
+    assert.equal(results.length, 14);
     assert.ok(!JSON.stringify(results.slice(0, 5)).includes('benchmark_stall'), 'the first five distinct calls run');
-    assert.match(JSON.stringify(results[5]), /blocked \(benchmark_stall\): tool calls are not changing submissionsLeft/);
+    const firstWarning = JSON.stringify(results[5]);
     assert.match(
-      JSON.stringify(results[7]),
+      firstWarning,
       /blocked \(benchmark_stall\): 35 submissions and \d+ s left: send your verified plans now/,
+    );
+    assert.match(firstWarning, /never answer pace pressure with duplicate, already-covered, or locally failing shapes/);
+    assert.match(firstWarning, /finish verification or pivot to an untried independent family/);
+    assert.ok(
+      !JSON.stringify(results.slice(6, 11)).includes('benchmark_stall'),
+      'the warning resets the window instead of trapping construction until a submission',
+    );
+    assert.match(
+      JSON.stringify(results[11]),
+      /blocked \(benchmark_stall\)/,
+      'the warning recurs after another full window',
     );
   } finally {
     h.dispose();
