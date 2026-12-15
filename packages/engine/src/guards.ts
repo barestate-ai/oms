@@ -336,7 +336,9 @@ const READ_ONLY_COMMAND =
 
 function isReadOnlyShellCommand(command: string): boolean {
   // Shell redirection/evaluation can write even when the leading utility is normally read-only.
-  const withoutDiscardedOutput = command.replace(/(?:^|\s)\d*>\s*\/dev\/null(?=\s|$|;|&|\|)/g, ' ');
+  const withoutDiscardedOutput = command
+    .replace(/(?:^|\s)\d*>\s*\/dev\/null(?=\s|$|;|&|\|)/g, ' ')
+    .replace(/(?:^|\s)\d*>&\d(?=\s|$|;|&|\|)/g, ' ');
   if (/[>`]/.test(withoutDiscardedOutput) || withoutDiscardedOutput.includes('$(')) return false;
   return withoutDiscardedOutput
     .split(/&&|\|\||[;|]/)
@@ -358,7 +360,7 @@ export function isSubmissionToolCall(call: GuardedToolCall): boolean {
   if (!COMMAND_TOOLS.has(call.toolName)) return false;
   const command = call.input.command;
   if (typeof command !== 'string') return false;
-  return /(?:^|[;&|])\s*\.\/submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(command);
+  return /(?:^|[;&|\n])\s*(?:node\s+)?(?:[\w.-]*\/)*submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(command);
 }
 
 function effectiveProgressSecondsLeft(progress: BenchmarkProgressState, nowMs: number): number | undefined {

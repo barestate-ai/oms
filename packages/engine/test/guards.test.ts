@@ -201,8 +201,22 @@ test('benchmark sessions refuse direct submit-tx bypasses but allow read-only st
   assert.equal(direct.block === true && direct.rule, 'benchmark_direct_submit');
   assert.match(direct.block ? direct.reason : '', /measured_submit_tx/);
 
-  const status = decideToolCall({ toolName: 'bash', input: { command: './submit-tx --status' } }, config, []);
-  assert.equal(status.block, false);
+  for (const command of [
+    'echo hi\n./submit-tx abc',
+    'node submit-tx abc',
+    'node ./submit-tx abc',
+    '/work/submit-tx abc',
+    'node /work/submit-tx abc',
+  ]) {
+    const bypass = decideToolCall({ toolName: 'bash', input: { command } }, config, []);
+    assert.equal(bypass.block, true, command);
+    assert.equal(bypass.block === true && bypass.rule, 'benchmark_direct_submit', command);
+  }
+
+  for (const command of ['./submit-tx --status', 'node submit-tx --status', '/work/submit-tx --status']) {
+    const status = decideToolCall({ toolName: 'bash', input: { command } }, config, []);
+    assert.equal(status.block, false, command);
+  }
 });
 
 test('submission exemption does not disable repetition guarding for read-only status polls', () => {
@@ -255,6 +269,13 @@ test('benchmark repetition guarding does not refuse repeated build commands but 
     true,
     'output redirection does not hide the same poll',
   );
+
+  const merged: GuardedToolCall = {
+    toolName: 'bash',
+    input: { command: 'node --test complete.test.ts >/dev/null 2>&1; echo $?' },
+  };
+  const mergedHistory = [merged, merged].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(decideToolCall(merged, config, mergedHistory).block, true, 'merged stderr does not hide the same poll');
 });
 
 test('an oversize write or edit is blocked, an under-limit one is allowed', () => {
