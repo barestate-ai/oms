@@ -158,6 +158,8 @@ export interface SessionCore extends ProviderControls {
   session: AgentSession;
   /** Exact leading prompt after session hook additions, once the first model turn has started. */
   effectiveSystemPrompt(): string | undefined;
+  /** The hook-augmented leading prompt the first turn would use now, including before any dispatch. */
+  plannedSystemPrompt(): string;
   budget: BudgetLedger;
   settings: HarnessSettingsControls;
   account: OmsAccountControls;

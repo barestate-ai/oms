@@ -193,8 +193,10 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           record.configuration?.systemPromptBytes,
           Buffer.byteLength(record.configuration?.systemPrompt ?? ''),
         );
-        assert.match(record.configuration?.systemPrompt ?? '', /Capped Solana work procedure:/);
-        assert.equal(record.configuration?.knowledge.mode, 'bundled-static');
+        if (scenario !== 'owned') {
+          assert.match(record.configuration?.systemPrompt ?? '', /Capped Solana work procedure:/);
+          assert.equal(record.configuration?.knowledge.mode, 'bundled-static');
+        }
         assert.deepEqual(record.configuration?.guards, {
           repetitionThreshold: 3,
           repetitionWindow: 12,

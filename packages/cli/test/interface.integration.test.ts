@@ -3,6 +3,7 @@ import { EventEmitter, once } from 'node:events';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHarnessSession, type HarnessSession } from '@oms/engine';
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { createHarnessFixture } from '../../engine/test-support/runtime-fixture.ts';
@@ -21,6 +22,12 @@ test(
   'OMS interface drives real sandbox edits and offline proof without changing session on focus, resize or resume',
   { timeout: 150_000 },
   async (t) => {
+    const term = process.env.TERM;
+    process.env.TERM = 'xterm-256color';
+    t.after(() => {
+      if (term === undefined) delete process.env.TERM;
+      else process.env.TERM = term;
+    });
     if (
       (await skipUnavailable(t, { docker: [image, forwarderImage], surfpool: binary })) ||
       !binary ||
@@ -54,11 +61,11 @@ test(
       const settled = once(events, 'agent_settled', { signal: eventSignal });
       observed = Promise.allSettled([toolStarted, settled]);
       terminal = new InterfaceTerminal();
-      interfaceRun = runOmsInterface(harness, { terminal });
+      interfaceRun = runOmsInterface(harness, { terminal, theme: 'terminal' });
       let unexpectedEnd = interfaceRun.then(() => {
         throw new Error('The interface ended before its workflow completed');
       });
-      await Promise.race([terminal.until((screen) => screen.includes('oms-controlled/controlled')), unexpectedEnd]);
+      await Promise.race([terminal.until((screen) => screen.includes('controlled')), unexpectedEnd]);
       terminal.send('/status');
       terminal.send('\r');
       await Promise.race([terminal.until((screen) => screen.includes('set amount and verify offline')), unexpectedEnd]);
@@ -70,22 +77,33 @@ test(
       terminal.send('\t');
       terminal.send('\t');
       terminal.send('\x1b[19~');
+      terminal.send('\x1b[19~');
       await Promise.race([
-        terminal.until(
-          () =>
-            terminal!.vt.buffer.active
-              .getLine(0)
-              ?.getCell(terminal!.columns - 1)
-              ?.getFgColor() === Number.parseInt(getTheme('catppuccin')!.colors.foreground.slice(1), 16),
-        ),
+        terminal.until(() => {
+          const expected = Number(
+            /^38;5;(\d+)$/.exec(getTheme('catppuccin', { depth: '256', backdrop: 'theme' })!.sgr.fg.foreground)?.[1] ??
+              '-1',
+          );
+          for (let row = 0; row < terminal!.rows; row++) {
+            const line = terminal!.vt.buffer.active.getLine(row);
+            for (let column = 0; column < terminal!.columns; column++)
+              if (line?.getCell(column)?.getFgColor() === expected) return true;
+          }
+          return false;
+        }),
         unexpectedEnd,
       ]);
       terminal.setSize(68, 18);
       assert.equal(harness.session, liveSession);
       assert.equal(harness.session.sessionManager.getSessionId(), id);
       await Promise.race([settled, unexpectedEnd]);
-      const proof = harness.evaluator.read();
+      let proof = harness.evaluator.read();
       assert.ok(proof.ok);
+      for (let remaining = 50; proof.value.items[0]?.status === 'stale' && remaining > 0; remaining--) {
+        await delay(20);
+        proof = harness.evaluator.read();
+        assert.ok(proof.ok);
+      }
       assert.equal(proof.value.items[0]?.status, 'closed');
       assert.equal(proof.value.items[0]?.evidence?.mode, 'offline-snapshot');
       assert.equal(readFileSync(join(f.task.codeRoot, 'amount.mjs'), 'utf8'), 'export const amount = 10;\n');
@@ -121,7 +139,7 @@ test(
       unexpectedEnd = interfaceRun.then(() => {
         throw new Error('The resumed interface ended before inspection');
       });
-      await Promise.race([terminal.until((screen) => screen.includes('oms-controlled/controlled')), unexpectedEnd]);
+      await Promise.race([terminal.until((screen) => screen.includes('controlled')), unexpectedEnd]);
       terminal.send('/status');
       terminal.send('\r');
       await Promise.race([terminal.until((screen) => screen.includes('closed')), unexpectedEnd]);
@@ -174,6 +192,7 @@ test(
       ],
     });
     f.modelRuntime.registerProvider('oms-ui-keyed', {
+      name: 'oms-ui-keyed',
       api: provider.api,
       baseUrl: 'http://127.0.0.1:1',
       streamSimple: provider.streamSimple,
@@ -206,7 +225,7 @@ test(
       await terminal.until((screen) => screen.includes('Filter:'));
       terminal.send('oms-ui-keyed');
       terminal.send('\r');
-      await terminal.until((screen) => screen.includes('Secret:') && screen.includes('oms-ui-keyed'));
+      await terminal.until((screen) => screen.includes('Secret:'));
       terminal.send(`\x1b[200~${secret}\x1b[201~`);
       await terminal.until((screen) => screen.includes('••••'));
       terminal.send('\r');

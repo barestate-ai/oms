@@ -186,6 +186,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     runtime,
     session,
     effectiveSystemPrompt: hooks.effectiveSystemPrompt,
+    plannedSystemPrompt: hooks.plannedSystemPrompt,
     budget: env.budget,
     settings,
     runCommand,

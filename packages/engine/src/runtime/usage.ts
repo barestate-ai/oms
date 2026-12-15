@@ -413,6 +413,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     let httpRequests = 0;
     let reportModelUsage: ReturnType<ModelUsageObserver>;
     let nativeRequestObserved = false;
+    let providerResponseObserved = false;
     let payloadObservation: ReturnType<typeof summarizeMeteredPayload> | undefined;
     let usageObservation: Partial<
       Pick<
@@ -559,7 +560,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     // here, so it always counts as possibly sent; Devin Local signals once the child process has spawned (a failed start never does).
     let devinLaunched = false;
     const reachedProvider = (): boolean =>
-      isClaudeCodeModel(model) || (isDevinLocalModel(model) ? devinLaunched : httpRequests > 0);
+      isClaudeCodeModel(model) ||
+      providerResponseObserved ||
+      (isDevinLocalModel(model) ? devinLaunched : httpRequests > 0);
     const releaseUndispatched = (): boolean => {
       if (!dispatchId || settled) return false;
       const released = config.ledger.settle({
@@ -1020,6 +1023,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             return;
           }
           if (event.type === 'done') {
+            providerResponseObserved = true;
             nativeRequestObserved = isClaudeCodeModel(model);
             const usage =
               event.reason !== 'deferred' && (!event.message.responseModel || event.message.responseModel === model.id)

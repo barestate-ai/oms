@@ -289,7 +289,8 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
       };
     });
     const items = itemStates(harness);
-    const effectiveSystemPrompt = harness?.effectiveSystemPrompt() ?? harness?.session.systemPrompt ?? '';
+    const effectiveSystemPrompt =
+      harness?.effectiveSystemPrompt() ?? harness?.plannedSystemPrompt() ?? harness?.session.systemPrompt ?? '';
     const staticReference = effectiveSystemPrompt.includes(OMS_REFERENCE_PREFIX);
     const knowledgeService = Boolean(harness?.knowledge.config());
     const knowledgeInject = options.knowledgeInject !== false;

@@ -64,15 +64,12 @@ test(
       terminal.send('\x1b[13~');
       await terminal.until((screen) => screen.includes('export const amount = 10;'));
       command(terminal, 'terminal');
-      await terminal.until((screen) => screen.includes('■ stop'), 30_000);
+      await terminal.until((screen) => screen.includes('■ stop') && screen.includes('/work $'), 30_000);
       terminal.send("printf 'shared-terminal-ready\\n'\r");
       await terminal.until((screen) => screen.includes('shared-terminal-ready'), 30_000);
+      terminal.send('\x1b[17~');
       terminal.send('\x1b[13~');
       await terminal.until((screen) => screen.trim() !== '' && !working(screen));
-      terminal.send('\x0c');
-      terminal.send('\x01');
-      terminal.send('Read the current amount.');
-      terminal.send('\r');
       // Real sandbox tools may take longer than the UI fixture's per-render wait.
       const settled = new Promise<void>((resolve) => {
         const unsubscribe = session.subscribe((event) => {
@@ -82,6 +79,10 @@ test(
           }
         });
       });
+      terminal.send('\x0c');
+      terminal.send('\x01');
+      terminal.send('Read the current amount.');
+      terminal.send('\r');
       await settled;
       assert.equal(f.faux.state.callCount, 2);
       assert.ok(

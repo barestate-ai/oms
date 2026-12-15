@@ -38,7 +38,8 @@ async function acpOverRealSession(
     prepare: async () => {},
     error: () => {},
     // No model is passed: the session must resolve one itself, the way a new TUI session does.
-    start: (options) => createChatSession({ ...options, modelRuntime, caps: f.options.caps }),
+    start: ({ model: _fixtureModel, ...options }) =>
+      createChatSession({ ...options, modelRuntime, caps: f.options.caps }),
   });
   const agentConnection = createAcpApp(oms).connect(agentStream);
   const clientConnection = client()
@@ -76,6 +77,16 @@ test('a new acp session prompts on the model the TUI saved as its default', asyn
 });
 
 test('a new acp session with no model anywhere says to run oms, /connect and /model', async (t) => {
+  const credentialEnv = Object.keys(process.env).filter(
+    (key) =>
+      /(?:API_KEY|ACCESS_KEY|SECRET|TOKEN)/i.test(key) ||
+      /^AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/.test(key),
+  );
+  const saved = new Map(credentialEnv.map((key) => [key, process.env[key]] as const));
+  for (const key of credentialEnv) delete process.env[key];
+  t.after(() => {
+    for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
+  });
   const f = await createChatFixture();
   const acp = await acpOverRealSession(t, f, await emptyRuntime(f.base));
   await assert.rejects(acp.prompt(), /No model is set up\. Run .*oms.*, then \/connect and \/model\./);

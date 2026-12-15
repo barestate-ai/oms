@@ -159,6 +159,8 @@ export interface SessionHooks {
   promptFor(config: KnowledgeConfig | undefined): string;
   /** The exact leading prompt after before_agent_start additions; undefined until the first model turn starts. */
   effectiveSystemPrompt(): string | undefined;
+  /** The hook-augmented leading prompt the first turn would use now, for records of runs capped before dispatch. */
+  plannedSystemPrompt(): string;
   /** The extension that applies the prompt and context hooks, blocks session surgery and registers the status tools. */
   policy: ExtensionFactory;
 }
@@ -203,27 +205,29 @@ export function createSessionHooks(
   const dropReplayedReasoning =
     options.maxInputTokens !== undefined &&
     (options.model?.api === 'openai-codex-responses' || options.modelSelection?.provider === 'openai-codex');
+  const withHookAdditions = (base: string): string => {
+    const additions: string[] = [];
+    if (env.contract)
+      additions.push(
+        ...[
+          options.cappedWorkRules === 'benchmark' ? BENCH_CAPPED_WORK : STANDARD_CAPPED_WORK,
+          SOLANA_DEPLOYMENT_KNOWLEDGE,
+        ].filter((text) => !base.includes(text)),
+      );
+    const attribution = options.commitAttribution?.();
+    const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';
+    if (attributionHint) additions.push(attributionHint);
+    return additions.length ? [base, ...additions].join('\n\n') : base;
+  };
   const policy: ExtensionFactory = (pi) => {
     pi.on('before_agent_start', (event, ctx) => {
       // Keep volatile absolute paths out of the leading cached system item; tools already execute in the task cwd.
       event.systemPromptOptions.cwd = '.';
       promptBytes = Buffer.byteLength(event.systemPrompt);
       if (env.executionMode === 'bounded' && event.messageType === 'user') turn.id = randomUUID();
-      const additions: string[] = [];
-      if (env.contract)
-        additions.push(
-          ...[
-            options.cappedWorkRules === 'benchmark' ? BENCH_CAPPED_WORK : STANDARD_CAPPED_WORK,
-            SOLANA_DEPLOYMENT_KNOWLEDGE,
-          ].filter((text) => !event.systemPrompt.includes(text)),
-        );
-      const attribution = options.commitAttribution?.();
-      const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';
-      if (attributionHint) additions.push(attributionHint);
-      effectivePrompt = event.systemPrompt;
-      if (additions.length) {
-        const systemPrompt = [event.systemPrompt, ...additions].join('\n\n');
-        effectivePrompt = systemPrompt;
+      const systemPrompt = withHookAdditions(event.systemPrompt);
+      effectivePrompt = systemPrompt;
+      if (systemPrompt !== event.systemPrompt) {
         promptBytes = Buffer.byteLength(systemPrompt);
         return { systemPrompt };
       }
@@ -285,5 +289,12 @@ export function createSessionHooks(
         )(pi);
     }
   };
-  return { turn, trim, promptFor, effectiveSystemPrompt: () => effectivePrompt, policy };
+  return {
+    turn,
+    trim,
+    promptFor,
+    effectiveSystemPrompt: () => effectivePrompt,
+    plannedSystemPrompt: () => withHookAdditions(promptFor(tools.knowledgeSource())),
+    policy,
+  };
 }
