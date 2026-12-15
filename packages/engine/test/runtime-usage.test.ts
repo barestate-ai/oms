@@ -168,7 +168,7 @@ test('cache diagnostics record final payload item hashes and completed cached-to
   assert.equal(JSON.stringify(record).includes('private prompt text'), false);
 });
 
-test('benchmark reasoning summary is forced into the metered provider payload', async () => {
+test('benchmark reasoning summary none omits the unsupported provider field', async () => {
   let reasoning: unknown;
   const codexModel = { ...model, api: 'openai-codex-responses' as const, provider: 'openai-codex', reasoning: true };
   const metered = createMeteredStream({
@@ -197,7 +197,7 @@ test('benchmark reasoning summary is forced into the metered provider payload', 
   const stream = await metered(codexModel, normalizeContext({ messages: [] }), {});
   for await (const _event of stream) void _event;
   assert.equal((await stream.result()).stopReason, 'stop');
-  assert.deepEqual(reasoning, { effort: 'medium', summary: 'none' });
+  assert.deepEqual(reasoning, { effort: 'medium' });
 });
 
 function fixture(streamFunction?: StreamFn, customCaps = caps, onBareBadRequest?: () => void) {

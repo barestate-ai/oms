@@ -156,7 +156,7 @@ export interface MeteredStreamOptions {
   readonly observeModelUsage?: ModelUsageObserver;
   /** Content-free cache diagnostic sink. Called once when a metered stream finishes, including failed streams; must never throw into inference. */
   readonly observeCacheRequest?: (record: MeteredCacheObservation) => void;
-  /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
+  /** Benchmark runner only: Responses reasoning summary override; `none` omits the optional provider field. */
   readonly reasoningSummary?: ResponsesReasoningSummary;
   /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
   readonly wallClockCompletionGraceMs?: number;
@@ -891,8 +891,12 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               body.reasoning &&
               typeof body.reasoning === 'object' &&
               !Array.isArray(body.reasoning)
-            )
-              body.reasoning = { ...(body.reasoning as Record<string, unknown>), summary: config.reasoningSummary };
+            ) {
+              const reasoning = { ...(body.reasoning as Record<string, unknown>) };
+              if (config.reasoningSummary === 'none') delete reasoning.summary;
+              else reasoning.summary = config.reasoningSummary;
+              body.reasoning = reasoning;
+            }
             enforceCachePolicy(model, body);
             payloadObservation = summarizeMeteredPayload(body);
             return body;

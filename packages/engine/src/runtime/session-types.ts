@@ -123,7 +123,7 @@ export interface CommonSessionOptions {
   chainRpcUrl?: string;
   /** Benchmark runner diagnostic only: disable measured-submit RPC simulation while keeping strict wire validation. Default true. */
   benchmarkSimulationPreflight?: boolean;
-  /** Benchmark runner only: exact Responses reasoning summary for subscription-parity cells. */
+  /** Benchmark runner only: Responses reasoning summary override; `none` omits the optional provider field. */
   reasoningSummary?: ResponsesReasoningSummary;
   /** Trusted per-task inference gateway. Absent means the provider's normal transport and credentials. */
   modelProxy?: { baseUrl: string; token: string };
