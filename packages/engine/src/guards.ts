@@ -369,27 +369,11 @@ function effectiveProgressSecondsLeft(progress: BenchmarkProgressState, nowMs: n
   return Math.max(0, progress.secondsLeft - (nowMs - readMs) / 1000);
 }
 
-export function benchmarkProgressBehindPace(progress: BenchmarkProgressState, nowMs = Date.now()): boolean {
-  if (
-    !progress.startedMs ||
-    !progress.actionsUsed ||
-    progress.submissionsLeft === undefined ||
-    progress.submissionsLeft <= 0
-  )
-    return false;
-  const secondsLeft = effectiveProgressSecondsLeft(progress, nowMs);
-  if (secondsLeft === undefined || secondsLeft <= 0) return false;
-  const elapsedMinutes = Math.max((nowMs - progress.startedMs) / 60_000, 1 / 60);
-  const historicalRate = progress.actionsUsed / elapsedMinutes;
-  const requiredRate = progress.submissionsLeft / (secondsLeft / 60);
-  return historicalRate < requiredRate;
-}
-
-export function benchmarkProgressSendNowText(progress: BenchmarkProgressState, nowMs = Date.now()): string {
+function benchmarkProgressBudgetText(progress: BenchmarkProgressState, nowMs = Date.now()): string {
   const submissions = progress.submissionsLeft ?? 'unknown';
   const seconds = effectiveProgressSecondsLeft(progress, nowMs);
   const roundedSeconds = seconds === undefined ? 'unknown' : Math.max(0, Math.floor(seconds));
-  return `${submissions} submissions and ${roundedSeconds} s left: send your verified plans now`;
+  return `${submissions} submissions and ${roundedSeconds} s left`;
 }
 
 export const BENCHMARK_CLOCK_NOTE_MS = 4 * 60_000;
@@ -552,7 +536,7 @@ export function createGuardsExtension(options: GuardsConfig = {}): ExtensionFact
           if (progress && consecutiveUrgencyBlocks >= URGENT_STATE_BLOCK) {
             decision = {
               ...decision,
-              reason: `blocked (${decision.rule}): ${benchmarkProgressSendNowText(progress)}`,
+              reason: `blocked (${decision.rule}): ${benchmarkProgressBudgetText(progress)}`,
             };
           }
         } else {

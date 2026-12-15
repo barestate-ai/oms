@@ -47,128 +47,57 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
   secondsLeft,
 });
 
-test('the benchmark scoreboard keeps exact new-pair gain by family and starts in breadth without braking', () => {
+const VALID_PAIR_TRANSACTION =
+  'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+
+test('the benchmark scoreboard reports coverage and execution facts without allocation or pace advice', () => {
   const now = 1_000_000;
   const board = createBenchmarkScoreboard(now - 600_000);
   recordMeasuredSubmission(
     board,
     'spl-token',
     parseMeasuredSubmitOutput(
-      JSON.stringify(submitResult(1, 49, 1200, ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:3'])),
+      JSON.stringify(
+        submitResult(1, 49, 1200, [
+          'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:3',
+          'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:7',
+        ]),
+      ),
     ),
     now,
   );
+  board.coveredPairs.add('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:1');
+  board.attemptedSubmitCalls = 4;
+  board.executedSubmitCalls = 2;
+  board.attemptedTransactions = 5;
+  board.executedTransactions = 3;
+  board.executedInstructions = 12;
   const text = benchmarkScoreboardText(board, now);
-  assert.match(text, /actions are not ahead of the clock \(0.1 vs 2.5 submissions\/minute needed\)/);
   assert.match(text, /budget: 49 submissions and 1200 seconds left/);
-  assert.match(text, /breadth phase with 1 measured families/);
-  assert.match(text, /spl-token 1\/1 new-pairs\/action, 1 programs, 1 ok/);
-  assert.doesNotMatch(text, /do not slow sending|Never hold back a verified action/);
-});
-
-test('the benchmark scoreboard switches to exploiting the dominant measured family', () => {
-  const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 600_000);
-  const entries = [
-    ['governance', 22],
-    ['spl-token', 3],
-    ['ore-mine', 0],
-  ] as const;
-  entries.forEach(([family, gain], index) => {
-    recordMeasuredSubmission(
-      board,
-      family,
-      submitResult(
-        index + 1,
-        50 - index - 1,
-        1200,
-        Array.from(
-          { length: gain },
-          (_, byte) => `${family === 'governance' ? 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw' : family}:${byte}`,
-        ),
-      ),
-      now,
-    );
-  });
-  for (let repeat = 0; repeat < 2; repeat += 1) {
-    recordMeasuredSubmission(
-      board,
-      'governance',
-      submitResult(
-        board.actionsUsed + 1,
-        50 - board.actionsUsed - 1,
-        1200,
-        Array.from({ length: 22 }, (_, byte) => `GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:${byte + repeat * 100}`),
-      ),
-      now,
-    );
-  }
-  const text = benchmarkScoreboardText(board, now);
-  assert.match(text, /allocation: exploit governance, the best measured family at 22 new pairs\/action/);
-  assert.match(text, /packed across independent deployments when the task permits/);
-});
-
-test('the scoreboard pushes an untried-family pivot after consecutive zero-new-pair submissions', () => {
-  const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 600_000);
-  recordMeasuredSubmission(board, 'compute-budget', submitResult(1, 49, 1200, []), now);
-  recordMeasuredSubmission(board, 'compute-budget', submitResult(2, 48, 1190, []), now);
-  const stalled = benchmarkScoreboardText(board, now);
-  assert.match(stalled, /breadth pressure: the last 2 measured submissions added 0 new pairs/);
-  assert.match(stalled, /switch the next probe to an untried independent ledger family/);
-
-  recordMeasuredSubmission(
-    board,
-    'compute-budget',
-    submitResult(3, 47, 1180, ['11111111111111111111111111111111:2']),
-    now,
-  );
-  assert.doesNotMatch(benchmarkScoreboardText(board, now), /breadth pressure/);
-});
-
-test('the scoreboard exploits only a family measurably scoring at least two per action recently', () => {
-  const now = 1_000_000;
-  const board = createBenchmarkScoreboard(now - 600_000);
-  const recordGain = (family: string, gain: number, submissions: number) => {
-    recordMeasuredSubmission(
-      board,
-      family,
-      submitResult(
-        submissions,
-        50 - submissions,
-        1200,
-        Array.from({ length: gain }, (_, byte) => `${family}:${byte + submissions * 10}`),
-      ),
-      now,
-    );
-  };
-  for (const gain of [1, 0, 1]) recordGain('system', gain, board.actionsUsed + 1);
-  for (const family of ['stake', 'vote', 'spl-token', 'alt']) recordGain(family, 0, board.actionsUsed + 1);
-  const low = benchmarkScoreboardText(board, now);
-  assert.doesNotMatch(low, /allocation: exploit system/);
+  assert.match(text, /submit calls: 2\/4 executed/);
+  assert.match(text, /transaction entries: 3\/5 executed/);
+  assert.match(text, /instructions per executed transaction: 4\.0/);
+  assert.match(text, /spl-token 2\/1 new pairs\/executed submission, 1 programs, 1 ok/);
   assert.match(
-    low,
-    /system measured at 0\.7 new pairs\/action over its last 3 submissions; probe an untried independent ledger family/,
+    text,
+    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: scored first bytes 3,7; proven non-scoring first bytes 1; bundled reference 28 instructions/,
   );
+  assert.doesNotMatch(
+    text,
+    /pace:|allocation:|breadth pressure|exploit |probe an untried|do not slow sending|Never hold back a verified action/,
+  );
+});
 
-  const high = createBenchmarkScoreboard(now - 600_000);
-  for (const gain of [2, 2, 2]) {
-    recordMeasuredSubmission(
-      high,
-      'spl-token',
-      submitResult(
-        high.actionsUsed + 1,
-        50 - high.actionsUsed - 1,
-        1200,
-        Array.from(
-          { length: gain },
-          (_, byte) => `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA:${byte + high.actionsUsed * 10}`,
-        ),
-      ),
-      now,
-    );
-  }
-  assert.match(benchmarkScoreboardText(high, now), /allocation: exploit spl-token/);
+test('the benchmark scoreboard names unknown bundled-reference coverage without inventing an instruction count', () => {
+  const board = createBenchmarkScoreboard();
+  recordMeasuredSubmission(board, 'unknown-app', {
+    ok: true,
+    newPairs: ['UnknownProgram1111111111111111111111111111:9'],
+  });
+  assert.match(
+    benchmarkScoreboardText(board),
+    /UnknownProgram1111111111111111111111111111: scored first bytes 9; proven non-scoring first bytes none; bundled reference instruction count unknown/,
+  );
 });
 
 test('the benchmark capped prompt says the completion test never justifies a filler submission', () => {
@@ -291,11 +220,63 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /"newPairs": \[/);
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
   assert.match(text, /Measured-action scoreboard:/);
-  assert.match(text, /governance 1\/1 new-pairs\/action/);
+  assert.match(text, /governance 1\/1 new pairs\/executed submission/);
   assert.equal(progress.actionsUsed, 1);
   assert.equal(progress.submissionsLeft, 49);
   assert.equal(progress.secondsLeft, 1700);
   assert.equal(typeof progress.lastSubmissionMs, 'number');
+});
+
+test('measured_submit_tx reports instructions and executed/attempted volume in its scoreboard', async () => {
+  const measured = submitResult(1, 49, 1700, [
+    '11111111111111111111111111111111:2',
+    'ComputeBudget111111111111111111111111111111:2',
+  ]);
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => ({
+          exitCode: 0,
+          stdout:
+            argv[0] === 'node'
+              ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+              : JSON.stringify(measured),
+          stderr: '',
+          truncated: false,
+          timedOut: false,
+          cancelled: false,
+        }),
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get('measured_submit_tx');
+  const result = await tool.execute('call', { transaction: VALID_PAIR_TRANSACTION, family: 'system' });
+  const text = result.content[0].text;
+  assert.match(text, /submit calls: 1\/1 executed/);
+  assert.match(text, /transaction entries: 1\/1 executed/);
+  assert.match(text, /instructions per executed transaction: 3\.0/);
+  assert.match(
+    text,
+    /11111111111111111111111111111111: scored first bytes 2; proven non-scoring first bytes none; bundled reference 14 instructions/,
+  );
+  assert.match(
+    text,
+    /ComputeBudget111111111111111111111111111111: scored first bytes 2; proven non-scoring first bytes 3; bundled reference 5 instructions/,
+  );
 });
 
 async function measuredToolWithFiles(catResult?: { exitCode?: number; stdout?: string; stderr?: string }) {
@@ -650,8 +631,7 @@ test('strict transaction wire validation accepts valid bytes and rejects malform
   const validate = new Function(`${VALIDATE_TRANSACTION_WIRE_SCRIPT}; return validateTransactionWire;`)() as (
     raw: Buffer,
   ) => string | null;
-  const valid =
-    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const valid = VALID_PAIR_TRANSACTION;
   const raw = Buffer.from(valid, 'base64');
   assert.equal(validate(raw), null);
   assert.equal(validate(Buffer.concat([raw, Buffer.alloc(1)])), 'trailing bytes after the transaction');
@@ -715,8 +695,7 @@ test('simulation checks the transaction with its exact blockhash and disabled si
 });
 
 test('transaction pair extraction resolves exact scoring pairs and stays conservative for lookup-table programs', () => {
-  const valid =
-    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const valid = VALID_PAIR_TRANSACTION;
   assert.deepEqual(extractTransactionPairs(valid), {
     complete: true,
     pairs: [
@@ -725,6 +704,7 @@ test('transaction pair extraction resolves exact scoring pairs and stays conserv
       'ComputeBudget111111111111111111111111111111:3',
     ],
     unresolvedInstructions: 0,
+    instructionCount: 3,
   });
   const alt = Buffer.concat([
     Buffer.from([1]),
@@ -737,12 +717,16 @@ test('transaction pair extraction resolves exact scoring pairs and stays conserv
     Buffer.alloc(32),
     Buffer.from([0, 0]),
   ]).toString('base64');
-  assert.deepEqual(extractTransactionPairs(alt), { complete: false, pairs: [], unresolvedInstructions: 1 });
+  assert.deepEqual(extractTransactionPairs(alt), {
+    complete: false,
+    pairs: [],
+    unresolvedInstructions: 1,
+    instructionCount: 1,
+  });
 });
 
 test('covered-pair detection blocks only after every pair is confirmed covered', () => {
-  const valid =
-    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const valid = VALID_PAIR_TRANSACTION;
   const scoreboard = createBenchmarkScoreboard();
   assert.equal(provablyCoveredTransaction(scoreboard, valid), undefined);
   recordMeasuredSubmission(scoreboard, 'compute-budget', {
@@ -760,8 +744,7 @@ test('covered-pair detection blocks only after every pair is confirmed covered',
 });
 
 test('measured_submit_tx blocks a different-byte transaction whose pairs are already covered', async () => {
-  const valid =
-    'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+  const valid = VALID_PAIR_TRANSACTION;
   const mutatedRaw = Buffer.from(valid, 'base64');
   mutatedRaw[1] = mutatedRaw[1]! ^ 1;
   const mutated = mutatedRaw.toString('base64');

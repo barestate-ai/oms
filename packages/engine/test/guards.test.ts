@@ -520,10 +520,8 @@ test('session: repeated read-only polls escalate to concrete budget state and te
     );
     assert.equal(results.length, 10);
     assert.match(JSON.stringify(results[2]), /repeats an identical bash call/);
-    assert.match(
-      JSON.stringify(results[4]),
-      /blocked \(repetition\): 35 submissions and \d+ s left: send your verified plans now/,
-    );
+    assert.match(JSON.stringify(results[4]), /blocked \(repetition\): 35 submissions and \d+ s left/);
+    assert.doesNotMatch(JSON.stringify(results), /send your verified plans now/);
     assert.ok(!transcriptText(h).includes('should not be requested'));
   } finally {
     h.dispose();

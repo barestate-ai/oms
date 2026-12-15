@@ -2,6 +2,7 @@ import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
 import type { BenchmarkProgressState } from './session-types.ts';
+import { programReference } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
 
@@ -33,8 +34,13 @@ export interface BenchmarkScoreboard {
   simulationFailures: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
-  zeroGainStreak: number;
   coveredPairs: Set<string>;
+  scoredPairs: Set<string>;
+  attemptedSubmitCalls: number;
+  executedSubmitCalls: number;
+  attemptedTransactions: number;
+  executedTransactions: number;
+  executedInstructions: number;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -48,8 +54,13 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   simulationFailures: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
-  zeroGainStreak: 0,
   coveredPairs: new Set(),
+  scoredPairs: new Set(),
+  attemptedSubmitCalls: 0,
+  executedSubmitCalls: 0,
+  attemptedTransactions: 0,
+  executedTransactions: 0,
+  executedInstructions: 0,
   families: new Map(),
 });
 
@@ -88,6 +99,7 @@ export interface TransactionPairExtraction {
   /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
   pairs: string[];
   unresolvedInstructions: number;
+  instructionCount: number;
 }
 
 /** Conservative wire-format pair extraction used only for zero-score duplicate detection; malformed or unresolved transactions are never blocked. */
@@ -148,7 +160,12 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
         unresolvedInstructions += 1;
       }
     }
-    return { complete: unresolvedInstructions === 0, pairs: [...pairs].sort(), unresolvedInstructions };
+    return {
+      complete: unresolvedInstructions === 0,
+      pairs: [...pairs].sort(),
+      unresolvedInstructions,
+      instructionCount,
+    };
   } catch {
     return undefined;
   }
@@ -212,10 +229,10 @@ export function recordMeasuredSubmission(
   current.gained += newPairs.length;
   current.recentGains.push(newPairs.length);
   if (current.recentGains.length > 3) current.recentGains.splice(0, current.recentGains.length - 3);
-  scoreboard.zeroGainStreak = newPairs.length === 0 ? scoreboard.zeroGainStreak + 1 : 0;
   for (const pair of newPairs) {
     current.programs.add(pairProgram(pair));
     scoreboard.coveredPairs.add(pair);
+    scoreboard.scoredPairs.add(pair);
   }
   scoreboard.families.set(family, current);
 }
@@ -244,71 +261,63 @@ function rankedFamilies(scoreboard: BenchmarkScoreboard) {
     );
 }
 
-/** The benchmark-only adaptive allocation and clock-pace reading of the current scoreboard. */
+let referenceInstructionCounts: Map<string, number> | undefined;
+function bundledReferenceInstructionCount(programId: string): number | undefined {
+  referenceInstructionCounts ??= new Map(
+    programReference().programs.map((program) => [program.id, program.instructions.length] as const),
+  );
+  return referenceInstructionCounts.get(programId);
+}
+
+function firstByteList(programId: string, pairs: Set<string>): number[] {
+  return [...pairs]
+    .filter((pair) => pairProgram(pair) === programId)
+    .map((pair) => Number(pair.slice(pair.lastIndexOf(':') + 1)))
+    .filter((byte) => Number.isInteger(byte))
+    .sort((a, b) => a - b);
+}
+
+/** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */
 export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
   const ranked = rankedFamilies(scoreboard);
-  const best = ranked[0];
-  const totalActions = scoreboard.totalActions ?? 0;
-  const actionsUsed = scoreboard.actionsUsed;
-  const elapsedMinutes = Math.max((nowMs - scoreboard.startedMs) / 60_000, 1 / 60);
-  const actionFraction = totalActions ? actionsUsed / totalActions : 0;
-  const historicalRate = actionsUsed / elapsedMinutes;
   const submissionsLeft = scoreboard.submissionsLeft;
   const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
-  const requiredRate =
-    submissionsLeft !== undefined && secondsLeft !== undefined && secondsLeft > 0
-      ? submissionsLeft / (secondsLeft / 60)
-      : undefined;
-  const ahead =
-    submissionsLeft !== undefined && submissionsLeft > 0 && requiredRate !== undefined && historicalRate > requiredRate;
-  const pace = ahead
-    ? `pace: actions are ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate!)} submissions/minute needed)`
-    : requiredRate !== undefined
-      ? `pace: actions are not ahead of the clock (${rounded(historicalRate)} vs ${rounded(requiredRate)} submissions/minute needed)`
-      : 'pace: waiting for the first measured action budget reading';
   const budgetFacts =
     submissionsLeft !== undefined || secondsLeft !== undefined
       ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
       : undefined;
   const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
-  const zeroGain =
-    scoreboard.zeroGainStreak >= 2
-      ? `breadth pressure: the last ${scoreboard.zeroGainStreak} measured submissions added 0 new pairs; switch the next probe to an untried independent ledger family unless the transaction already contains a proven new pair`
-      : undefined;
-  const recentGainPerSubmission =
-    best && best.recentGains.length === 3
-      ? best.recentGains.reduce((sum, gain) => sum + gain, 0) / best.recentGains.length
-      : undefined;
-  const exploit = best && recentGainPerSubmission !== undefined && recentGainPerSubmission >= 2;
-  const breadth = best && !exploit && ranked.length < 5 && actionFraction < 0.5;
-  const measuredRate =
-    best && recentGainPerSubmission !== undefined
-      ? `${best.family} measured at ${rounded(recentGainPerSubmission)} new pairs/action over its last 3 submissions`
-      : best
-        ? `${best.family} measured at ${rounded(best.gainPerSubmission)} new pairs/action overall with only ${best.submissions} measured submissions`
-        : '';
-  const allocation = !best
-    ? 'allocation: no family measured yet; probe the best independent ledger family first'
-    : exploit
-      ? `allocation: exploit ${best.family}, the best measured family at ${rounded(recentGainPerSubmission!)} new pairs/action over its last 3 submissions; put remaining work there while it keeps scoring, packed across independent deployments when the task permits`
-      : breadth
-        ? `allocation: breadth phase with ${ranked.length} measured families; ${measuredRate}; probe an untried independent ledger family for the next action instead of repeating a zero-gain family`
-        : `allocation: ${measuredRate}; probe an untried independent ledger family`;
+  const instructionsPerExecuted = scoreboard.executedTransactions
+    ? rounded(scoreboard.executedInstructions / scoreboard.executedTransactions).toFixed(1)
+    : 'unknown';
+  const volumeText = `submit calls: ${scoreboard.executedSubmitCalls}/${scoreboard.attemptedSubmitCalls} executed; transaction entries: ${scoreboard.executedTransactions}/${scoreboard.attemptedTransactions} executed; instructions per executed transaction: ${instructionsPerExecuted}`;
   const families = ranked.length
     ? `families: ${ranked
         .map(
           (family) =>
-            `${family.family} ${family.gained}/${family.submissions} new-pairs/action, ${family.programs} programs, ${family.successful} ok`,
+            `${family.family} ${family.gained}/${family.submissions} new pairs/executed submission, ${family.programs} programs, ${family.successful} ok`,
         )
         .join('; ')}`
     : 'families: none measured';
+  const programs = new Set([...scoreboard.coveredPairs, ...scoreboard.scoredPairs].map(pairProgram));
+  const coverage = programs.size
+    ? `coverage: ${[...programs]
+        .sort()
+        .map((program) => {
+          const scored = firstByteList(program, scoreboard.scoredPairs);
+          const scoredSet = new Set(scored);
+          const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
+          const referenceCount = bundledReferenceInstructionCount(program);
+          return `${program}: scored first bytes ${scored.length ? scored.join(',') : 'none'}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}; bundled reference ${referenceCount === undefined ? 'instruction count unknown' : `${referenceCount} instructions`}`;
+        })
+        .join('; ')}`
+    : 'coverage: none scored or disproven yet';
   return [
     'Measured-action scoreboard:',
-    pace,
     ...(budgetFacts ? [budgetFacts] : []),
-    allocation,
-    ...(zeroGain ? [zeroGain] : []),
+    volumeText,
     families,
+    coverage,
     preflightText,
   ].join('\n');
 }
@@ -375,7 +384,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns the adaptive breadth-versus-exploit reading.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -408,6 +417,7 @@ export function createMeasuredSubmitExtension(
           (params.transactionFiles !== undefined ? 1 : 0);
         if (sourceCount !== 1)
           throw new Error('provide exactly one of transaction, transactionFile, or transactionFiles');
+        scoreboard.attemptedSubmitCalls += 1;
         const batch = params.transactionFiles !== undefined;
         const sources: Array<{ transaction?: string; transactionFile?: string }> = batch
           ? params.transactionFiles!.map((transactionFile) => ({ transactionFile }))
@@ -459,6 +469,7 @@ export function createMeasuredSubmitExtension(
         };
 
         const processOne = async (source: { transaction?: string; transactionFile?: string }) => {
+          scoreboard.attemptedTransactions += 1;
           if (source.transactionFile !== undefined)
             try {
               validateTransactionFilePath(source.transactionFile);
@@ -555,6 +566,9 @@ export function createMeasuredSubmitExtension(
             }
             completedTransactions.add(transaction);
             const run = await execute.submit(transaction, signal);
+            const submissionExtraction = extractTransactionPairs(transaction);
+            scoreboard.executedTransactions += 1;
+            scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
             const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
             let measured: MeasuredSubmitResult;
             try {
@@ -572,12 +586,9 @@ export function createMeasuredSubmitExtension(
               };
             }
             recordMeasuredSubmission(scoreboard, family, measured);
-            if (measured.ok) {
-              const extraction = extractTransactionPairs(transaction);
-              if (extraction?.complete) {
-                const gained = new Set(measured.newPairs ?? []);
-                for (const pair of extraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
-              }
+            if (measured.ok && submissionExtraction?.complete) {
+              const gained = new Set(measured.newPairs ?? []);
+              for (const pair of submissionExtraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
             }
             publishProgress();
             const expectation =
@@ -621,6 +632,7 @@ export function createMeasuredSubmitExtension(
               : processed.reply,
           );
         }
+        if (results.some((result) => result.executed === true)) scoreboard.executedSubmitCalls += 1;
         const reply = batch ? { results } : results[0]!;
         return {
           content: [
