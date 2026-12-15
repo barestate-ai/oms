@@ -49,6 +49,7 @@ import { startEgressProxy } from './egress.ts';
 import { codexCredential } from './subscription.ts';
 import { createEnv, freshWallet, listenEnv, MAX_SUBMISSIONS, RUN_WALL_MS } from './solbench-harness/service.ts';
 import { renderSection, type RunResult } from './solbench-harness/report.ts';
+import { writeAgentActionLog } from './agent-action-log.ts';
 import { sliceEgressLog, startWorkspaceTrace } from './solbench-harness/trace.ts';
 import {
   prepareWorkspace,
@@ -294,6 +295,7 @@ async function runVendor(
   execFile('docker', ['rm', '-f', name], () => {});
   scrubCredentials(home);
   const stdout = readFileSync(join(logs, 'stdout.txt'), 'utf8');
+  writeAgentActionLog({ harness, source: stdout, outDir: logs });
   const text = stdout + readFileSync(join(logs, 'stderr.txt'), 'utf8');
   const usage = parseCliUsage(harness, stdout);
   // Only the CLI's closing words count: an online agent can print an RPC 429 from its own web calls long before it stops.
@@ -400,6 +402,12 @@ async function runOms(
     dispatches: Array<{ usage: Tokens | null }>;
     transcriptPath?: string | null;
   };
+  if (record.transcriptPath && existsSync(record.transcriptPath)) {
+    mkdirSync(join(runDir, 'logs'), { recursive: true });
+    const transcript = readFileSync(record.transcriptPath, 'utf8');
+    writeFileSync(join(runDir, 'logs', 'oms-transcript.jsonl'), transcript, { mode: 0o600 });
+    writeAgentActionLog({ harness: 'oms', source: transcript, outDir: join(runDir, 'logs') });
+  }
   const sum = (key: keyof Tokens) => record.dispatches.reduce((total, d) => total + (d.usage?.[key] ?? 0), 0);
   // A request the local input cap refused was never sent (not_dispatched); only an uncertain dispatch leaves usage unknown.
   const unknown = record.accounting === 'unknown';
