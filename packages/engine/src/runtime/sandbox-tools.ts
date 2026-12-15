@@ -16,6 +16,7 @@ import {
 import { hostSandbox, runInSandbox, type MountPlan, type SandboxResult } from '@oms/sandbox';
 import { Type, type TSchema } from 'typebox';
 import { dependencyFetchArgv } from './deps-fetch.ts';
+import { shellCommandWithoutHeredocBodies } from '../guards.ts';
 import type { ExecutionBackend, ToolRunSpec } from './execution-backend.ts';
 import type { ClientIo } from './session-types.ts';
 import { CommandLogs, type LogPage } from './command-logs.ts';
@@ -79,12 +80,54 @@ function taskPath(path: string, root: string): string {
 
 const BENCHMARK_SLEEP_UNITS: Record<string, number> = { '': 1, s: 1, m: 60, h: 3600, d: 86_400 };
 
+function shellCommandSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | undefined;
+  let escaped = false;
+  for (const char of command) {
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += char;
+      if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === ';' || char === '&' || char === '|' || char === '\n') {
+      segments.push(current);
+      current = '';
+    } else current += char;
+  }
+  segments.push(current);
+  return segments;
+}
+
 /** Cheap-model benchmark control: pace may delay submissions, but it is never permission to idle away the wall clock. */
 export function assertBenchmarkPaceCommand(command: string): void {
-  const sleep = /(?:^|[;&|\n])\s*sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd]?)(?=\s|$|;|&|\|)/.exec(command);
-  if (!sleep) return;
-  const seconds = Number(sleep[1]) * (BENCHMARK_SLEEP_UNITS[sleep[2]!] ?? 1);
-  if (seconds > 60)
+  let longestSleepChain = 0;
+  let currentSleepChain = 0;
+  for (const segment of shellCommandSegments(shellCommandWithoutHeredocBodies(command))) {
+    const sleep = /^\s*sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd]?)(?=\s|$)/.exec(segment);
+    if (!sleep) {
+      if (segment.trim()) currentSleepChain = 0;
+      continue;
+    }
+    currentSleepChain += Number(sleep[1]) * (BENCHMARK_SLEEP_UNITS[sleep[2]!] ?? 1);
+    longestSleepChain = Math.max(longestSleepChain, currentSleepChain);
+  }
+  if (longestSleepChain > 60)
     throw new Error(
       'Benchmark clock pace is not idle time: use uncapped simulation, construction or analysis instead; one pure sleep command is limited to 60 seconds.',
     );

@@ -130,7 +130,10 @@ test('benchmark bash commands cannot hide one long idle sleep in a command chain
     /not idle time/,
   );
   assert.throws(() => assertBenchmarkPaceCommand('echo waiting && sleep 90 && echo done'), /not idle time/);
+  assert.throws(() => assertBenchmarkPaceCommand('sleep 1; sleep 1620; ./submit-tx --status'), /not idle time/);
+  assert.throws(() => assertBenchmarkPaceCommand('sleep 60; sleep 60'), /not idle time/);
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('sleep 60'));
+  assert.doesNotThrow(() => assertBenchmarkPaceCommand("cat <<'EOF'\nsleep 120\nEOF"));
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('echo start; sleep 2; node probe.mjs'));
   assert.doesNotThrow(() => assertBenchmarkPaceCommand('node probe.mjs'));
 });
