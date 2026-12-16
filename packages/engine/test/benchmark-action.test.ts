@@ -35,7 +35,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
   ok: true,
   signature: 'sig',
   error: null,
-  logs: [],
+  logs: Array.from({ length: 40 }, (_, index) => `execution log ${index}`),
   newPairs: gained,
   score: {
     submissions,
@@ -43,6 +43,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
     strict: undefined as number | undefined,
     programs: new Set(gained.map((pair) => pair.slice(0, pair.lastIndexOf(':')))).size,
     failed: 0,
+    pairs: gained,
   },
   submissionsLeft,
   secondsLeft,
@@ -540,6 +541,21 @@ test('measured_submit_tx submits transactionFiles in order in one call with one 
     'each file is read, simulated and submitted before the next one',
   );
   assert.equal(calls.filter((argv) => argv[0] === './submit-tx').length, 2);
+});
+
+test('measured_submit_tx compacts cumulative score pairs and execution logs in model-facing results', async () => {
+  const { tool } = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=\n', 'built/two.base64': 'BQYHCAk=' });
+  const result = await tool.execute('compact-batch', {
+    transactionFiles: ['built/one.base64', 'built/two.base64'],
+    family: 'system',
+  });
+  const reply = replyJson(result.content[0].text);
+  for (const entry of reply.results) {
+    assert.equal(entry.score.pairs, undefined);
+    assert.equal(entry.score.pairCount, 1);
+    assert.deepEqual(entry.logs, []);
+    assert.equal(entry.logsOmitted, 40);
+  }
 });
 
 test('measured_submit_tx batch returns a non-consuming result for a bad path and still submits later entries', async () => {

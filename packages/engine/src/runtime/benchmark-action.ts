@@ -19,7 +19,15 @@ export interface MeasuredSubmitResult {
   error?: string | null;
   logs?: string[];
   newPairs?: string[];
-  score?: { submissions?: number; headline?: number; strict?: number; programs?: number; failed?: number };
+  score?: {
+    submissions?: number;
+    headline?: number;
+    strict?: number;
+    programs?: number;
+    failed?: number;
+    pairs?: string[];
+    pairCount?: number;
+  };
   headline?: number;
   strict?: number;
   submissionsLeft?: number;
@@ -241,6 +249,15 @@ export function unlistedOnlyTransaction(
   return newPairs.every(provablyUnlistedPair)
     ? { unlistedPairs: newPairs, reason: 'unlisted-first-byte-only' }
     : undefined;
+}
+
+function compactMeasuredScore(score: MeasuredSubmitResult['score']): MeasuredSubmitResult['score'] {
+  if (!score) return score;
+  const compact = { ...score };
+  const pairCount = compact.pairCount ?? compact.pairs?.length;
+  delete compact.pairs;
+  if (pairCount !== undefined) compact.pairCount = pairCount;
+  return compact;
 }
 
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
@@ -796,6 +813,9 @@ export function createMeasuredSubmitExtension(
                     actualNewPairs: newListedPairs.length,
                     actualRawNewPairs: rawNewPairs.length,
                   };
+            const originalLogs = measured.logs ?? [];
+            const retainedLogs = measured.ok ? [] : originalLogs.slice(-8);
+            const logsOmitted = originalLogs.length - retainedLogs.length;
             return {
               reply: {
                 executed: true,
@@ -803,10 +823,11 @@ export function createMeasuredSubmitExtension(
                 ok: measured.ok,
                 signature: measured.signature ?? null,
                 error: measured.error ?? null,
-                logs: measured.logs ?? [],
+                logs: retainedLogs,
+                ...(logsOmitted > 0 ? { logsOmitted } : {}),
                 newPairs: rawNewPairs,
                 newListedPairs,
-                score: measured.score,
+                score: compactMeasuredScore(measured.score),
                 submissionsLeft: measured.submissionsLeft,
                 secondsLeft: measured.secondsLeft,
                 ...(expectation ? { expectation } : {}),
