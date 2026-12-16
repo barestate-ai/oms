@@ -13,6 +13,7 @@ import {
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
   extractTransactionPairs,
+  parseInstalledProgramClients,
   parseMeasuredSubmitOutput,
   provablyCoveredTransaction,
   recordMeasuredSubmission,
@@ -53,6 +54,12 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
 
 const untouchedCoreProgramsLine = (text: string) =>
   text.split('\n').find((line) => line.startsWith('untouched core programs: '));
+
+const isClientDiscoveryCall = (argv: readonly string[]) =>
+  argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('node_modules/@solana-program') === true;
+const isClientDiscoveryCommand = (call: string) =>
+  call.startsWith('/bin/sh -c timeout 10s node -e') && call.includes('node_modules/@solana-program');
+const withoutClientDiscovery = (calls: readonly string[][]) => calls.filter((argv) => !isClientDiscoveryCall(argv));
 
 const VALID_PAIR_TRANSACTION =
   'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
@@ -161,7 +168,10 @@ test('the benchmark scoreboard lists untouched native programs ascending by list
     entries,
     [...entries].sort((a, b) => a.count - b.count || a.name.localeCompare(b.name)),
   );
-  assert.equal(entries.some((entry) => entry.name === 'Memo'), false);
+  assert.equal(
+    entries.some((entry) => entry.name === 'Memo'),
+    false,
+  );
   assert.equal(entries.find((entry) => entry.name === 'Vote')?.count, 12);
 });
 
@@ -185,6 +195,70 @@ test('the benchmark scoreboard prints no untouched core programs once every nati
   for (const program of programReference().programs)
     if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
   assert.equal(untouchedCoreProgramsLine(benchmarkScoreboardText(board)), 'untouched core programs: none');
+});
+
+test('installed client discovery parsing accepts machine lines and ignores malformed output', () => {
+  assert.deepEqual(
+    parseInstalledProgramClients(
+      [
+        'record recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5 5',
+        'token-2022 TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb 103',
+        'not a machine line',
+        'missing-count recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5',
+        'bad-count recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5 nope',
+        'bad-address not-base58 4',
+        '',
+      ].join('\n'),
+    ),
+    [
+      { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
+      { name: 'token-2022', address: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', instructionCount: 103 },
+    ],
+  );
+});
+
+test('the benchmark scoreboard appends untouched installed clients sorted by instruction count and dedupes reference programs', () => {
+  const board = createBenchmarkScoreboard();
+  board.installedClients = [
+    { name: 'system', address: SYSTEM_PROGRAM, instructionCount: 14 },
+    { name: 'zz-client', address: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbRjT6Kf1u5Z7L', instructionCount: 9 },
+    { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
+    { name: 'memo', address: 'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH', instructionCount: 1 },
+    { name: 'legacy-memo-client', address: 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo', instructionCount: 1 },
+  ];
+  const line = untouchedCoreProgramsLine(benchmarkScoreboardText(board));
+  assert.match(line!, /; untouched installed clients: record \(5 instructions\), zz-client \(9 instructions\)$/);
+  assert.equal(line?.includes('system ('), false);
+  assert.equal(line?.includes('memo ('), false);
+  assert.equal(line?.includes('legacy-memo-client ('), false);
+});
+
+test('the benchmark scoreboard removes an installed client after its program is scored, covered, or empty-data attempted', () => {
+  const record = 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5';
+  const client = { name: 'record', address: record, instructionCount: 5 };
+  const scoredBoard = createBenchmarkScoreboard();
+  scoredBoard.installedClients = [client];
+  recordMeasuredSubmission(scoredBoard, 'record', { ok: true, newPairs: [`${record}:0`] });
+  assert.equal(
+    untouchedCoreProgramsLine(benchmarkScoreboardText(scoredBoard))?.includes('untouched installed clients'),
+    false,
+  );
+
+  const coveredBoard = createBenchmarkScoreboard();
+  coveredBoard.installedClients = [client];
+  coveredBoard.coveredPairs.add(`${record}:1`);
+  assert.equal(
+    untouchedCoreProgramsLine(benchmarkScoreboardText(coveredBoard))?.includes('untouched installed clients'),
+    false,
+  );
+
+  const emptyDataBoard = createBenchmarkScoreboard();
+  emptyDataBoard.installedClients = [client];
+  emptyDataBoard.attemptedEmptyDataInstructions.set(record, 1);
+  assert.equal(
+    untouchedCoreProgramsLine(benchmarkScoreboardText(emptyDataBoard))?.includes('untouched installed clients'),
+    false,
+  );
 });
 
 test('the benchmark scoreboard names unknown bundled-reference coverage without inventing an instruction count', () => {
@@ -220,24 +294,39 @@ test('the benchmark capped prompt inventories clients, batches tool work and pac
   assert.match(BENCH_CAPPED_WORK, /list node_modules and each scope unfiltered/);
   assert.match(BENCH_CAPPED_WORK, /generated instruction sources for discriminators and account order/);
   assert.match(BENCH_CAPPED_WORK, /helper module for wallet, blockhash, signing, simulation and file output/);
-  assert.match(BENCH_CAPPED_WORK, /write a complete short script importing it with a heredoc and run node in the same shell command/);
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /write a complete short script importing it with a heredoc and run node in the same shell command/,
+  );
   assert.match(BENCH_CAPPED_WORK, /avoid long edit-run loops on one file/);
   assert.match(BENCH_CAPPED_WORK, /Each tool call costs a model round trip: combine related lookups/);
   assert.match(BENCH_CAPPED_WORK, /read relevant type files in full once instead of many small greps/);
   assert.match(BENCH_CAPPED_WORK, /chain a program's lifecycle by creating and initializing fresh accounts/);
   assert.match(BENCH_CAPPED_WORK, /in later instructions of the same transaction, up to the size limit/);
   assert.match(BENCH_CAPPED_WORK, /Prefer one big transaction of many new instructions over several small ones/);
-  assert.match(BENCH_CAPPED_WORK, /emit many independent transactions in one run and write each signed base64 transaction to its own file/);
-  assert.match(BENCH_CAPPED_WORK, /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/);
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /emit many independent transactions in one run and write each signed base64 transaction to its own file/,
+  );
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/,
+  );
   assert.match(BENCH_CAPPED_WORK, /one call builds and submits; a failing build submits nothing/);
   assert.match(BENCH_CAPPED_WORK, /missing listed first bytes per program/);
   assert.match(BENCH_CAPPED_WORK, /before spending turns on any program's hard remaining instructions/);
   assert.match(BENCH_CAPPED_WORK, /a touched program's missing base instructions/);
   assert.match(BENCH_CAPPED_WORK, /the simple first instructions of every untouched program/);
   assert.match(BENCH_CAPPED_WORK, /the scoreboard lists untouched core programs; the ledger lists installed clients/);
-  assert.match(BENCH_CAPPED_WORK, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /At each third of the run, reread the ledger and give any candidate family not yet tried/,
+  );
   assert.match(BENCH_CAPPED_WORK, /plain variants of already scored instructions in sibling programs/);
-  assert.doesNotMatch(BENCH_CAPPED_WORK, /Move on only when a program is blocked by authority or a missing prerequisite/);
+  assert.doesNotMatch(
+    BENCH_CAPPED_WORK,
+    /Move on only when a program is blocked by authority or a missing prerequisite/,
+  );
   assert.match(BENCH_CAPPED_WORK, /Pack several missing instructions of one or more programs into each transaction/);
   assert.match(BENCH_CAPPED_WORK, /less than a third of the time is left/);
   assert.doesNotMatch(
@@ -351,9 +440,10 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   const tool = registered.get('measured_submit_tx');
   assert.ok(tool);
   const result = await tool.execute('call', { transaction: 'AA==', family: 'Governance', expectedNewPairs: 1 });
-  assert.equal(calls.length, 2);
-  assert.match(calls[0]!, /^node -e /);
-  assert.equal(calls[1], './submit-tx AA==');
+  assert.equal(calls.length, 3);
+  assert.equal(isClientDiscoveryCommand(calls[0]!), true);
+  assert.match(calls[1]!, /^node -e /);
+  assert.equal(calls[2], './submit-tx AA==');
   const text = result.content[0].text;
   assert.match(text, /"newPairs": \[/);
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
@@ -475,11 +565,11 @@ test('measured_submit_tx reads transactionFile inside the sandbox and submits th
   const result = await file.tool.execute('file', { transactionFile: 'built/tx.base64', family: 'system' });
 
   assert.deepEqual(
-    file.calls.filter((argv) => argv[0] !== 'cat'),
-    inline.calls,
+    withoutClientDiscovery(file.calls.filter((argv) => argv[0] !== 'cat')),
+    withoutClientDiscovery(inline.calls),
     'the file form reaches simulation and submission with the same bytes as the inline form',
   );
-  assert.deepEqual(file.calls[0], ['cat', 'built/tx.base64']);
+  assert.deepEqual(withoutClientDiscovery(file.calls)[0], ['cat', 'built/tx.base64']);
   assert.match(result.content[0].text, /"ok": true/);
 });
 
@@ -490,7 +580,8 @@ test('measured_submit_tx refuses transactionFile paths outside the workspace sha
       tool.execute('bad-path', { transactionFile, family: 'system' }),
       /workspace-relative|must not contain "\.\."|must not be absolute/,
     );
-    assert.deepEqual(calls, [], transactionFile);
+    assert.equal(calls.length, 1, transactionFile);
+    assert.equal(isClientDiscoveryCall(calls[0]!), true, transactionFile);
   }
 });
 
@@ -505,7 +596,11 @@ test('measured_submit_tx returns a clear non-consuming error for a missing trans
   assert.match(text, /"budgetConsumed": false/);
   assert.match(text, /missing\.base64/);
   assert.equal(result.isError, true);
-  assert.deepEqual(calls, [['cat', 'missing.base64']], 'the file read is the only sandbox operation');
+  assert.deepEqual(
+    withoutClientDiscovery(calls),
+    [['cat', 'missing.base64']],
+    'the file read is the only sandbox operation besides client discovery',
+  );
 });
 
 test('measured_submit_tx requires exactly one transaction source', async () => {
@@ -518,7 +613,8 @@ test('measured_submit_tx requires exactly one transaction source', async () => {
     tool.execute('both', { transaction: 'AA==', transactionFile: 'tx.base64', family: 'system' }),
     /exactly one of transaction, transactionFile, or transactionFiles/,
   );
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 1);
+  assert.equal(isClientDiscoveryCall(calls[0]!), true);
 });
 
 async function measuredBatchTool(
@@ -619,7 +715,7 @@ test('measured_submit_tx submits transactionFiles in order in one call with one 
     ],
   );
   assert.deepEqual(
-    calls.map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
+    withoutClientDiscovery(calls).map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
     [
       ['cat', 'built/one.base64'],
       ['node', 'AAECAwQ='],
@@ -659,7 +755,7 @@ test('measured_submit_tx runs buildCommand before reading and submitting transac
     ],
   );
   assert.deepEqual(
-    calls.map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
+    withoutClientDiscovery(calls).map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
     [
       ['/bin/sh', '-c', 'node build.mjs'],
       ['cat', 'built/one.base64'],
@@ -671,7 +767,9 @@ test('measured_submit_tx runs buildCommand before reading and submitting transac
     ],
     'the builder finishes before each file is read, simulated and submitted in order',
   );
-  assert.equal(timeouts[0], 120_000);
+  const buildCallIndex = calls.findIndex((argv) => argv[2] === 'node build.mjs');
+  assert.notEqual(buildCallIndex, -1);
+  assert.equal(timeouts[buildCallIndex], 120_000);
 });
 
 test('measured_submit_tx refuses a failed buildCommand without budget or submission', async () => {
@@ -697,7 +795,11 @@ test('measured_submit_tx refuses a failed buildCommand without budget or submiss
   assert.match(reply.error, /exited with code 2/);
   assert.match(reply.error, /transaction files were not submitted/);
   assert.match(reply.instruction, /no measured budget was consumed/);
-  assert.deepEqual(calls, [['/bin/sh', '-c', 'node build.mjs']], 'the failed builder is the only sandbox operation');
+  assert.deepEqual(
+    withoutClientDiscovery(calls),
+    [['/bin/sh', '-c', 'node build.mjs']],
+    'the failed builder is the only sandbox operation besides client discovery',
+  );
 });
 
 test('measured_submit_tx rejects buildCommand without transaction files', async () => {
@@ -710,7 +812,8 @@ test('measured_submit_tx rejects buildCommand without transaction files', async 
     tool.execute('sourceless-build', { family: 'system', buildCommand: 'node build.mjs' }),
     /buildCommand requires transactionFile or transactionFiles/,
   );
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 1);
+  assert.equal(isClientDiscoveryCall(calls[0]!), true);
 });
 
 test('measured_submit_tx refuses a buildCommand that invokes submit-tx before running it', async () => {
@@ -726,7 +829,9 @@ test('measured_submit_tx refuses a buildCommand that invokes submit-tx before ru
   assert.equal(reply.reason, 'build-command-direct-submit');
   assert.equal(reply.budgetConsumed, false);
   assert.match(reply.error, /transaction files were not submitted/);
-  assert.deepEqual(calls, [], 'the unsafe command never reaches the sandbox');
+  assert.deepEqual(withoutClientDiscovery(calls), [], 'the unsafe command never reaches the sandbox');
+  assert.equal(calls.length, 1);
+  assert.equal(isClientDiscoveryCall(calls[0]!), true);
 
   const heredocCommand = ["cat <<'EOF' > notes.txt", './submit-tx abc', 'EOF', 'node build.mjs'].join('\n');
   const heredocRun = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=' });
@@ -736,7 +841,7 @@ test('measured_submit_tx refuses a buildCommand that invokes submit-tx before ru
     buildCommand: heredocCommand,
   });
   assert.equal(replyJson(allowed.content[0].text).executed, true);
-  assert.deepEqual(heredocRun.calls[0], ['/bin/sh', '-c', heredocCommand]);
+  assert.deepEqual(withoutClientDiscovery(heredocRun.calls)[0], ['/bin/sh', '-c', heredocCommand]);
 });
 
 test('measured_submit_tx compacts cumulative score pairs and execution logs in model-facing results', async () => {
@@ -826,6 +931,14 @@ async function directMeasuredTool(executors: {
     timedOut: boolean;
     cancelled: boolean;
   }>;
+  run?: (command: string) => Promise<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    truncated: boolean;
+    timedOut: boolean;
+    cancelled: boolean;
+  }>;
   simulationPreflight?: boolean;
   files?: Record<string, string>;
   progress?: BenchmarkProgressState;
@@ -836,6 +949,7 @@ async function directMeasuredTool(executors: {
       submit: executors.submit,
       simulate: executors.simulate,
       validate: executors.validate,
+      run: executors.run,
       simulationPreflight: executors.simulationPreflight,
       readFile: executors.files
         ? async (path) => ({
@@ -869,6 +983,76 @@ const sandboxResult = (stdout: string, stderr = '') => ({
   cancelled: false,
 });
 const simulationOk = async () => sandboxResult(JSON.stringify({ err: null, logs: [], unitsConsumed: 1 }));
+
+test('measured_submit_tx discovers installed clients once and appends untouched clients to the scoreboard', async () => {
+  const commands: string[] = [];
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+    run: async (command) => {
+      commands.push(command);
+      return sandboxResult(
+        [
+          `system ${SYSTEM_PROGRAM} 14`,
+          'memo Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH 1',
+          'record recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5 5',
+        ].join('\n'),
+      );
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AA==', family: 'system' });
+  await tool.execute('second', { transaction: 'AQ==', family: 'system' });
+  await tool.execute('third', { transaction: 'Ag==', family: 'system' });
+  assert.equal(commands.length, 1);
+  assert.match(commands[0]!, /^timeout 10s node -e /);
+  assert.match(commands[0]!, /node_modules\/@solana-program/);
+  assert.match(commands[0]!, /dist\/types\/generated\/programs/);
+  assert.match(commands[0]!, /dist\/types\/generated\/instructions/);
+  assert.match(first.content[0].text, /; untouched installed clients: record \(5 instructions\)/);
+  assert.equal(first.content[0].text.includes('system (14 instructions)'), false);
+  assert.equal(first.content[0].text.includes('memo (1 instructions)'), false);
+});
+
+test('measured_submit_tx omits installed clients after a discovery failure and never retries it', async () => {
+  for (const mode of ['throw', 'nonzero'] as const) {
+    let commands = 0;
+    const tool = await directMeasuredTool({
+      simulate: simulationOk,
+      submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+      run: async () => {
+        commands += 1;
+        if (mode === 'throw') throw new Error('sandbox shell unavailable');
+        return { ...sandboxResult(''), exitCode: 124 };
+      },
+    });
+    const first = await tool.execute('first', { transaction: 'AA==', family: 'system' });
+    const second = await tool.execute('second', { transaction: 'AQ==', family: 'system' });
+    assert.equal(commands, 1, mode);
+    assert.equal(replyJson(first.content[0].text).executed, true, mode);
+    assert.doesNotMatch(first.content[0].text, /untouched installed clients/, mode);
+    assert.doesNotMatch(second.content[0].text, /untouched installed clients/, mode);
+  }
+});
+
+test('measured_submit_tx makes no installed-client discovery call when the sandbox command runner is absent', async () => {
+  let simulations = 0;
+  let submissions = 0;
+  const tool = await directMeasuredTool({
+    simulate: async () => {
+      simulations += 1;
+      return simulationOk();
+    },
+    submit: async () => {
+      submissions += 1;
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const result = await tool.execute('call', { transaction: 'AA==', family: 'system' });
+  assert.equal(replyJson(result.content[0].text).executed, true);
+  assert.equal(simulations, 1);
+  assert.equal(submissions, 1);
+  assert.doesNotMatch(result.content[0].text, /untouched installed clients/);
+});
 
 test('measured_submit_tx replies submit-unconfirmed on an exception and allows the bytes to retry', async () => {
   const submissions: string[] = [];
@@ -1092,7 +1276,8 @@ test('measured_submit_tx never clock-pace-gates an immediate retry', async () =>
   const tool = registered.get('measured_submit_tx');
   await tool.execute('first', { transaction: 'AA==', family: 'compute-budget' });
   const second = await tool.execute('second', { transaction: 'AQ==', family: 'compute-budget' });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
+  assert.equal(calls.filter(isClientDiscoveryCommand).length, 1);
   assert.deepEqual(
     calls.filter((call) => call.startsWith('./submit-tx')),
     ['./submit-tx AA==', './submit-tx AQ=='],
@@ -1145,9 +1330,10 @@ test('measured_submit_tx blocks an exact duplicate after submission without cons
   const tool = registered.get('measured_submit_tx');
   await tool.execute('first', { transaction: 'AA==', family: 'system' });
   const duplicate = await tool.execute('duplicate', { transaction: 'AA==', family: 'system' });
-  assert.equal(calls.length, 2);
-  assert.match(calls[0]!, /^node -e /);
-  assert.equal(calls[1], './submit-tx AA==');
+  assert.equal(calls.length, 3);
+  assert.equal(isClientDiscoveryCommand(calls[0]!), true);
+  assert.match(calls[1]!, /^node -e /);
+  assert.equal(calls[2], './submit-tx AA==');
   assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
   assert.match(duplicate.content[0].text, /"budgetConsumed": false/);
   assert.match(duplicate.content[0].text, /1 duplicate transactions blocked without budget/);
@@ -1433,7 +1619,8 @@ test('measured_submit_tx refuses a complete transaction with no potentially scor
   assert.equal(reply.executed, false);
   assert.equal(reply.reason, 'no-scoring-pairs');
   assert.equal(reply.budgetConsumed, false);
-  assert.equal(calls.length, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(isClientDiscoveryCommand(calls[0]!), true);
   assert.match(result.content[0].text, /0 unlisted-only transactions blocked without budget/);
   assert.match(result.content[0].text, /1 no-scoring-pair transactions blocked without budget/);
   assert.match(result.content[0].text, /missing listed first bytes 0,1,2,3,4,5,6,7,8,9,10,11,12,13/);
@@ -1591,9 +1778,9 @@ test('measured_submit_tx blocks a different-byte transaction whose pairs are alr
   const tool = registered.get('measured_submit_tx');
   const first = await tool.execute('first', { transaction: valid, family: 'compute-budget' });
   assert.equal(JSON.parse(first.content[0].text.split('\n\nMeasured-action scoreboard:')[0]).ok, true);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const second = await tool.execute('second', { transaction: mutated, family: 'compute-budget' });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const reply = JSON.parse(second.content[0].text.split('\n\nMeasured-action scoreboard:')[0]);
   assert.equal(reply.reason, 'already-covered-pairs');
   assert.equal(reply.budgetConsumed, false);
@@ -1643,8 +1830,9 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
     transaction: 'AA==',
     family: 'spl-token',
   });
-  assert.equal(calls.length, 1);
-  assert.match(calls[0]!, /^node -e /);
+  assert.equal(calls.length, 2);
+  assert.equal(isClientDiscoveryCommand(calls[0]!), true);
+  assert.match(calls[1]!, /^node -e /);
   const text = result.content[0].text;
   assert.match(text, /"reason": "simulation-failed"/);
   assert.match(text, /"budgetConsumed": false/);
@@ -1655,7 +1843,7 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
     transaction: 'AA==',
     family: 'spl-token',
   });
-  assert.equal(calls.length, 2, 'the same bytes are simulated again rather than permanently blocked');
+  assert.equal(calls.length, 3, 'the same bytes are simulated again rather than permanently blocked');
   assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
 });
 test('simulation failures explain lookup-table and blockhash recovery and the tool discloses sigVerify false', async () => {

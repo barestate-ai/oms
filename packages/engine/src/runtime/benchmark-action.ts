@@ -46,6 +46,12 @@ interface FamilyScore {
   programs: Set<string>;
 }
 
+export interface InstalledProgramClient {
+  name: string;
+  address: string;
+  instructionCount: number;
+}
+
 export interface BenchmarkScoreboard {
   startedMs: number;
   totalActions?: number;
@@ -70,6 +76,7 @@ export interface BenchmarkScoreboard {
   budgetReadMs?: number;
   lastSubmissionMs?: number;
   families: Map<string, FamilyScore>;
+  installedClients?: InstalledProgramClient[];
 }
 
 export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScoreboard => ({
@@ -104,6 +111,20 @@ const MEMO_PROGRAM_IDS = new Set([
   'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
   'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
 ]);
+
+const INSTALLED_PROGRAM_CLIENT_DISCOVERY_COMMAND = `timeout 10s node -e 'const fs=require("fs"),path=require("path");const root="node_modules/@solana-program";const addressMatch=(text,name)=>{const wanted=name.replace(/-/g,"_").toUpperCase()+"_PROGRAM_ADDRESS";const matches=[];for(const match of text.matchAll(/export declare const ([A-Z0-9_]+)_PROGRAM_ADDRESS: Address<"([1-9A-HJ-NP-Za-km-z]{32,44})">/g))matches.push({constant:match[1]+"_PROGRAM_ADDRESS",address:match[2]});return (matches.find((match)=>match.constant===wanted) ?? (matches.length===1?matches[0]:undefined))?.address};try{for(const name of fs.readdirSync(root).sort()){try{const dir=path.join(root,name);if(!fs.statSync(dir).isDirectory())continue;const programsDir=path.join(dir,"dist/types/generated/programs");const text=fs.readdirSync(programsDir).filter((file)=>file.endsWith(".d.ts")&&file!=="index.d.ts").sort().map((file)=>fs.readFileSync(path.join(programsDir,file),"utf8")).join("");const address=addressMatch(text,name);if(!address)continue;const instructionsDir=path.join(dir,"dist/types/generated/instructions");let count=0;try{count=fs.readdirSync(instructionsDir).filter((file)=>file.endsWith(".d.ts")&&file!=="index.d.ts").length}catch{}console.log(name+" "+address+" "+count)}catch{}}}catch{}'`;
+
+export function parseInstalledProgramClients(output: string): InstalledProgramClient[] {
+  const clients: InstalledProgramClient[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^([a-z0-9][a-z0-9._-]{0,63}) ([1-9A-HJ-NP-Za-km-z]{32,44}) ([0-9]+)$/.exec(line);
+    if (!match) continue;
+    const instructionCount = Number(match[3]);
+    if (!Number.isSafeInteger(instructionCount)) continue;
+    clients.push({ name: match[1]!, address: match[2]!, instructionCount });
+  }
+  return clients;
+}
 
 const referenceProgramById = (programId: string) =>
   programReference().programs.find((program) => program.id === programId);
@@ -504,7 +525,19 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
       (a, b) => referenceListedInstructionCount(a) - referenceListedInstructionCount(b) || a.name.localeCompare(b.name),
     )
     .map((program) => `${program.name} (${referenceListedInstructionCount(program)} listed)`);
-  const untouchedCoreText = `untouched core programs: ${untouchedCore.length ? untouchedCore.join(', ') : 'none'}`;
+  const untouchedInstalledClients = (scoreboard.installedClients ?? [])
+    .filter(
+      (client) =>
+        client.name !== 'memo' &&
+        !MEMO_PROGRAM_IDS.has(client.address) &&
+        !isReferencedProgramId(client.address) &&
+        !programs.has(client.address),
+    )
+    .sort((a, b) => a.instructionCount - b.instructionCount || a.name.localeCompare(b.name))
+    .map((client) => `${client.name} (${client.instructionCount} instructions)`);
+  const untouchedCoreText = `untouched core programs: ${untouchedCore.length ? untouchedCore.join(', ') : 'none'}${
+    untouchedInstalledClients.length ? `; untouched installed clients: ${untouchedInstalledClients.join(', ')}` : ''
+  }`;
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
   return [
@@ -590,6 +623,20 @@ export function createMeasuredSubmitExtension(
   };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
+  let installedClientDiscovery: Promise<void> | undefined;
+  const discoverInstalledClients = (signal?: AbortSignal) => {
+    installedClientDiscovery ??= (async () => {
+      if (!execute.run) return;
+      try {
+        const discovery = await execute.run(INSTALLED_PROGRAM_CLIENT_DISCOVERY_COMMAND, signal);
+        if (discovery.exitCode === 0 && !discovery.timedOut && !discovery.cancelled)
+          scoreboard.installedClients = parseInstalledProgramClients(discovery.stdout);
+      } catch {
+        scoreboard.installedClients = [];
+      }
+    })();
+    return installedClientDiscovery;
+  };
   return (pi) => {
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
@@ -641,6 +688,7 @@ export function createMeasuredSubmitExtension(
         ),
       }),
       async execute(_id, params, signal) {
+        await discoverInstalledClients(signal);
         const normalizeFamily = (value: unknown): string => {
           if (typeof value !== 'string')
             throw new Error('family is required on the call or on every transactionFiles object');
