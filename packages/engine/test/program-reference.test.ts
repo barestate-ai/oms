@@ -110,6 +110,19 @@ test('count-byte and listed-instruction metadata classify scoring first bytes ge
     false,
     'removed Vote entries are not live instructions',
   );
+  assert.equal(
+    isListedInstructionFirstByte('5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx', 16),
+    true,
+    'camel-case RemoveDisablePoolAuthority is live, not a removed legacy entry',
+  );
+  const governance = 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw';
+  for (const byte of [5, 8, 17, 18, 20]) {
+    assert.equal(
+      isListedInstructionFirstByte(governance, byte),
+      true,
+      `legacy governance byte ${byte} remains potentially executable and scoreable`,
+    );
+  }
   assert.ok(
     referenceInstructionFirstByteCount('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')! <
       program('Token-2022').instructions.length,

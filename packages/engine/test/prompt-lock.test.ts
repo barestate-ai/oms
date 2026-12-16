@@ -29,17 +29,17 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
   },
   system_plain: {
     bytes: 25333,
-    sha256: '2630860b07876d584baca80f403a37f6271a4525d346c613302871dae201eb0c',
+    sha256: 'e653e02363de2f546e06f17a78639ed3efdf6028952e3601a7a006a6f423d0e2',
     text: () => omsSystemPrompt('/work', 'ok'),
   },
   system_bench: {
     bytes: 25095,
-    sha256: 'b20abd57712303a3e31c35026921551ea33862053c92e135915b48cc2128f0b7',
+    sha256: '835644cef1d55a1d9064cb7cf368520385caf109804e2d15c40c333c56847848',
     text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
   },
   system_tail: {
     bytes: 25360,
-    sha256: 'b0d81edc0b5accbf7d73d5c875e8739ca4cee3e8feb29bafb1b83eb0ecfc3362',
+    sha256: '162fbd1e4b2f67cb6b772249ba3dd0be4029b4df4e9d383410e15272f6a116ae',
     text: () => omsSystemPrompt('/repo/task', 'toolchain: anchor 0.32.1', '\nTAIL'),
   },
   hint_on: {
@@ -79,7 +79,7 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
   },
   program_index: {
     bytes: 17045,
-    sha256: 'eea749e10c2b87ca7d072cbb4661538e8317e0052320bbef42dc55363fef219a',
+    sha256: 'c7f165ec4cf08311ef158e574c3a01e1b8fa453144669fe678dbd0e84446e478',
     text: () => programReferenceIndex(),
   },
 };

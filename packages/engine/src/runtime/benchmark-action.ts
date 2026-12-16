@@ -41,6 +41,7 @@ export interface BenchmarkScoreboard {
   actionsUsed: number;
   simulationFailures: number;
   unlistedPairBlocks: number;
+  noScoringPairBlocks: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
   coveredPairs: Set<string>;
@@ -64,6 +65,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   actionsUsed: 0,
   simulationFailures: 0,
   unlistedPairBlocks: 0,
+  noScoringPairBlocks: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
   coveredPairs: new Set(),
@@ -339,7 +341,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     submissionsLeft !== undefined || secondsLeft !== undefined
       ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
       : undefined;
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.unlistedPairBlocks} unlisted-only transactions blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.unlistedPairBlocks} unlisted-only transactions blocked without budget; ${scoreboard.noScoringPairBlocks} no-scoring-pair transactions blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const instructionsPerExecuted = scoreboard.executedTransactions
     ? rounded(scoreboard.executedInstructions / scoreboard.executedTransactions).toFixed(1)
     : 'unknown';
@@ -642,7 +644,8 @@ export function createMeasuredSubmitExtension(
           }
           const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction);
           if (unlistedOnly) {
-            scoreboard.unlistedPairBlocks += 1;
+            if (unlistedOnly.reason === 'no-scoring-pairs') scoreboard.noScoringPairBlocks += 1;
+            else scoreboard.unlistedPairBlocks += 1;
             return {
               reply: {
                 executed: false,

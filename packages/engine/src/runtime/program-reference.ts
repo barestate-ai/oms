@@ -42,7 +42,9 @@ const ADMIN_OPERATION =
 /** Setup instructions are shown first (the SETUP_NAME_LIMIT shortest, which are the plain forms) so a capped list never hides how to create the program's accounts. */
 const SETUP_OPERATION = /^(?:initialize|init|create|new)(?:_|$)/i;
 const SETUP_NAME_LIMIT = 4;
-const RETIRED = /^(?:removed|legacy|deprecated)/i;
+const RETIRED = /^(?:removed(?:_|$)|legacy(?:\d|_|$)|deprecated(?:_|$)|Deprecated[A-Z])/;
+/** Only entries explicitly marked removed are proof that a byte cannot execute; legacy and deprecated labels are version hints, not execution proof. */
+const REMOVED = /^removed(?:_|$)/;
 
 const rankOf = (name: string): number =>
   USER_OPERATION.test(name) && !ADMIN_OPERATION.test(name) ? 2 : ADMIN_OPERATION.test(name) ? 0 : 1;
@@ -148,7 +150,7 @@ export function listedInstructionNamesForFirstByte(
   if (!program || program.style === 'count' || program.style === 'none' || !Number.isInteger(firstByte)) return [];
   const hex = firstByte.toString(16).padStart(2, '0');
   return program.instructions
-    .filter((instruction) => !RETIRED.test(instruction.name) && instruction.discriminator.startsWith(hex))
+    .filter((instruction) => !REMOVED.test(instruction.name) && instruction.discriminator.startsWith(hex))
     .map((instruction) => instruction.name);
 }
 
@@ -173,7 +175,7 @@ export function referenceInstructionFirstByteCount(
 ): number | undefined {
   const program = data.programs.find((entry) => entry.id === programId);
   if (!program) return undefined;
-  const live = program.instructions.filter((instruction) => !RETIRED.test(instruction.name));
+  const live = program.instructions.filter((instruction) => !REMOVED.test(instruction.name));
   const bytes = new Set(
     live.flatMap((instruction) => {
       const hex = instruction.discriminator.slice(0, 2);

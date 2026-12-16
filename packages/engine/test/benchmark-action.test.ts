@@ -1098,6 +1098,19 @@ async function measuredToolForTransaction(measured: unknown) {
   return { tool: registered.get('measured_submit_tx'), calls };
 }
 
+test('measured_submit_tx treats legacy instructions as potentially valid rather than proven filler', async () => {
+  const governance = 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw';
+  const pair = `${governance}:8`;
+  const measured = submitResult(1, 49, 1700, [pair]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([{ program: governance, data: [8] }]);
+  const result = await tool.execute('legacy-governance', { transaction, family: 'governance', expectedNewPairs: 1 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true, reply.instruction);
+  assert.deepEqual(reply.newListedPairs, [pair]);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+});
+
 test('measured_submit_tx refuses a Config-only count-byte transaction without budget before simulation', async () => {
   const pair = `${CONFIG_PROGRAM}:3`;
   const measured = submitResult(1, 49, 1700, [pair]);
@@ -1155,6 +1168,27 @@ test('measured_submit_tx allows an unreferenced deployment program instead of tr
   assert.match(result.content[0].text, /unclassified first bytes 2/);
 });
 
+test('measured_submit_tx allows lookup-table transactions whose instructions cannot be statically resolved', async () => {
+  const measured = submitResult(1, 49, 1700, [`${CONFIG_PROGRAM}:3`]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.alloc(64),
+    Buffer.from([0x80, 1, 0, 0, 1]),
+    Buffer.alloc(32),
+    Buffer.alloc(32),
+    Buffer.from([1, 1, 0, 1, 7]),
+    Buffer.from([1]),
+    Buffer.alloc(32),
+    Buffer.from([0, 0]),
+  ]).toString('base64');
+  assert.equal(extractTransactionPairs(transaction)?.complete, false);
+  const result = await tool.execute('alt-unresolved', { transaction, family: 'alt', expectedNewPairs: 1 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true, reply.instruction);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+});
+
 test('measured_submit_tx refuses a complete transaction with no potentially scoring instruction bytes', async () => {
   const measured = submitResult(1, 49, 1700, []);
   const { tool, calls } = await measuredToolForTransaction(measured);
@@ -1171,6 +1205,8 @@ test('measured_submit_tx refuses a complete transaction with no potentially scor
   assert.equal(reply.reason, 'no-scoring-pairs');
   assert.equal(reply.budgetConsumed, false);
   assert.equal(calls.length, 0);
+  assert.match(result.content[0].text, /0 unlisted-only transactions blocked without budget/);
+  assert.match(result.content[0].text, /1 no-scoring-pair transactions blocked without budget/);
 });
 
 test('the benchmark scoreboard counts colliding first-byte instruction groups once and separates unclassified programs', () => {
