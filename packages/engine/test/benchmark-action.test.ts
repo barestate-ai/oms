@@ -690,6 +690,32 @@ test('measured_submit_tx replies submit-unconfirmed when submit-tx times out wit
   assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the timed-out bytes were not blocked as a duplicate');
 });
 
+test('measured_submit_tx treats unparseable submit output as unconfirmed and does not count execution', async () => {
+  const submissions: string[] = [];
+  let malformed = true;
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return malformed
+        ? sandboxResult('not measurable json')
+        : sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AAECAwQ=', family: 'system' });
+  const firstReply = replyJson(first.content[0].text);
+  assert.equal(firstReply.reason, 'submit-unconfirmed');
+  assert.equal(firstReply.executed, false);
+  assert.equal(firstReply.budgetConsumed, 'unknown');
+  assert.equal(first.isError, true);
+  assert.match(first.content[0].text, /transaction entries: 0\/1 executed/);
+
+  malformed = false;
+  const second = await tool.execute('second', { transaction: 'AAECAwQ=', family: 'system' });
+  assert.equal(replyJson(second.content[0].text).executed, true);
+  assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the unconfirmed bytes were not blocked as a duplicate');
+});
+
 test('measured_submit_tx re-simulates bytes after a failed simulation instead of blocking them permanently', async () => {
   const simulationResults = [
     { err: { InstructionError: [0, 'MissingAccount'] }, logs: ['prerequisite missing'], unitsConsumed: 1 },
@@ -1194,6 +1220,18 @@ test('simulate_tx simulates exact inline or file bytes without submitting or cou
   assert.deepEqual(simulated, ['AA==', 'AAECAwQ=']);
   assert.deepEqual(submitted, []);
   assert.doesNotMatch(file.content[0].text, /Measured-action scoreboard/);
+});
+
+test('simulate_tx gives the fresh-blockhash retry guidance for lookup-table or blockhash failures', async () => {
+  const tools = await directBenchmarkTools({
+    simulate: async () =>
+      sandboxResult(JSON.stringify({ err: 'BlockhashNotFound', logs: ['blockhash not found'], unitsConsumed: 1 })),
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+  });
+  const result = await tools.get(SIMULATE_TX_TOOL).execute('simulate', { transaction: 'AAECAwQ=' });
+  const reply = JSON.parse(result.content[0].text);
+  assert.equal(reply.passed, false);
+  assert.match(reply.instruction, /wait a few seconds, then rebuild with a fresh blockhash/);
 });
 
 test('measured_submit_tx requires one successful exact-byte simulate_tx pass first', async () => {

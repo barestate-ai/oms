@@ -15,6 +15,11 @@ import {
 } from '../src/runtime/context-trim.ts';
 import { createHarnessFixture } from '../test-support/runtime-fixture.ts';
 import { createHarnessSession, type HarnessSession } from '../src/runtime/session.ts';
+import { createSessionHooks } from '../src/runtime/session-hooks.ts';
+import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
+import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
+import type { SessionTools } from '../src/runtime/session-tools.ts';
+import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
 
 const CAP = 131_072;
 const CAP_TOKENS = Math.ceil(CAP / BYTES_PER_TOKEN);
@@ -431,6 +436,22 @@ test('append-only cap pressure stubs oldest tool results in forward-only blocks'
     first.slice(0, 1 + firstStubs * 2),
     'advancing the watermark never rewrites messages before it',
   );
+});
+
+test('benchmark append-only trimming reserves extra provider payload headroom beyond the standard fixed overhead', () => {
+  const hooksFor = (cappedWorkRules: 'standard' | 'benchmark') =>
+    createSessionHooks(
+      { maxInputTokens: 100_000, cappedWorkRules } as CommonSessionOptions,
+      {} as SessionLifecycle,
+      { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+      { taskRoot: '/work' } as unknown as SessionTools,
+    );
+  const messages = [{ role: 'user', content: 'go' }, call(0), result(0, 70_000)];
+  const standard = hooksFor('standard').trim(messages);
+  assert.equal(standard, messages, 'the standard fixed overhead still fits this transcript');
+  const benchmark = hooksFor('benchmark').trim(messages);
+  assert.notEqual(benchmark, messages, 'benchmark mode keeps added tool-schema and protocol headroom');
+  assert.match(JSON.stringify(benchmark), /earlier bash result removed to fit the context limit/);
 });
 
 test('Pi context byte cost keeps unknown blocks at their raw size instead of dropping them', () => {

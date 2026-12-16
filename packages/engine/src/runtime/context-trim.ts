@@ -6,6 +6,9 @@ export const BYTES_PER_TOKEN = 3;
  * (about 10 KB), the routing advisory on `oms` routes (up to about 12 KB) and the request envelope. The system
  * prompt is measured separately on top of this. */
 export const CONTEXT_FIXED_OVERHEAD = 24 * 1024;
+/** Benchmark payloads add the measured submission and simulation tool schemas; reserve the extra bytes so the
+ * append-only hard fallback trims before the whole provider payload reaches the byte cap. */
+export const BENCHMARK_CONTEXT_FIXED_OVERHEAD = 32 * 1024;
 /** Share of the input cap the messages may fill before trimming starts, and the share trimming brings them back under.
  * Each share is capped by the absolute budget too: cap minus the measured system prompt and CONTEXT_FIXED_OVERHEAD, so
  * the proportional margin is a fallback for large caps, not the only allowance. */

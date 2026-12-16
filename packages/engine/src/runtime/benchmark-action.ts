@@ -426,6 +426,11 @@ const simulationFailureText = (value: TransactionSimulationResult): string => {
   return `${error}${logs}`;
 };
 
+const freshBlockhashInstruction = (value: TransactionSimulationResult): string =>
+  simulationFailureText(value).match(/lookup table|blockhash/i)
+    ? ' For lookup-table or blockhash failures, wait a few seconds, then rebuild with a fresh blockhash against the current fork state before retrying.'
+    : '';
+
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
   progress?: BenchmarkProgressState,
@@ -607,7 +612,7 @@ export function createMeasuredSubmitExtension(
                         ? 'Simulation passed for these exact bytes. If construction is finished, submit this same file with measured_submit_tx.'
                         : simulationPassed
                           ? 'Simulation passed, but the listed extra-signer signatures will fail submission. Re-sign the exact final message and simulate the rebuilt bytes before measured_submit_tx.'
-                          : 'Simulation failed without consuming measured budget. Fix construction and simulate the rebuilt exact bytes again before measured_submit_tx.',
+                          : `Simulation failed without consuming measured budget. Fix construction and simulate the rebuilt exact bytes again before measured_submit_tx.${freshBlockhashInstruction(simulation)}`,
                     },
                     null,
                     2,
@@ -881,8 +886,8 @@ export function createMeasuredSubmitExtension(
                     reason: 'simulation-failed',
                     budgetConsumed: false,
                     error: simulationFailureText(simulation),
-                    instruction: simulationFailureText(simulation).match(/lookup table|blockhash/i)
-                      ? 'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. For lookup-table or blockhash failures, wait a few seconds, then rebuild with a fresh blockhash against the current fork state before retrying.'
+                    instruction: freshBlockhashInstruction(simulation)
+                      ? `The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed.${freshBlockhashInstruction(simulation)}`
                       : 'The exact transaction failed local simulation, so it was not submitted and no measured budget was consumed. Fix construction and submit only after simulation succeeds.',
                   },
                 };
@@ -922,8 +927,6 @@ export function createMeasuredSubmitExtension(
               };
             }
             const submissionExtraction = extractTransactionPairs(transaction);
-            scoreboard.executedTransactions += 1;
-            scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
             const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
             let measured: MeasuredSubmitResult;
             try {
@@ -931,15 +934,20 @@ export function createMeasuredSubmitExtension(
             } catch (error) {
               return {
                 reply: {
-                  executed: true,
-                  reason: 'submit-output-unmeasurable',
-                  budgetConsumed: true,
+                  executed: false,
+                  reason: 'submit-unconfirmed',
+                  budgetConsumed: 'unknown',
+                  family: source.family,
                   error: `submit-tx output was not measurable JSON: ${(error as Error).message}`,
                   output,
+                  instruction:
+                    'submit-tx returned without measurable output, so the wrapper cannot confirm whether the transaction or budget was consumed. Do not assume these bytes executed; inspect the ledger/status before deciding whether to rebuild.',
                 },
                 isError: true,
               };
             }
+            scoreboard.executedTransactions += 1;
+            scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
             completedTransactions.add(transaction);
             recordMeasuredSubmission(scoreboard, source.family, measured);
             if (measured.ok && submissionExtraction?.complete) {

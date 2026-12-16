@@ -43,13 +43,16 @@ function summarizeBase() {
     toolErrors: {} as Record<string, number>,
     measuredSubmit: {
       calls: 0,
-      executed: 0,
-      simulationFailed: 0,
-      simulationRequired: 0,
-      signerVerificationFailed: 0,
-      alreadyCovered: 0,
-      duplicates: 0,
-      submitUnconfirmed: 0,
+      entries: {
+        total: 0,
+        executed: 0,
+        simulationFailed: 0,
+        simulationRequired: 0,
+        signerVerificationFailed: 0,
+        alreadyCovered: 0,
+        duplicates: 0,
+        submitUnconfirmed: 0,
+      },
     },
     turns: null as number | null,
   };
@@ -178,13 +181,15 @@ function omsActions(source: string) {
             results?: Array<{ executed?: boolean; reason?: string }>;
           };
           for (const result of parsed.results ?? [parsed]) {
-            if (result.executed) summary.measuredSubmit.executed += 1;
-            if (result.reason === 'simulation-failed') summary.measuredSubmit.simulationFailed += 1;
-            if (result.reason === 'simulation-required') summary.measuredSubmit.simulationRequired += 1;
-            if (result.reason === 'signer-verification-failed') summary.measuredSubmit.signerVerificationFailed += 1;
-            if (result.reason === 'already-covered-pairs') summary.measuredSubmit.alreadyCovered += 1;
-            if (result.reason === 'duplicate-transaction') summary.measuredSubmit.duplicates += 1;
-            if (result.reason === 'submit-unconfirmed') summary.measuredSubmit.submitUnconfirmed += 1;
+            summary.measuredSubmit.entries.total += 1;
+            if (result.executed) summary.measuredSubmit.entries.executed += 1;
+            if (result.reason === 'simulation-failed') summary.measuredSubmit.entries.simulationFailed += 1;
+            if (result.reason === 'simulation-required') summary.measuredSubmit.entries.simulationRequired += 1;
+            if (result.reason === 'signer-verification-failed')
+              summary.measuredSubmit.entries.signerVerificationFailed += 1;
+            if (result.reason === 'already-covered-pairs') summary.measuredSubmit.entries.alreadyCovered += 1;
+            if (result.reason === 'duplicate-transaction') summary.measuredSubmit.entries.duplicates += 1;
+            if (result.reason === 'submit-unconfirmed') summary.measuredSubmit.entries.submitUnconfirmed += 1;
           }
         } catch {
           // Batch or malformed output remains visible in the action ledger even when it is not reducible.

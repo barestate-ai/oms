@@ -40,6 +40,16 @@ export function onlineStamp(contender: string, args: readonly string[]): Pick<Ru
   return online ? { online } : {};
 }
 
+/** Benchmark simulation gates. The diagnostic environment switch recreates the pre-preflight wrapper for one explicitly requested comparison run. */
+export function benchmarkSimulationOptions(env: NodeJS.ProcessEnv = process.env): {
+  benchmarkRequireSimulationPass: boolean;
+  benchmarkSimulationPreflight?: boolean;
+} {
+  if (env.OMS_BENCH_SIMULATION_PREFLIGHT === '0')
+    return { benchmarkRequireSimulationPass: false, benchmarkSimulationPreflight: false };
+  return { benchmarkRequireSimulationPass: true };
+}
+
 /**
  * `--web` for the online OMS cell, on the hosted oms-search stack only: a bring-your-own search or fetch key in the environment would add
  * a backend the cell's label does not name, and a missing or non-loopback/https OMS_SEARCH_URL would leave web_search without one.
@@ -211,8 +221,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         maxReopen: 100,
         toolCallRepetition: { threshold: 3, window: 12, exemptSubmissions: true },
         cappedWorkRules: 'benchmark',
-        benchmarkRequireSimulationPass: true,
-        ...(process.env.OMS_BENCH_SIMULATION_PREFLIGHT === '0' ? { benchmarkSimulationPreflight: false } : {}),
+        ...benchmarkSimulationOptions(),
         ...(model.provider === 'openai-codex' ? { reasoningSummary: 'none' } : {}),
         ...(o.benchmarkProgress ? { benchmarkProgress: o.benchmarkProgress } : {}),
         // New dispatches still stop at the scoring wall; this grace only lets an already-started final stream settle usage.

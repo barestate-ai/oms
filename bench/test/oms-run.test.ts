@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertNoAnthropicCredential,
+  benchmarkSimulationOptions,
   ensureContenderModel,
   omsCellArgs,
   omsWebArgs,
@@ -115,6 +116,14 @@ test('the Claude Code cell launches with web on, no input cap and no key; the Co
   assert.equal(codex[codex.indexOf('--tokens') + 1], '40000000');
   const inkling = omsCellArgs(cellInput('oms3-web:inkling-2-mini', INKLING_MODEL), search);
   assert.ok(!inkling.includes('--input-tokens'));
+});
+
+test('the diagnostic simulation-preflight switch disables both simulation gates', () => {
+  assert.deepEqual(benchmarkSimulationOptions({}), { benchmarkRequireSimulationPass: true });
+  assert.deepEqual(benchmarkSimulationOptions({ OMS_BENCH_SIMULATION_PREFLIGHT: '0' }), {
+    benchmarkRequireSimulationPass: false,
+    benchmarkSimulationPreflight: false,
+  });
 });
 
 test('the OMS usage-limit detector reads assistant provider errors, not ordinary tool text', (t) => {

@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { KnowledgeConfig } from './knowledge-service.ts';
-import { BYTES_PER_TOKEN, CONTEXT_FIXED_OVERHEAD, createContextTrimmer } from './context-trim.ts';
+import {
+  BENCHMARK_CONTEXT_FIXED_OVERHEAD,
+  BYTES_PER_TOKEN,
+  CONTEXT_FIXED_OVERHEAD,
+  createContextTrimmer,
+} from './context-trim.ts';
 import type { SessionLifecycle } from './session-lifecycle.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionTools } from './session-tools.ts';
@@ -191,7 +196,10 @@ export function createSessionHooks(
     () =>
       // The absolute overhead budget guards the byte-provable local cap; the window path keeps the
       // proportional margin (the measured-bound payload hook is the hard gate there).
-      options.maxInputTokens === undefined ? 0 : promptBytes + CONTEXT_FIXED_OVERHEAD,
+      options.maxInputTokens === undefined
+        ? 0
+        : promptBytes +
+          (options.cappedWorkRules === 'benchmark' ? BENCHMARK_CONTEXT_FIXED_OVERHEAD : CONTEXT_FIXED_OVERHEAD),
     // A result a native tool batch is still owed reaches its MCP socket verbatim; a stub makes the
     // model re-issue the call and stubs the next result too. Read per call so an in-flight batch is seen.
     () => life.nativeSession?.pendingCallIds(),

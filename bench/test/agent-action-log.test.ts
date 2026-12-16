@@ -103,8 +103,40 @@ test('oms action logging preserves full tool inputs and results but not encrypte
     assert.doesNotMatch(raw, /thinkingSignature|encrypted_content|secret-looking ciphertext/);
     const summary = JSON.parse(readFileSync(artifacts.summaryPath, 'utf8'));
     assert.equal(summary.toolCalls.measured_submit_tx, 1);
-    assert.equal(summary.measuredSubmit.simulationFailed, 1);
+    assert.equal(summary.measuredSubmit.entries.simulationFailed, 1);
     assert.equal(summary.reasoningBlocks, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('oms action summaries separate measured submit calls from batch entry outcomes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oms-action-log-batch-'));
+  try {
+    const message = (value: unknown) => JSON.stringify({ type: 'message', message: value });
+    const output = `${JSON.stringify({
+      results: [{ executed: true }, { executed: false, reason: 'simulation-failed' }],
+    })}\n\nMeasured-action scoreboard:\nfacts`;
+    const transcript = [
+      message({
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'call-1', name: 'measured_submit_tx', arguments: { transactionFiles: ['a', 'b'] } },
+        ],
+      }),
+      message({
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'measured_submit_tx',
+        content: [{ type: 'text', text: output }],
+      }),
+    ].join('\n');
+    const artifacts = writeAgentActionLog({ harness: 'oms', source: transcript, outDir: dir });
+    const summary = JSON.parse(readFileSync(artifacts.summaryPath, 'utf8'));
+    assert.equal(summary.measuredSubmit.calls, 1);
+    assert.equal(summary.measuredSubmit.entries.total, 2);
+    assert.equal(summary.measuredSubmit.entries.executed, 1);
+    assert.equal(summary.measuredSubmit.entries.simulationFailed, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
