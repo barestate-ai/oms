@@ -4,6 +4,7 @@ import type { SandboxResult } from '@oms/sandbox';
 import type { BenchmarkProgressState } from './session-types.ts';
 import {
   collapseCountBytePairs,
+  countByteProgramIds,
   isListedInstructionFirstByte,
   programReference,
   referenceInstructionFirstByteCount,
@@ -93,11 +94,30 @@ const pairFirstByte = (pair: string): number | undefined => {
   return Number.isInteger(byte) && byte >= 0 && byte <= 255 ? byte : undefined;
 };
 
-/** Pairs whose first byte is the prefix of at least one instruction documented in the bundled reference. */
-export function listedInstructionPairs(pairs: readonly string[]): string[] {
+const isCountByteProgram = (programId: string) => countByteProgramIds().has(programId);
+
+const countByteProgramsIn = (pairs: Iterable<string>): Set<string> => {
+  const programs = new Set<string>();
+  for (const pair of pairs) {
+    const program = pairProgram(pair);
+    if (isCountByteProgram(program)) programs.add(program);
+  }
+  return programs;
+};
+
+/** Pairs that can add strict score: documented instruction prefixes, plus the first count-byte form of each count-byte program. */
+export function listedInstructionPairs(pairs: readonly string[], priorPairs: readonly string[] = []): string[] {
+  const countProgramsSeen = countByteProgramsIn(priorPairs);
   return pairs.filter((pair) => {
     const byte = pairFirstByte(pair);
-    return byte !== undefined && isListedInstructionFirstByte(pairProgram(pair), byte);
+    const program = pairProgram(pair);
+    if (byte === undefined) return false;
+    if (isCountByteProgram(program)) {
+      if (countProgramsSeen.has(program)) return false;
+      countProgramsSeen.add(program);
+      return true;
+    }
+    return isListedInstructionFirstByte(program, byte);
   });
 }
 
@@ -211,13 +231,13 @@ export interface CoveredPairBlock {
 }
 
 /** Proven filler requires reference metadata: unreferenced deployment programs are unclassified and must remain allowed. */
-function provablyUnlistedPair(pair: string): boolean {
+function provablyUnlistedPair(pair: string, scoreboard: BenchmarkScoreboard): boolean {
   const byte = pairFirstByte(pair);
-  return (
-    byte !== undefined &&
-    isReferencedProgramId(pairProgram(pair)) &&
-    !isListedInstructionFirstByte(pairProgram(pair), byte)
-  );
+  const program = pairProgram(pair);
+  if (byte === undefined || !isReferencedProgramId(program)) return false;
+  if (isCountByteProgram(program))
+    return [...scoreboard.coveredPairs, ...scoreboard.scoredPairs].some((existing) => pairProgram(existing) === program);
+  return !isListedInstructionFirstByte(program, byte);
 }
 
 /** Return a block only when static resolution proves every potentially scoring pair is already proven non-scoring in this session. */
@@ -246,7 +266,7 @@ export function unlistedOnlyTransaction(
     return { unlistedPairs: [], reason: 'no-scoring-pairs' };
   const newPairs = extraction.pairs.filter((pair) => !scoreboard.coveredPairs.has(pair));
   if (!newPairs.length) return undefined;
-  return newPairs.every(provablyUnlistedPair)
+  return newPairs.every((pair) => provablyUnlistedPair(pair, scoreboard))
     ? { unlistedPairs: newPairs, reason: 'unlisted-first-byte-only' }
     : undefined;
 }
@@ -267,15 +287,15 @@ export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult 
   return parsed;
 }
 
-/** Fold one exact submit-tx reply into the benchmark scoreboard. */
+/** Fold one exact submit-tx reply into the benchmark scoreboard and return its newly scoreable instruction pairs. */
 export function recordMeasuredSubmission(
   scoreboard: BenchmarkScoreboard,
   family: string,
   result: MeasuredSubmitResult,
   nowMs = Date.now(),
-): void {
+): string[] {
   const newPairs = Array.isArray(result.newPairs) ? result.newPairs.filter((pair) => typeof pair === 'string') : [];
-  const newListedPairs = listedInstructionPairs(newPairs);
+  const newListedPairs = listedInstructionPairs(newPairs, [...scoreboard.coveredPairs, ...scoreboard.scoredPairs]);
   const actionsUsed = result.score?.submissions;
   scoreboard.actionsUsed = typeof actionsUsed === 'number' ? actionsUsed : scoreboard.actionsUsed + 1;
   if (typeof result.submissionsLeft === 'number') {
@@ -311,6 +331,7 @@ export function recordMeasuredSubmission(
       ? result.score.strict
       : collapseCountBytePairs([...scoreboard.scoredPairs]).length;
   scoreboard.families.set(family, current);
+  return newListedPairs;
 }
 
 function effectiveSecondsLeft(scoreboard: BenchmarkScoreboard, nowMs: number): number | undefined {
@@ -380,9 +401,16 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
           const scoredSet = new Set(scored);
           const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
           const referenceCount = bundledReferenceInstructionCount(program);
-          const listedBytes = scored.filter((byte) => isListedInstructionFirstByte(program, byte));
+          const countByte = isCountByteProgram(program);
+          const listedBytes = countByte
+            ? scored.slice(0, 1)
+            : scored.filter((byte) => isListedInstructionFirstByte(program, byte));
           const referenced = isReferencedProgramId(program);
-          const unlisted = referenced ? scored.filter((byte) => !isListedInstructionFirstByte(program, byte)) : [];
+          const unlisted = referenced
+            ? countByte
+              ? scored.slice(listedBytes.length)
+              : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
+            : [];
           const unclassified = referenced ? [] : scored;
           return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'}); unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}`;
         })
@@ -797,14 +825,13 @@ export function createMeasuredSubmitExtension(
               };
             }
             completedTransactions.add(transaction);
-            recordMeasuredSubmission(scoreboard, source.family, measured);
+            const newListedPairs = recordMeasuredSubmission(scoreboard, source.family, measured);
             if (measured.ok && submissionExtraction?.complete) {
               const gained = new Set(measured.newPairs ?? []);
               for (const pair of submissionExtraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
             }
             publishProgress();
             const rawNewPairs = measured.newPairs ?? [];
-            const newListedPairs = listedInstructionPairs(rawNewPairs);
             const expectation =
               source.expectedNewPairs === undefined
                 ? undefined

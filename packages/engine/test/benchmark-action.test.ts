@@ -154,7 +154,11 @@ test('the benchmark capped prompt says the completion test never justifies a fil
   assert.match(BENCH_CAPPED_WORK, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     BENCH_CAPPED_WORK,
-    /A pair only reliably counts when it is a different instruction; changing a count or length byte of the same instruction is filler/,
+    /for count\/length-prefixed programs, the first executed count form is that instruction and counts once, while changing the count or length byte afterward is filler/,
+  );
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /When the bundled reference lists a numbered form, encode its discriminator byte even if a legacy SDK helper emits empty legacy data; empty data is not a scoreable pair/,
   );
   assert.match(BENCH_CAPPED_WORK, /Never spend a submission on filler alone/);
   assert.match(
@@ -1062,11 +1066,11 @@ test('the benchmark scoreboard splits listed instruction coverage from unlisted 
   measured.score!.strict = 2;
   recordMeasuredSubmission(board, 'mixed', parseMeasuredSubmitOutput(JSON.stringify(measured)));
   const text = benchmarkScoreboardText(board);
-  assert.match(text, /score: headline 3 strict 2; listed instruction pairs 1/);
+  assert.match(text, /score: headline 3 strict 2; listed instruction pairs 2/);
   assert.match(
     text,
     new RegExp(
-      `${CONFIG_PROGRAM}: listed instructions scored 0 of 1 by first-byte group \\(bytes none\\); unlisted first bytes 1,2; proven non-scoring first bytes none`,
+      `${CONFIG_PROGRAM}: listed instructions scored 1 of 1 by first-byte group \\(bytes 1\\); unlisted first bytes 2; proven non-scoring first bytes none`,
     ),
   );
   assert.match(
@@ -1129,28 +1133,43 @@ test('measured_submit_tx treats legacy instructions as potentially valid rather 
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
 });
 
-test('measured_submit_tx refuses a Config-only count-byte transaction without budget before simulation', async () => {
+test('measured_submit_tx accepts the first count-byte form as a real instruction', async () => {
   const pair = `${CONFIG_PROGRAM}:3`;
   const measured = submitResult(1, 49, 1700, [pair]);
+  measured.score!.strict = 1;
   const { tool, calls } = await measuredToolForTransaction(measured);
   const transaction = syntheticLegacyTransaction([{ program: CONFIG_PROGRAM, data: [3, 0] }]);
   assert.deepEqual(extractTransactionPairs(transaction)?.pairs, [pair]);
-  const result = await tool.execute('config-only', { transaction, family: 'config', expectedNewPairs: 0 });
+  const result = await tool.execute('config-first', { transaction, family: 'config', expectedNewPairs: 1 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true, reply.instruction);
+  assert.deepEqual(reply.newListedPairs, [pair]);
+  assert.equal(reply.expectation.actualNewPairs, 1);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+});
+
+test('measured_submit_tx refuses a later Config-only count variant without budget before simulation', async () => {
+  const firstPair = `${CONFIG_PROGRAM}:1`;
+  const fillerPair = `${CONFIG_PROGRAM}:3`;
+  const measured = submitResult(1, 49, 1700, [firstPair]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const first = syntheticLegacyTransaction([{ program: CONFIG_PROGRAM, data: [1, 0] }]);
+  const firstResult = await tool.execute('config-first', { transaction: first, family: 'config', expectedNewPairs: 1 });
+  assert.equal(replyJson(firstResult.content[0].text).executed, true);
+  const transaction = syntheticLegacyTransaction([{ program: CONFIG_PROGRAM, data: [3, 0] }]);
+  assert.deepEqual(extractTransactionPairs(transaction)?.pairs, [fillerPair]);
+  const result = await tool.execute('config-only-filler', { transaction, family: 'config', expectedNewPairs: 0 });
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, false);
   assert.equal(reply.reason, 'unlisted-first-byte-only');
   assert.equal(reply.budgetConsumed, false);
-  assert.deepEqual(reply.unlistedPairs, [pair]);
+  assert.deepEqual(reply.unlistedPairs, [fillerPair]);
   assert.match(reply.instruction, /different listed instruction/);
-  assert.equal(
-    calls.length,
-    0,
-    'no simulation or submission is needed for a statically refused filler-only transaction',
-  );
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1, 'only the first count form submitted');
   assert.match(result.content[0].text, /1 unlisted-only transactions blocked without budget/);
 });
 
-test('measured_submit_tx accepts count-byte filler only beside a new listed instruction', async () => {
+test('measured_submit_tx accepts count-byte work beside a new listed instruction', async () => {
   const configPair = `${CONFIG_PROGRAM}:3`;
   const systemPair = `${SYSTEM_PROGRAM}:2`;
   const measured = submitResult(1, 49, 1700, [configPair, systemPair]);
@@ -1164,12 +1183,12 @@ test('measured_submit_tx accepts count-byte filler only beside a new listed inst
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true);
   assert.equal(reply.ok, true);
-  assert.deepEqual(reply.newListedPairs, [systemPair]);
-  assert.equal(reply.expectation.actualNewPairs, 1);
+  assert.deepEqual(reply.newListedPairs, [configPair, systemPair]);
+  assert.equal(reply.expectation.actualNewPairs, 2);
   assert.equal(reply.expectation.actualRawNewPairs, 2);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
-  assert.match(result.content[0].text, /score: headline 2 strict 2; listed instruction pairs 1/);
-  assert.match(result.content[0].text, /system 1\/1 new listed pairs\/executed submission/);
+  assert.match(result.content[0].text, /score: headline 2 strict 2; listed instruction pairs 2/);
+  assert.match(result.content[0].text, /system 2\/1 new listed pairs\/executed submission/);
 });
 
 test('measured_submit_tx allows an unreferenced deployment program instead of treating it as proven filler', async () => {
