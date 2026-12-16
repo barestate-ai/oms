@@ -2,6 +2,7 @@ import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
+import { SIMULATE_TX_TOOL } from './benchmark-action.ts';
 
 /** Tools that only read, or that keep their own work apart (helpers), so a turn's calls to them may overlap. */
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
@@ -10,6 +11,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'toolchain_check',
   AGENT_TOOL,
   PROGRAM_REFERENCE_TOOL,
+  SIMULATE_TX_TOOL,
   ...KNOWLEDGE_TOOL_NAMES,
 ]);
 

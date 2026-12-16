@@ -1,3 +1,4 @@
+import { createPublicKey, verify } from 'node:crypto';
 import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
@@ -5,6 +6,7 @@ import type { BenchmarkProgressState } from './session-types.ts';
 import { programReference } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
+export const SIMULATE_TX_TOOL = 'simulate_tx';
 
 /** Exact measured-action reply shape emitted by the benchmark workspace's submit-tx helper. */
 export interface MeasuredSubmitResult {
@@ -32,6 +34,7 @@ export interface BenchmarkScoreboard {
   totalActions?: number;
   actionsUsed: number;
   simulationFailures: number;
+  signerVerificationFailures: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
   coveredPairs: Set<string>;
@@ -52,6 +55,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   startedMs,
   actionsUsed: 0,
   simulationFailures: 0,
+  signerVerificationFailures: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
   coveredPairs: new Set(),
@@ -100,6 +104,11 @@ export interface TransactionPairExtraction {
   pairs: string[];
   unresolvedInstructions: number;
   instructionCount: number;
+  signatureCount: number;
+  requiredSignatures: number;
+  signatures: Uint8Array[];
+  signerKeys: Uint8Array[];
+  message: Uint8Array;
 }
 
 /** Conservative wire-format pair extraction used only for zero-score duplicate detection; malformed or unresolved transactions are never blocked. */
@@ -127,12 +136,21 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
         if (shift > 28) throw new Error('invalid shortvec');
       }
     };
-    skip(readShortvec() * 64);
+    const signatureCount = readShortvec();
+    const signatures: Uint8Array[] = [];
+    for (let index = 0; index < signatureCount; index += 1) {
+      signatures.push(raw.subarray(offset, offset + 64));
+      skip(64);
+    }
+    const messageOffset = offset;
     const firstMessageByte = readByte();
+    let requiredSignatures: number;
     if (firstMessageByte & 0x80) {
       if ((firstMessageByte & 0x7f) !== 0) return undefined;
-      skip(3);
+      requiredSignatures = readByte();
+      skip(2);
     } else {
+      requiredSignatures = firstMessageByte;
       skip(2);
     }
     const accountCount = readShortvec();
@@ -165,10 +183,49 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
       pairs: [...pairs].sort(),
       unresolvedInstructions,
       instructionCount,
+      signatureCount,
+      requiredSignatures,
+      signatures,
+      signerKeys: accountKeys.slice(0, requiredSignatures),
+      message: raw.subarray(messageOffset),
     };
   } catch {
     return undefined;
   }
+}
+
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/** Static exact-message signature check for signers the benchmark harness will not fill. Slot zero is the fee-payer/wallet slot. */
+export function nonFeePayerSignatureProblems(transaction: string): string[] {
+  const parsed = extractTransactionPairs(transaction);
+  if (!parsed) return [];
+  if (parsed.signatureCount !== parsed.requiredSignatures || parsed.signerKeys.length !== parsed.requiredSignatures)
+    return [
+      `transaction requires ${parsed.requiredSignatures} signatures but carries ${parsed.signatureCount} signature slots`,
+    ];
+  const problems: string[] = [];
+  for (let index = 1; index < parsed.requiredSignatures; index += 1) {
+    const signature = parsed.signatures[index];
+    const keyBytes = parsed.signerKeys[index];
+    const signer = keyBytes ? encodeBase58(keyBytes) : `index ${index}`;
+    if (!signature || signature.length !== 64 || signature.every((byte) => byte === 0)) {
+      problems.push(`signer ${index} (${signer}) is missing its signature`);
+      continue;
+    }
+    try {
+      const publicKey = createPublicKey({
+        key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(keyBytes!)]),
+        format: 'der',
+        type: 'spki',
+      });
+      if (!verify(null, Buffer.from(parsed.message), publicKey, Buffer.from(signature)))
+        problems.push(`signer ${index} (${signer}) has an invalid signature for the exact transaction message`);
+    } catch (error) {
+      problems.push(`signer ${index} (${signer}) could not be signature-checked: ${(error as Error).message}`);
+    }
+  }
+  return problems;
 }
 
 export interface CoveredPairBlock {
@@ -286,7 +343,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     submissionsLeft !== undefined || secondsLeft !== undefined
       ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
       : undefined;
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.signerVerificationFailures} bad extra-signer signatures blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const instructionsPerExecuted = scoreboard.executedTransactions
     ? rounded(scoreboard.executedInstructions / scoreboard.executedTransactions).toFixed(1)
     : 'unknown';
@@ -388,7 +445,189 @@ export function createMeasuredSubmitExtension(
   };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
+
+  type TransactionSource = { transaction?: string; transactionFile?: string };
+  type ToolFailure = { reply: Record<string, unknown>; isError?: boolean };
+
+  const unavailableFile = (transactionFile: string, detail: string, toolName: string): ToolFailure => ({
+    reply: {
+      executed: false,
+      reason: 'transaction-file-unavailable',
+      budgetConsumed: false,
+      transactionFile,
+      error: detail,
+      instruction: `The transaction file could not be read inside the workspace sandbox, so nothing was simulated or submitted and no measured budget was consumed. Have the build script write the signed base64 transaction to the file before calling ${toolName}.`,
+    },
+    isError: true,
+  });
+
+  const readTransaction = async (
+    source: TransactionSource,
+    signal: AbortSignal | undefined,
+    toolName: string,
+  ): Promise<{ transaction?: string; failure?: ToolFailure }> => {
+    if (source.transaction !== undefined) return { transaction: source.transaction };
+    const transactionFile = source.transactionFile!;
+    let fileRun: SandboxResult;
+    try {
+      fileRun = await execute.readFile!(transactionFile, signal);
+    } catch (error) {
+      fileRun = {
+        exitCode: 1,
+        stdout: '',
+        stderr: (error as Error).message,
+        truncated: false,
+        timedOut: false,
+        cancelled: false,
+      };
+    }
+    if (fileRun.exitCode !== 0 || fileRun.timedOut || fileRun.cancelled || fileRun.truncated) {
+      const detail = (fileRun.stderr || fileRun.stdout).trim() || `cat exited with ${fileRun.exitCode}`;
+      return { failure: unavailableFile(transactionFile, detail, toolName) };
+    }
+    return { transaction: fileRun.stdout.replace(/\s+/g, '') };
+  };
+
   return (pi) => {
+    if (execute.simulate)
+      pi.registerTool({
+        name: SIMULATE_TX_TOOL,
+        label: 'Simulate transaction',
+        description:
+          'Benchmark-only uncapped local simulation of one exact base64 transaction. Use this to iterate on construction before measured_submit_tx: pass the same workspace transactionFile bytes you intend to submit. It never invokes ./submit-tx, never consumes measured budget, and is never a measured submit call. Simulation uses sigVerify false, so extra-signer signature problems are reported separately when statically detectable.',
+        parameters: Type.Object({
+          transaction: Type.Optional(Type.String({ description: 'Base64 transaction to simulate unchanged' })),
+          transactionFile: Type.Optional(
+            Type.String({
+              description:
+                'Workspace-relative path to a file containing the base64 transaction; no absolute paths or ..',
+            }),
+          ),
+        }),
+        async execute(_id, params, signal) {
+          const sourceCount =
+            (params.transaction !== undefined ? 1 : 0) + (params.transactionFile !== undefined ? 1 : 0);
+          if (sourceCount !== 1) throw new Error('provide exactly one of transaction or transactionFile');
+          if (params.transactionFile !== undefined) {
+            validateTransactionFilePath(params.transactionFile);
+            if (!execute.readFile) throw new Error('transactionFile requires a sandbox file reader');
+          }
+          const loaded = await readTransaction(
+            {
+              ...(params.transaction === undefined ? {} : { transaction: params.transaction }),
+              ...(params.transactionFile === undefined ? {} : { transactionFile: params.transactionFile }),
+            },
+            signal,
+            SIMULATE_TX_TOOL,
+          );
+          const failure = loaded.failure
+            ? {
+                content: [
+                  {
+                    type: 'text' as const,
+                    text: JSON.stringify({ ...loaded.failure.reply, passed: false }, null, 2),
+                  },
+                ],
+                details: undefined,
+                isError: true,
+              }
+            : undefined;
+          if (failure) return failure;
+          const transaction = loaded.transaction!;
+          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length > 32_768)
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      passed: false,
+                      budgetConsumed: false,
+                      error: 'transaction must be one base64 transaction',
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          let simulationRun: SandboxResult;
+          try {
+            simulationRun = await execute.simulate!(transaction, signal);
+          } catch (error) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      passed: false,
+                      budgetConsumed: false,
+                      error: `simulation unavailable: ${(error as Error).message}`,
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+          try {
+            const simulation = parseTransactionSimulationOutput(simulationRun.stdout);
+            const passed = simulation.err === null || simulation.err === undefined;
+            const signatureProblems = nonFeePayerSignatureProblems(transaction);
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      passed,
+                      budgetConsumed: false,
+                      error: passed ? null : simulationFailureText(simulation),
+                      logs: simulation.logs ?? [],
+                      unitsConsumed: simulation.unitsConsumed,
+                      ...(signatureProblems.length ? { signatureProblems } : {}),
+                      instruction: passed
+                        ? signatureProblems.length
+                          ? 'Simulation passed, but the listed extra-signer signatures will fail submission. Re-sign the exact final message before measured_submit_tx.'
+                          : 'Simulation passed for these exact bytes. If construction is finished, submit this same file with measured_submit_tx.'
+                        : 'Simulation failed without consuming measured budget. Fix construction and simulate the rebuilt exact bytes again before measured_submit_tx.',
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+              details: undefined,
+            };
+          } catch (error) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      passed: false,
+                      budgetConsumed: false,
+                      error: `simulation unavailable: ${(error as Error).message}`,
+                      output: `${simulationRun.stdout}${simulationRun.stderr ? `\nstderr:\n${simulationRun.stderr}` : ''}`,
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+        },
+      });
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
@@ -483,44 +722,6 @@ export function createMeasuredSubmitExtension(
         if ((params.transactionFile !== undefined || batch) && !execute.readFile)
           throw new Error('transactionFile requires a sandbox file reader');
 
-        const unavailableFile = (transactionFile: string, detail: string) => ({
-          reply: {
-            executed: false,
-            reason: 'transaction-file-unavailable',
-            budgetConsumed: false,
-            transactionFile,
-            error: detail,
-            instruction:
-              'The transaction file could not be read inside the workspace sandbox, so nothing was simulated or submitted and no measured budget was consumed. Have the build script write the signed base64 transaction to the file before calling measured_submit_tx.',
-          },
-          isError: true,
-        });
-
-        const readTransaction = async (
-          source: Source,
-        ): Promise<{ transaction?: string; failure?: { reply: Record<string, unknown>; isError?: boolean } }> => {
-          if (source.transaction !== undefined) return { transaction: source.transaction };
-          const transactionFile = source.transactionFile!;
-          let fileRun: SandboxResult;
-          try {
-            fileRun = await execute.readFile!(transactionFile, signal);
-          } catch (error) {
-            fileRun = {
-              exitCode: 1,
-              stdout: '',
-              stderr: (error as Error).message,
-              truncated: false,
-              timedOut: false,
-              cancelled: false,
-            };
-          }
-          if (fileRun.exitCode !== 0 || fileRun.timedOut || fileRun.cancelled || fileRun.truncated) {
-            const detail = (fileRun.stderr || fileRun.stdout).trim() || `cat exited with ${fileRun.exitCode}`;
-            return { failure: unavailableFile(transactionFile, detail) };
-          }
-          return { transaction: fileRun.stdout.replace(/\s+/g, '') };
-        };
-
         const processOne = async (source: Source) => {
           scoreboard.attemptedTransactions += 1;
           if (source.transactionFile !== undefined)
@@ -538,7 +739,7 @@ export function createMeasuredSubmitExtension(
                 isError: true,
               };
             }
-          const loaded = await readTransaction(source);
+          const loaded = await readTransaction(source, signal, MEASURED_SUBMIT_TOOL);
           if (loaded.failure) return loaded.failure;
           const transaction = loaded.transaction!;
           if (!/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length > 32_768)
@@ -575,6 +776,21 @@ export function createMeasuredSubmitExtension(
                 instruction:
                   'Every statically resolvable scoring instruction in this transaction is already proven non-scoring in this session, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent family in your ledger or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
               },
+            };
+          }
+          const signatureProblems = nonFeePayerSignatureProblems(transaction);
+          if (signatureProblems.length) {
+            scoreboard.signerVerificationFailures += 1;
+            return {
+              reply: {
+                executed: false,
+                reason: 'signer-verification-failed',
+                budgetConsumed: false,
+                error: signatureProblems.join('\n'),
+                instruction:
+                  'The benchmark harness signs only the wallet fee-payer slot. Every other required signer must sign the exact final message after the recent blockhash is set. Rebuild or re-sign the transaction before calling measured_submit_tx; this transaction was not simulated or submitted and consumed no measured budget.',
+              },
+              isError: true,
             };
           }
           inFlightTransactions.add(transaction);

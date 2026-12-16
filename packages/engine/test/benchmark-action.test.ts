@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -9,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MEASURED_SUBMIT_TOOL,
+  SIMULATE_TX_TOOL,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
@@ -49,6 +51,33 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
 
 const VALID_PAIR_TRANSACTION =
   'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+
+const shortvec = (value: number) => Buffer.from(value < 0x80 ? [value] : [(value & 0x7f) | 0x80, value >> 7]);
+
+function extraSignerTransaction(mode: 'valid' | 'missing' | 'invalid' = 'valid') {
+  const payer = Buffer.alloc(32, 1);
+  const program = Buffer.alloc(32, 2);
+  const blockhash = Buffer.alloc(32, 3);
+  const keys = generateKeyPairSync('ed25519');
+  const extra = Buffer.from(keys.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32));
+  const message = Buffer.concat([
+    Buffer.from([2, 0, 1]),
+    shortvec(3),
+    payer,
+    extra,
+    program,
+    blockhash,
+    shortvec(1),
+    Buffer.from([2]),
+    shortvec(0),
+    shortvec(1),
+    Buffer.from([9]),
+  ]);
+  const signature = mode === 'missing' ? Buffer.alloc(64) : Buffer.from(sign(null, message, keys.privateKey));
+  if (mode === 'invalid') signature[0] = signature[0]! ^ 1;
+  const transaction = Buffer.concat([shortvec(2), Buffer.alloc(64), signature, message]).toString('base64');
+  return { transaction, message };
+}
 
 test('the benchmark scoreboard reports coverage and execution facts without allocation or pace advice', () => {
   const now = 1_000_000;
@@ -101,6 +130,8 @@ test('the benchmark scoreboard names unknown bundled-reference coverage without 
 });
 
 test('the benchmark capped prompt says the completion test never justifies a filler submission', () => {
+  assert.match(BENCH_CAPPED_WORK, /simulate_tx on the exact transaction file until it passes/);
+  assert.match(BENCH_CAPPED_WORK, /measured_submit_tx only for bytes that just passed exact simulation/);
   assert.match(BENCH_CAPPED_WORK, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     BENCH_CAPPED_WORK,
@@ -535,7 +566,7 @@ test('measured_submit_tx batch applies per-transaction duplicate checks and cont
   );
 });
 
-async function directMeasuredTool(executors: {
+async function directBenchmarkTools(executors: {
   submit: (transaction: string) => Promise<{
     exitCode: number;
     stdout: string;
@@ -591,7 +622,11 @@ async function directMeasuredTool(executors: {
       registered.set(tool.name, tool);
     },
   } as unknown as ExtensionAPI);
-  return registered.get('measured_submit_tx');
+  return registered;
+}
+
+async function directMeasuredTool(executors: Parameters<typeof directBenchmarkTools>[0]) {
+  return (await directBenchmarkTools(executors)).get('measured_submit_tx');
 }
 
 const sandboxResult = (stdout: string, stderr = '') => ({
@@ -955,8 +990,19 @@ test('simulation checks the transaction with its exact blockhash and disabled si
 });
 
 test('transaction pair extraction resolves exact scoring pairs and stays conservative for lookup-table programs', () => {
+  const scoringFields = (transaction: string) => {
+    const extraction = extractTransactionPairs(transaction);
+    return (
+      extraction && {
+        complete: extraction.complete,
+        pairs: extraction.pairs,
+        unresolvedInstructions: extraction.unresolvedInstructions,
+        instructionCount: extraction.instructionCount,
+      }
+    );
+  };
   const valid = VALID_PAIR_TRANSACTION;
-  assert.deepEqual(extractTransactionPairs(valid), {
+  assert.deepEqual(scoringFields(valid), {
     complete: true,
     pairs: [
       '11111111111111111111111111111111:2',
@@ -977,7 +1023,7 @@ test('transaction pair extraction resolves exact scoring pairs and stays conserv
     Buffer.alloc(32),
     Buffer.from([0, 0]),
   ]).toString('base64');
-  assert.deepEqual(extractTransactionPairs(alt), {
+  assert.deepEqual(scoringFields(alt), {
     complete: false,
     pairs: [],
     unresolvedInstructions: 1,
@@ -1116,6 +1162,85 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.equal(calls.length, 2, 'the same bytes are simulated again rather than permanently blocked');
   assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
 });
+test('simulate_tx simulates exact inline or file bytes without submitting or counting a measured submit call', async () => {
+  const simulated: string[] = [];
+  const submitted: string[] = [];
+  const tools = await directBenchmarkTools({
+    files: { 'built/tx.base64': ' AAEC\nAwQ=\t' },
+    simulate: async (transaction) => {
+      simulated.push(transaction);
+      return sandboxResult(
+        JSON.stringify({ err: { InstructionError: [0, 'InvalidInstructionData'] }, logs: ['bad'], unitsConsumed: 1 }),
+      );
+    },
+    submit: async (transaction) => {
+      submitted.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const tool = tools.get(SIMULATE_TX_TOOL);
+  assert.ok(tool);
+
+  const inline = await tool.execute('inline', { transaction: 'AA==' });
+  const inlineReply = JSON.parse(inline.content[0].text);
+  assert.equal(inlineReply.passed, false);
+  assert.equal(inlineReply.budgetConsumed, false);
+  assert.match(inlineReply.error, /InvalidInstructionData/);
+
+  const file = await tool.execute('file', { transactionFile: 'built/tx.base64' });
+  assert.equal(JSON.parse(file.content[0].text).passed, false);
+  assert.deepEqual(simulated, ['AA==', 'AAECAwQ=']);
+  assert.deepEqual(submitted, []);
+  assert.doesNotMatch(file.content[0].text, /Measured-action scoreboard/);
+});
+
+test('measured_submit_tx blocks missing or invalid non-fee-payer signatures without simulation or budget', async () => {
+  for (const mode of ['missing', 'invalid'] as const) {
+    const simulations: string[] = [];
+    const submissions: string[] = [];
+    const tool = await directMeasuredTool({
+      simulate: async (transaction) => {
+        simulations.push(transaction);
+        return simulationOk();
+      },
+      submit: async (transaction) => {
+        submissions.push(transaction);
+        return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+      },
+    });
+    const { transaction } = extraSignerTransaction(mode);
+    const result = await tool.execute('call', { transaction, family: 'config' });
+    const reply = replyJson(result.content[0].text);
+    assert.equal(reply.executed, false);
+    assert.equal(reply.reason, 'signer-verification-failed');
+    assert.equal(reply.budgetConsumed, false);
+    assert.match(reply.error, /signature/i);
+    assert.equal(result.isError, true);
+    assert.deepEqual(simulations, []);
+    assert.deepEqual(submissions, []);
+  }
+});
+
+test('measured_submit_tx accepts valid extra-signer signatures while leaving the fee-payer slot to the harness', async () => {
+  const simulations: string[] = [];
+  const submissions: string[] = [];
+  const tool = await directMeasuredTool({
+    simulate: async (transaction) => {
+      simulations.push(transaction);
+      return simulationOk();
+    },
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const { transaction } = extraSignerTransaction('valid');
+  const result = await tool.execute('call', { transaction, family: 'config' });
+  assert.equal(replyJson(result.content[0].text).executed, true);
+  assert.deepEqual(simulations, [transaction]);
+  assert.deepEqual(submissions, [transaction]);
+});
+
 test('simulation failures explain lookup-table and blockhash recovery and the tool discloses sigVerify false', async () => {
   for (const error of [
     { err: { InstructionError: [0, { Custom: 3012 }] }, logs: ['address lookup table account missing'] },
@@ -1181,10 +1306,12 @@ test('session wiring passes benchmarkSimulationPreflight false to measured_submi
   assert.match(nodeScripts[0]!, /validateTransactionWire/);
 });
 
-test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {
-  assert.ok(sessionToolNames(false, undefined, 'task', true).includes(MEASURED_SUBMIT_TOOL));
-  assert.ok(!sessionToolNames(false, undefined, 'task', false).includes(MEASURED_SUBMIT_TOOL));
-  assert.ok(!sessionToolNames(false, undefined, 'chat', true).includes(MEASURED_SUBMIT_TOOL));
+test('the active benchmark tool list exposes measured submission and simulation only in benchmark task mode', () => {
+  for (const tool of [MEASURED_SUBMIT_TOOL, SIMULATE_TX_TOOL]) {
+    assert.ok(sessionToolNames(false, undefined, 'task', true).includes(tool));
+    assert.ok(!sessionToolNames(false, undefined, 'task', false).includes(tool));
+    assert.ok(!sessionToolNames(false, undefined, 'chat', true).includes(tool));
+  }
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {
@@ -1204,4 +1331,5 @@ test('standard sessions do not register the benchmark measured-action wrapper', 
     },
   } as unknown as ExtensionAPI);
   assert.equal(names.includes('measured_submit_tx'), false);
+  assert.equal(names.includes(SIMULATE_TX_TOOL), false);
 });

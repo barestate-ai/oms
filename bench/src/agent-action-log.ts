@@ -45,6 +45,7 @@ function summarizeBase() {
       calls: 0,
       executed: 0,
       simulationFailed: 0,
+      signerVerificationFailed: 0,
       alreadyCovered: 0,
       duplicates: 0,
       submitUnconfirmed: 0,
@@ -178,6 +179,7 @@ function omsActions(source: string) {
           for (const result of parsed.results ?? [parsed]) {
             if (result.executed) summary.measuredSubmit.executed += 1;
             if (result.reason === 'simulation-failed') summary.measuredSubmit.simulationFailed += 1;
+            if (result.reason === 'signer-verification-failed') summary.measuredSubmit.signerVerificationFailed += 1;
             if (result.reason === 'already-covered-pairs') summary.measuredSubmit.alreadyCovered += 1;
             if (result.reason === 'duplicate-transaction') summary.measuredSubmit.duplicates += 1;
             if (result.reason === 'submit-unconfirmed') summary.measuredSubmit.submitUnconfirmed += 1;
