@@ -513,8 +513,12 @@ test('measured_submit_tx requires exactly one transaction source', async () => {
   assert.deepEqual(calls, []);
 });
 
-async function measuredBatchTool(files: Record<string, string | { exitCode?: number; stderr?: string }>) {
+async function measuredBatchTool(
+  files: Record<string, string | { exitCode?: number; stderr?: string }>,
+  build?: { exitCode?: number; stdout?: string; stderr?: string },
+) {
   const calls: string[][] = [];
+  const timeouts: Array<number | undefined> = [];
   let submissions = 0;
   const hooks = createSessionHooks(
     { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
@@ -524,8 +528,19 @@ async function measuredBatchTool(files: Record<string, string | { exitCode?: num
       taskRoot: '/work',
       toolchainSummary: 'ok',
       sandboxTools: {
-        execute: async (argv: string[]) => {
+        execute: async (argv: string[], _signal?: AbortSignal, timeoutMs?: number) => {
           calls.push(argv);
+          timeouts.push(timeoutMs);
+          if (argv[0] === '/bin/sh') {
+            return {
+              exitCode: build?.exitCode ?? 0,
+              stdout: build?.stdout ?? '',
+              stderr: build?.stderr ?? '',
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          }
           if (argv[0] === 'cat') {
             const entry = files[argv[1]!];
             const value: { exitCode?: number; stderr?: string; stdout?: string } | undefined =
@@ -574,7 +589,7 @@ async function measuredBatchTool(files: Record<string, string | { exitCode?: num
       registered.set(tool.name, tool);
     },
   } as unknown as ExtensionAPI);
-  return { tool: registered.get('measured_submit_tx'), calls };
+  return { tool: registered.get('measured_submit_tx'), calls, timeouts };
 }
 
 const replyJson = (text: string) => JSON.parse(text.split('\n\nMeasured-action scoreboard:')[0]!);
@@ -608,6 +623,112 @@ test('measured_submit_tx submits transactionFiles in order in one call with one 
     'each file is read, simulated and submitted before the next one',
   );
   assert.equal(calls.filter((argv) => argv[0] === './submit-tx').length, 2);
+});
+
+test('measured_submit_tx runs buildCommand before reading and submitting transactionFiles in order', async () => {
+  const buildOutput = `build start\n${'x'.repeat(700)}build end\n`;
+  const { tool, calls, timeouts } = await measuredBatchTool(
+    { 'built/one.base64': 'AAECAwQ=\n', 'built/two.base64': 'BQYHCAk=' },
+    { stdout: buildOutput },
+  );
+  const result = await tool.execute('build-batch', {
+    transactionFiles: ['built/one.base64', 'built/two.base64'],
+    family: 'system',
+    buildCommand: 'node build.mjs',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.match(
+    tool.description,
+    /Pass buildCommand to run your builder script first in the same call; files are submitted only if it exits 0\./,
+  );
+  assert.equal(reply.build.exitCode, 0);
+  assert.equal(reply.build.output, buildOutput.slice(-600));
+  assert.deepEqual(
+    reply.results.map((entry: any) => [entry.transactionFile, entry.executed, entry.ok]),
+    [
+      ['built/one.base64', true, true],
+      ['built/two.base64', true, true],
+    ],
+  );
+  assert.deepEqual(
+    calls.map((argv) => (argv[0] === 'node' ? ['node', argv[3]] : argv)),
+    [
+      ['/bin/sh', '-c', 'node build.mjs'],
+      ['cat', 'built/one.base64'],
+      ['node', 'AAECAwQ='],
+      ['./submit-tx', 'AAECAwQ='],
+      ['cat', 'built/two.base64'],
+      ['node', 'BQYHCAk='],
+      ['./submit-tx', 'BQYHCAk='],
+    ],
+    'the builder finishes before each file is read, simulated and submitted in order',
+  );
+  assert.equal(timeouts[0], 120_000);
+});
+
+test('measured_submit_tx refuses a failed buildCommand without budget or submission', async () => {
+  const stderr = `${'e'.repeat(80)}builder failed`;
+  const { tool, calls } = await measuredBatchTool(
+    { 'built/one.base64': 'AAECAwQ=' },
+    { exitCode: 2, stdout: `${'s'.repeat(1_900)}stdout-end\n`, stderr },
+  );
+  const result = await tool.execute('failed-build', {
+    transactionFile: 'built/one.base64',
+    family: 'system',
+    buildCommand: 'node build.mjs',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(result.isError, true);
+  assert.equal(reply.executed, false);
+  assert.equal(reply.reason, 'build-command-failed');
+  assert.equal(reply.budgetConsumed, false);
+  assert.equal(reply.build.exitCode, 2);
+  assert.equal(reply.build.output.length, 2_000);
+  assert.match(reply.build.output, /stdout-end/);
+  assert.equal(reply.build.output.endsWith('builder failed'), true);
+  assert.match(reply.error, /exited with code 2/);
+  assert.match(reply.error, /transaction files were not submitted/);
+  assert.match(reply.instruction, /no measured budget was consumed/);
+  assert.deepEqual(calls, [['/bin/sh', '-c', 'node build.mjs']], 'the failed builder is the only sandbox operation');
+});
+
+test('measured_submit_tx rejects buildCommand without transaction files', async () => {
+  const { tool, calls } = await measuredBatchTool({}, { stdout: 'must not run' });
+  await assert.rejects(
+    tool.execute('inline-build', { transaction: 'AA==', family: 'system', buildCommand: 'node build.mjs' }),
+    /buildCommand requires transactionFile or transactionFiles/,
+  );
+  await assert.rejects(
+    tool.execute('sourceless-build', { family: 'system', buildCommand: 'node build.mjs' }),
+    /buildCommand requires transactionFile or transactionFiles/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('measured_submit_tx refuses a buildCommand that invokes submit-tx before running it', async () => {
+  const { tool, calls } = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=' }, { stdout: 'must not run' });
+  const result = await tool.execute('direct-build', {
+    transactionFile: 'built/one.base64',
+    family: 'system',
+    buildCommand: 'node build.mjs; ./submit-tx built/one.base64',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(result.isError, true);
+  assert.equal(reply.executed, false);
+  assert.equal(reply.reason, 'build-command-direct-submit');
+  assert.equal(reply.budgetConsumed, false);
+  assert.match(reply.error, /transaction files were not submitted/);
+  assert.deepEqual(calls, [], 'the unsafe command never reaches the sandbox');
+
+  const heredocCommand = ["cat <<'EOF' > notes.txt", './submit-tx abc', 'EOF', 'node build.mjs'].join('\n');
+  const heredocRun = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=' });
+  const allowed = await heredocRun.tool.execute('heredoc-build', {
+    transactionFile: 'built/one.base64',
+    family: 'system',
+    buildCommand: heredocCommand,
+  });
+  assert.equal(replyJson(allowed.content[0].text).executed, true);
+  assert.deepEqual(heredocRun.calls[0], ['/bin/sh', '-c', heredocCommand]);
 });
 
 test('measured_submit_tx compacts cumulative score pairs and execution logs in model-facing results', async () => {

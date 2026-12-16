@@ -425,7 +425,7 @@ export function shellCommandWithoutHeredocBodies(command: string): string {
   return kept.join('\n');
 }
 
-function isDirectSubmitShellCommand(command: string): boolean {
+export function isDirectSubmitShellCommand(command: string): boolean {
   return /(?:^|[;&|\n])\s*(?:node\s+)?(?:[\w.-]*\/)*submit-tx\s+(?!--status(?:\s|$|;|&|\|))/.test(
     shellCommandWithoutHeredocBodies(command),
   );

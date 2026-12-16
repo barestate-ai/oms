@@ -3,6 +3,7 @@ import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
 import type { BenchmarkProgressState } from './session-types.ts';
 import type { ReferenceProgram } from './program-reference-data.ts';
+import { isDirectSubmitShellCommand } from '../guards.ts';
 import {
   collapseCountBytePairs,
   countByteProgramIds,
@@ -531,6 +532,7 @@ export interface MeasuredSubmitExecutors {
   simulationPreflight?: boolean;
   /** Reads a workspace-relative transaction file inside the session sandbox. */
   readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
+  run?: (command: string, signal?: AbortSignal) => Promise<SandboxResult>;
 }
 
 function validateTransactionFilePath(path: string): void {
@@ -561,6 +563,10 @@ const simulationFailureText = (value: TransactionSimulationResult): string => {
   return `${error}${logs}`;
 };
 
+const tailOutput = (output: string, limit: number) => output.slice(Math.max(0, output.length - limit));
+
+const combinedOutput = (run: SandboxResult) => `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
+
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
   progress?: BenchmarkProgressState,
@@ -589,7 +595,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/listed-instruction pairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/listed-instruction pairs/score/budget results by stable family label, and returns exact coverage and execution facts. Pass buildCommand to run your builder script first in the same call; files are submitted only if it exits 0. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -615,6 +621,12 @@ export function createMeasuredSubmitExtension(
             },
           ),
         ),
+        buildCommand: Type.Optional(
+          Type.String({
+            description:
+              'Shell command to run in the workspace before reading transactionFile or transactionFiles; files are submitted only if it exits 0',
+          }),
+        ),
         family: Type.Optional(
           Type.String({
             description:
@@ -637,6 +649,24 @@ export function createMeasuredSubmitExtension(
             throw new Error('family must be a stable lowercase label of at most 80 characters');
           return family;
         };
+        const respond = (reply: Record<string, unknown>, isError = false) => ({
+          content: [
+            {
+              type: 'text' as const,
+              text: `${JSON.stringify(reply, null, 2)}
+
+${benchmarkScoreboardText(scoreboard)}`,
+            },
+          ],
+          details: undefined,
+          isError,
+        });
+        if (
+          params.buildCommand !== undefined &&
+          params.transactionFile === undefined &&
+          params.transactionFiles === undefined
+        )
+          throw new Error('buildCommand requires transactionFile or transactionFiles');
         const sourceCount =
           (params.transaction !== undefined ? 1 : 0) +
           (params.transactionFile !== undefined ? 1 : 0) +
@@ -681,6 +711,62 @@ export function createMeasuredSubmitExtension(
         if (!batch && params.transactionFile !== undefined) validateTransactionFilePath(params.transactionFile);
         if ((params.transactionFile !== undefined || batch) && !execute.readFile)
           throw new Error('transactionFile requires a sandbox file reader');
+
+        let build: { exitCode: number; output: string } | undefined;
+        if (params.buildCommand !== undefined) {
+          if (isDirectSubmitShellCommand(params.buildCommand))
+            return respond(
+              {
+                executed: false,
+                reason: 'build-command-direct-submit',
+                budgetConsumed: false,
+                error: 'buildCommand must not invoke ./submit-tx; transaction files were not submitted',
+                instruction:
+                  'buildCommand is only for building transaction files. Submit them through measured_submit_tx; this call consumed no measured budget.',
+              },
+              true,
+            );
+          if (!execute.run) throw new Error('buildCommand requires a sandbox command runner');
+          let buildRun: SandboxResult;
+          try {
+            buildRun = await execute.run(params.buildCommand, signal);
+          } catch (error) {
+            buildRun = {
+              exitCode: 1,
+              stdout: '',
+              stderr: (error as Error).message,
+              truncated: false,
+              timedOut: false,
+              cancelled: false,
+            };
+          }
+          const output = combinedOutput(buildRun);
+          if (buildRun.exitCode !== 0 || buildRun.timedOut || buildRun.cancelled) {
+            const status = buildRun.timedOut
+              ? 'timed out'
+              : buildRun.cancelled
+                ? 'was cancelled'
+                : `exited with code ${buildRun.exitCode}`;
+            return respond(
+              {
+                executed: false,
+                reason: 'build-command-failed',
+                budgetConsumed: false,
+                build: {
+                  exitCode: buildRun.exitCode,
+                  output: tailOutput(output, 2_000),
+                  ...(buildRun.timedOut ? { timedOut: true } : {}),
+                  ...(buildRun.cancelled ? { cancelled: true } : {}),
+                },
+                error: `buildCommand ${status}; transaction files were not submitted`,
+                instruction:
+                  'The builder command did not complete successfully, so the transaction files were not read, simulated or submitted and no measured budget was consumed. Fix the builder or its inputs, then retry.',
+              },
+              true,
+            );
+          }
+          build = { exitCode: buildRun.exitCode, output: tailOutput(output, 600) };
+        }
 
         const unavailableFile = (transactionFile: string, detail: string) => ({
           reply: {
@@ -903,7 +989,7 @@ export function createMeasuredSubmitExtension(
             }
             scoreboard.executedTransactions += 1;
             scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
-            const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
+            const output = combinedOutput(run);
             let measured: MeasuredSubmitResult;
             try {
               measured = parseMeasuredSubmitOutput(run.stdout);
@@ -1002,19 +1088,10 @@ export function createMeasuredSubmitExtension(
         }
         if (results.some((result) => result.executed === true)) scoreboard.executedSubmitCalls += 1;
         const isError = itemFailed.length > 0 && itemFailed.every(Boolean);
-        const reply = batch ? { results } : results[0]!;
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `${JSON.stringify(reply, null, 2)}
-
-${benchmarkScoreboardText(scoreboard)}`,
-            },
-          ],
-          details: undefined,
-          isError,
-        };
+        const reply = batch
+          ? { results, ...(build ? { build } : {}) }
+          : { ...results[0]!, ...(build ? { build } : {}) };
+        return respond(reply, isError);
       },
     });
   };
