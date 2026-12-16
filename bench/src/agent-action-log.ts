@@ -169,7 +169,7 @@ function omsActions(source: string) {
       });
       if (tool === 'measured_submit_tx') {
         try {
-          const jsonOutput = output.split('\n\nMeasured-action scoreboard:')[0]!;
+          const jsonOutput = output.split('\n\n')[0]!;
           const parsed = JSON.parse(jsonOutput) as {
             executed?: boolean;
             reason?: string;

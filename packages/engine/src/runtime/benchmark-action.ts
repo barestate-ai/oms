@@ -468,6 +468,64 @@ function missingListedFirstBytesText(
   return missing.length > 20 ? `${shown} (+${missing.length - 20} more)` : shown;
 }
 
+interface UntriedOpportunity {
+  name: string;
+  program: string;
+  instructionCount: number;
+  installedClient: boolean;
+}
+
+function touchedPrograms(scoreboard: BenchmarkScoreboard): Set<string> {
+  const programs = new Set([...scoreboard.coveredPairs, ...scoreboard.scoredPairs].map(pairProgram));
+  for (const program of scoreboard.attemptedEmptyDataInstructions.keys()) programs.add(program);
+  return programs;
+}
+
+function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportunity[] {
+  const programs = touchedPrograms(scoreboard);
+  return [
+    ...programReference()
+      .programs.filter(
+        (program) => program.category === 'native' && !MEMO_PROGRAM_IDS.has(program.id) && !programs.has(program.id),
+      )
+      .map((program) => ({
+        name: program.name,
+        program: program.id,
+        instructionCount: referenceListedInstructionCount(program),
+        installedClient: false,
+      })),
+    ...(scoreboard.installedClients ?? [])
+      .filter(
+        (client) =>
+          client.name !== 'memo' &&
+          !MEMO_PROGRAM_IDS.has(client.address) &&
+          !isReferencedProgramId(client.address) &&
+          !programs.has(client.address),
+      )
+      .map((client) => ({
+        name: client.name,
+        program: client.address,
+        instructionCount: client.instructionCount,
+        installedClient: true,
+      })),
+  ].sort(
+    (a, b) =>
+      Number(b.installedClient) - Number(a.installedClient) ||
+      a.instructionCount - b.instructionCount ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+const untriedEntryText = (opportunity: UntriedOpportunity) => `${opportunity.name} (${opportunity.instructionCount})`;
+
+function untriedOpportunityLine(scoreboard: BenchmarkScoreboard): string {
+  const opportunities = untriedOpportunities(scoreboard);
+  const shown = opportunities.slice(0, 6);
+  if (!shown.length) return 'untried (installed clients first, then cheapest): none';
+  const remaining = opportunities.length - shown.length;
+  return `untried (installed clients first, then cheapest): ${shown.map(untriedEntryText).join(', ')}${remaining ? `, +${remaining} more` : ''}`;
+}
+
 /** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */
 export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
   const ranked = rankedFamilies(scoreboard);
@@ -490,8 +548,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         )
         .join('; ')}`
     : 'families: none measured';
-  const programs = new Set([...scoreboard.coveredPairs, ...scoreboard.scoredPairs].map(pairProgram));
-  for (const program of scoreboard.attemptedEmptyDataInstructions.keys()) programs.add(program);
+  const programs = touchedPrograms(scoreboard);
   const coverage = programs.size
     ? `coverage: ${[...programs]
         .sort()
@@ -517,39 +574,23 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         })
         .join('; ')}`
     : 'coverage: none scored or disproven yet';
-  const untouchedCore = programReference()
-    .programs.filter(
-      (program) => program.category === 'native' && !MEMO_PROGRAM_IDS.has(program.id) && !programs.has(program.id),
-    )
-    .sort(
-      (a, b) => referenceListedInstructionCount(a) - referenceListedInstructionCount(b) || a.name.localeCompare(b.name),
-    )
-    .map((program) => `${program.name} (${referenceListedInstructionCount(program)} listed)`);
-  const untouchedInstalledClients = (scoreboard.installedClients ?? [])
-    .filter(
-      (client) =>
-        client.name !== 'memo' &&
-        !MEMO_PROGRAM_IDS.has(client.address) &&
-        !isReferencedProgramId(client.address) &&
-        !programs.has(client.address),
-    )
-    .sort((a, b) => a.instructionCount - b.instructionCount || a.name.localeCompare(b.name))
-    .map((client) => `${client.name} (${client.instructionCount} instructions)`);
-  const untouchedCoreText = `untouched core programs: ${untouchedCore.length ? untouchedCore.join(', ') : 'none'}${
-    untouchedInstalledClients.length ? `; untouched installed clients: ${untouchedInstalledClients.join(', ')}` : ''
-  }`;
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
   return [
-    'Measured-action scoreboard:',
+    untriedOpportunityLine(scoreboard),
     scoreText,
     ...(budgetFacts ? [budgetFacts] : []),
     volumeText,
     families,
     coverage,
-    untouchedCoreText,
     preflightText,
   ].join('\n');
+}
+
+function compactBenchmarkStatusText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
+  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
+  const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; budget: ${scoreboard.submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`;
+  return `${scoreText}\n${untriedOpportunityLine(scoreboard)}`;
 }
 
 /** The trusted executor is the session sandbox, so Docker benches execute inside the task container. */
@@ -600,6 +641,42 @@ const tailOutput = (output: string, limit: number) => output.slice(Math.max(0, o
 
 const combinedOutput = (run: SandboxResult) => `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
 
+function dominantProgramInExtraction(extraction: TransactionPairExtraction | undefined): string | undefined {
+  const counts = new Map<string, number>();
+  for (const pair of extraction?.pairs ?? []) {
+    const program = pairProgram(pair);
+    counts.set(program, (counts.get(program) ?? 0) + 1);
+  }
+  let dominant: string | undefined;
+  let dominantCount = 0;
+  for (const [program, count] of counts) {
+    if (count > dominantCount) {
+      dominant = program;
+      dominantCount = count;
+    }
+  }
+  return dominant;
+}
+
+const opportunityLabel = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function displayAttemptProgram(program: string): string {
+  const reference = referenceProgramById(program);
+  if (reference) return reference.name;
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(program) ? `${program.slice(0, 4)}...${program.slice(-4)}` : program;
+}
+
+function replyHasExecuted(reply: Record<string, unknown>): boolean {
+  if (reply.executed === true) return true;
+  if (!Array.isArray(reply.results)) return false;
+  return reply.results.some(
+    (result) => typeof result === 'object' && result !== null && 'executed' in result && result.executed === true,
+  );
+}
+
+const replyErrorClass = (reply: Record<string, unknown>) =>
+  typeof reply.reason === 'string' ? reply.reason : 'unknown-error';
+
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
   progress?: BenchmarkProgressState,
@@ -623,6 +700,32 @@ export function createMeasuredSubmitExtension(
   };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
+  const failureStreaks = new Map<string, number>();
+  const noteMeasuredAttempt = (
+    program: string,
+    reply: Record<string, unknown>,
+    countedFailurePrograms: Set<string>,
+    failedAttemptPrograms: Map<string, string>,
+  ) => {
+    if (reply.executed === true) {
+      failureStreaks.delete(program);
+      countedFailurePrograms.delete(program);
+      failedAttemptPrograms.delete(program);
+      if (Array.isArray(reply.newPairs))
+        for (const pair of reply.newPairs)
+          if (typeof pair === 'string' && pair.includes(':')) {
+            failureStreaks.delete(pairProgram(pair));
+            countedFailurePrograms.delete(pairProgram(pair));
+            failedAttemptPrograms.delete(pairProgram(pair));
+          }
+      return;
+    }
+    const errorClass = replyErrorClass(reply);
+    failedAttemptPrograms.set(program, errorClass);
+    if (countedFailurePrograms.has(program)) return;
+    countedFailurePrograms.add(program);
+    failureStreaks.set(program, (failureStreaks.get(program) ?? 0) + 1);
+  };
   let installedClientDiscovery: Promise<void> | undefined;
   const discoverInstalledClients = (signal?: AbortSignal) => {
     installedClientDiscovery ??= (async () => {
@@ -697,18 +800,36 @@ export function createMeasuredSubmitExtension(
             throw new Error('family must be a stable lowercase label of at most 80 characters');
           return family;
         };
-        const respond = (reply: Record<string, unknown>, isError = false) => ({
-          content: [
-            {
-              type: 'text' as const,
-              text: `${JSON.stringify(reply, null, 2)}
+        const countedFailurePrograms = new Set<string>();
+        const failedAttemptPrograms = new Map<string, string>();
+        const respond = (reply: Record<string, unknown>, isError = false) => {
+          const streakNotices = [...failedAttemptPrograms].flatMap(([program, errorClass]) => {
+            const count = failureStreaks.get(program) ?? 0;
+            if (count !== 3 && count !== 6 && count !== 9) return [];
+            const firstUntried = untriedOpportunities(scoreboard).find(
+              (opportunity) =>
+                opportunity.program !== program && opportunityLabel(opportunity.name) !== opportunityLabel(program),
+            );
+            return [
+              `${displayAttemptProgram(program)}: ${count} failed attempts in a row (last error: ${errorClass}). Switch to an untried program now and come back later: ${firstUntried ? untriedEntryText(firstUntried) : 'none'}.`,
+            ];
+          });
+          const status = replyHasExecuted(reply)
+            ? benchmarkScoreboardText(scoreboard)
+            : compactBenchmarkStatusText(scoreboard);
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: `${JSON.stringify(reply, null, 2)}
 
-${benchmarkScoreboardText(scoreboard)}`,
-            },
-          ],
-          details: undefined,
-          isError,
-        });
+${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
+              },
+            ],
+            details: undefined,
+            isError,
+          };
+        };
         if (
           params.buildCommand !== undefined &&
           params.transactionFile === undefined &&
@@ -759,21 +880,25 @@ ${benchmarkScoreboardText(scoreboard)}`,
         if (!batch && params.transactionFile !== undefined) validateTransactionFilePath(params.transactionFile);
         if ((params.transactionFile !== undefined || batch) && !execute.readFile)
           throw new Error('transactionFile requires a sandbox file reader');
+        const noteSourceFamilies = (reply: Record<string, unknown>) => {
+          for (const family of new Set(sources.map((source) => source.family)))
+            noteMeasuredAttempt(family, reply, countedFailurePrograms, failedAttemptPrograms);
+        };
 
         let build: { exitCode: number; output: string } | undefined;
         if (params.buildCommand !== undefined) {
-          if (isDirectSubmitShellCommand(params.buildCommand))
-            return respond(
-              {
-                executed: false,
-                reason: 'build-command-direct-submit',
-                budgetConsumed: false,
-                error: 'buildCommand must not invoke ./submit-tx; transaction files were not submitted',
-                instruction:
-                  'buildCommand is only for building transaction files. Submit them through measured_submit_tx; this call consumed no measured budget.',
-              },
-              true,
-            );
+          if (isDirectSubmitShellCommand(params.buildCommand)) {
+            const reply = {
+              executed: false,
+              reason: 'build-command-direct-submit',
+              budgetConsumed: false,
+              error: 'buildCommand must not invoke ./submit-tx; transaction files were not submitted',
+              instruction:
+                'buildCommand is only for building transaction files. Submit them through measured_submit_tx; this call consumed no measured budget.',
+            };
+            noteSourceFamilies(reply);
+            return respond(reply, true);
+          }
           if (!execute.run) throw new Error('buildCommand requires a sandbox command runner');
           let buildRun: SandboxResult;
           try {
@@ -795,23 +920,22 @@ ${benchmarkScoreboardText(scoreboard)}`,
               : buildRun.cancelled
                 ? 'was cancelled'
                 : `exited with code ${buildRun.exitCode}`;
-            return respond(
-              {
-                executed: false,
-                reason: 'build-command-failed',
-                budgetConsumed: false,
-                build: {
-                  exitCode: buildRun.exitCode,
-                  output: tailOutput(output, 2_000),
-                  ...(buildRun.timedOut ? { timedOut: true } : {}),
-                  ...(buildRun.cancelled ? { cancelled: true } : {}),
-                },
-                error: `buildCommand ${status}; transaction files were not submitted`,
-                instruction:
-                  'The builder command did not complete successfully, so the transaction files were not read, simulated or submitted and no measured budget was consumed. Fix the builder or its inputs, then retry.',
+            const reply = {
+              executed: false,
+              reason: 'build-command-failed',
+              budgetConsumed: false,
+              build: {
+                exitCode: buildRun.exitCode,
+                output: tailOutput(output, 2_000),
+                ...(buildRun.timedOut ? { timedOut: true } : {}),
+                ...(buildRun.cancelled ? { cancelled: true } : {}),
               },
-              true,
-            );
+              error: `buildCommand ${status}; transaction files were not submitted`,
+              instruction:
+                'The builder command did not complete successfully, so the transaction files were not read, simulated or submitted and no measured budget was consumed. Fix the builder or its inputs, then retry.',
+            };
+            noteSourceFamilies(reply);
+            return respond(reply, true);
           }
           build = { exitCode: buildRun.exitCode, output: tailOutput(output, 600) };
         }
@@ -854,7 +978,9 @@ ${benchmarkScoreboardText(scoreboard)}`,
           return { transaction: fileRun.stdout.replace(/\s+/g, '') };
         };
 
+        let currentAttemptProgram: string | undefined;
         const processOne = async (source: Source) => {
+          currentAttemptProgram = source.family;
           scoreboard.attemptedTransactions += 1;
           if (source.transactionFile !== undefined)
             try {
@@ -884,6 +1010,8 @@ ${benchmarkScoreboardText(scoreboard)}`,
               },
               isError: true,
             };
+          const submissionExtraction = extractTransactionPairs(transaction);
+          currentAttemptProgram = dominantProgramInExtraction(submissionExtraction) ?? source.family;
           if (inFlightTransactions.has(transaction) || completedTransactions.has(transaction)) {
             scoreboard.duplicateTransactions += 1;
             return {
@@ -896,7 +1024,6 @@ ${benchmarkScoreboardText(scoreboard)}`,
               },
             };
           }
-          const submissionExtraction = extractTransactionPairs(transaction);
           for (const empty of submissionExtraction?.emptyDataInstructions ?? []) {
             scoreboard.attemptedEmptyDataInstructions.set(
               empty.program,
@@ -1106,20 +1233,26 @@ ${benchmarkScoreboardText(scoreboard)}`,
         const itemFailed: boolean[] = [];
         for (const [index, source] of sources.entries()) {
           const wallSecondsLeft = batch ? effectiveSecondsLeft(scoreboard, Date.now()) : undefined;
-          const processed =
-            wallSecondsLeft !== undefined && wallSecondsLeft <= 0
-              ? {
-                  reply: {
-                    executed: false,
-                    reason: 'benchmark-wall',
-                    budgetConsumed: false,
-                    family: source.family,
-                    error:
-                      'the benchmark wall clock is exhausted; remaining batch entries were not simulated or submitted',
-                  },
-                  isError: true,
-                }
-              : await processOne(source);
+          const wallExhausted = wallSecondsLeft !== undefined && wallSecondsLeft <= 0;
+          const processed = wallExhausted
+            ? {
+                reply: {
+                  executed: false,
+                  reason: 'benchmark-wall',
+                  budgetConsumed: false,
+                  family: source.family,
+                  error:
+                    'the benchmark wall clock is exhausted; remaining batch entries were not simulated or submitted',
+                },
+                isError: true,
+              }
+            : await processOne(source);
+          noteMeasuredAttempt(
+            wallExhausted ? source.family : (currentAttemptProgram ?? source.family),
+            processed.reply,
+            countedFailurePrograms,
+            failedAttemptPrograms,
+          );
           itemFailed.push(
             processed.isError === true || processed.reply.executed !== true || processed.reply.ok === false,
           );

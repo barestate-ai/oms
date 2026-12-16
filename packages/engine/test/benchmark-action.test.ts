@@ -52,8 +52,8 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
   secondsLeft,
 });
 
-const untouchedCoreProgramsLine = (text: string) =>
-  text.split('\n').find((line) => line.startsWith('untouched core programs: '));
+const untriedLine = (text: string) =>
+  text.split('\n').find((line) => line.startsWith('untried (installed clients first, then cheapest): '));
 
 const isClientDiscoveryCall = (argv: readonly string[]) =>
   argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('node_modules/@solana-program') === true;
@@ -111,6 +111,26 @@ function syntheticLegacyTransaction(instructions: Array<{ program: string; data:
   return Buffer.from(bytes).toString('base64');
 }
 
+const coverReferencePrograms = (board: ReturnType<typeof createBenchmarkScoreboard>, names: readonly string[]) => {
+  for (const program of programReference().programs)
+    if (names.includes(program.name)) board.coveredPairs.add(`${program.id}:0`);
+};
+
+const coverCheapestNativePrograms = (board: ReturnType<typeof createBenchmarkScoreboard>) =>
+  coverReferencePrograms(board, [
+    'Config',
+    'Ed25519 Precompile',
+    'Feature Gate',
+    'Secp256k1 Precompile',
+    'Secp256r1 Precompile',
+    'BPF Loader',
+  ]);
+
+const coverAllNativePrograms = (board: ReturnType<typeof createBenchmarkScoreboard>) => {
+  for (const program of programReference().programs)
+    if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
+};
+
 test('the benchmark scoreboard reports coverage and execution facts without allocation or pace advice', () => {
   const now = 1_000_000;
   const board = createBenchmarkScoreboard(now - 600_000);
@@ -149,52 +169,54 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   );
 });
 
-test('the benchmark scoreboard lists untouched native programs ascending by listed instruction count and omits memo', () => {
-  const line = untouchedCoreProgramsLine(benchmarkScoreboardText(createBenchmarkScoreboard()));
-  assert.ok(line);
-  assert.match(
-    line,
-    /^untouched core programs: Config \(1 listed\), Ed25519 Precompile \(1 listed\), Feature Gate \(1 listed\), Secp256k1 Precompile \(1 listed\), Secp256r1 Precompile \(1 listed\), BPF Loader \(2 listed\), Associated Token Account \(4 listed\)/,
-  );
-  const entries = line
-    .replace(/^untouched core programs: /, '')
-    .split(', ')
-    .map((entry) => {
-      const match = /^(.*) \((\d+) listed\)$/.exec(entry);
-      assert.ok(match);
-      return { name: match[1]!, count: Number(match[2]) };
-    });
-  assert.deepEqual(
-    entries,
-    [...entries].sort((a, b) => a.count - b.count || a.name.localeCompare(b.name)),
-  );
+test('the benchmark scoreboard starts with untried opportunities cheapest-first, capped at six with truncation', () => {
+  const text = benchmarkScoreboardText(createBenchmarkScoreboard());
+  const lines = text.split('\n');
   assert.equal(
-    entries.some((entry) => entry.name === 'Memo'),
-    false,
+    lines[0],
+    'untried (installed clients first, then cheapest): Config (1), Ed25519 Precompile (1), Feature Gate (1), Secp256k1 Precompile (1), Secp256r1 Precompile (1), BPF Loader (2), +14 more',
   );
-  assert.equal(entries.find((entry) => entry.name === 'Vote')?.count, 12);
+  assert.match(lines[1]!, /^score: headline 0 strict 0; listed instruction pairs 0$/);
+  assert.equal(lines[0]?.includes('Memo ('), false);
 });
 
-test('the benchmark scoreboard drops an untouched native program after a scored pair or an empty-data attempt', () => {
+test('the benchmark scoreboard merges untried native programs and installed clients in one cheapest-first line', () => {
+  const board = createBenchmarkScoreboard();
+  coverCheapestNativePrograms(board);
+  board.installedClients = [
+    { name: 'system', address: SYSTEM_PROGRAM, instructionCount: 14 },
+    { name: 'zz-client', address: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbRjT6Kf1u5Z7L', instructionCount: 9 },
+    { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
+    { name: 'memo', address: 'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH', instructionCount: 1 },
+    { name: 'legacy-memo-client', address: 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo', instructionCount: 1 },
+  ];
+  assert.equal(
+    untriedLine(benchmarkScoreboardText(board)),
+    'untried (installed clients first, then cheapest): record (5), zz-client (9), Associated Token Account (4), Address Lookup Table (5), Compute Budget (5), Name Service (5), +10 more',
+  );
+});
+
+test('the benchmark scoreboard drops an untried native program after a scored pair or an empty-data attempt', () => {
   const associatedToken = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
   const scoredBoard = createBenchmarkScoreboard();
+  coverCheapestNativePrograms(scoredBoard);
   recordMeasuredSubmission(scoredBoard, 'token', { ok: true, newPairs: [`${associatedToken}:0`] });
-  const scoredLine = untouchedCoreProgramsLine(benchmarkScoreboardText(scoredBoard));
+  const scoredLine = untriedLine(benchmarkScoreboardText(scoredBoard));
   assert.equal(scoredLine?.includes('Associated Token Account ('), false);
-  assert.match(scoredLine!, /BPF Loader \(2 listed\)/);
+  assert.match(scoredLine!, /^untried \(installed clients first, then cheapest\): Address Lookup Table \(5\)/);
 
   const emptyDataBoard = createBenchmarkScoreboard();
+  coverCheapestNativePrograms(emptyDataBoard);
   emptyDataBoard.attemptedEmptyDataInstructions.set(associatedToken, 1);
-  const emptyDataLine = untouchedCoreProgramsLine(benchmarkScoreboardText(emptyDataBoard));
+  const emptyDataLine = untriedLine(benchmarkScoreboardText(emptyDataBoard));
   assert.equal(emptyDataLine?.includes('Associated Token Account ('), false);
-  assert.match(emptyDataLine!, /BPF Loader \(2 listed\)/);
+  assert.match(emptyDataLine!, /^untried \(installed clients first, then cheapest\): Address Lookup Table \(5\)/);
 });
 
-test('the benchmark scoreboard prints no untouched core programs once every native program is covered', () => {
+test('the benchmark scoreboard prints no untried opportunities once every native program is covered', () => {
   const board = createBenchmarkScoreboard();
-  for (const program of programReference().programs)
-    if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
-  assert.equal(untouchedCoreProgramsLine(benchmarkScoreboardText(board)), 'untouched core programs: none');
+  coverAllNativePrograms(board);
+  assert.equal(untriedLine(benchmarkScoreboardText(board)), 'untried (installed clients first, then cheapest): none');
 });
 
 test('installed client discovery parsing accepts machine lines and ignores malformed output', () => {
@@ -217,47 +239,34 @@ test('installed client discovery parsing accepts machine lines and ignores malfo
   );
 });
 
-test('the benchmark scoreboard appends untouched installed clients sorted by instruction count and dedupes reference programs', () => {
-  const board = createBenchmarkScoreboard();
-  board.installedClients = [
-    { name: 'system', address: SYSTEM_PROGRAM, instructionCount: 14 },
-    { name: 'zz-client', address: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbRjT6Kf1u5Z7L', instructionCount: 9 },
-    { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
-    { name: 'memo', address: 'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH', instructionCount: 1 },
-    { name: 'legacy-memo-client', address: 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo', instructionCount: 1 },
-  ];
-  const line = untouchedCoreProgramsLine(benchmarkScoreboardText(board));
-  assert.match(line!, /; untouched installed clients: record \(5 instructions\), zz-client \(9 instructions\)$/);
-  assert.equal(line?.includes('system ('), false);
-  assert.equal(line?.includes('memo ('), false);
-  assert.equal(line?.includes('legacy-memo-client ('), false);
-});
-
 test('the benchmark scoreboard removes an installed client after its program is scored, covered, or empty-data attempted', () => {
   const record = 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5';
   const client = { name: 'record', address: record, instructionCount: 5 };
   const scoredBoard = createBenchmarkScoreboard();
+  coverAllNativePrograms(scoredBoard);
   scoredBoard.installedClients = [client];
   recordMeasuredSubmission(scoredBoard, 'record', { ok: true, newPairs: [`${record}:0`] });
   assert.equal(
-    untouchedCoreProgramsLine(benchmarkScoreboardText(scoredBoard))?.includes('untouched installed clients'),
-    false,
+    untriedLine(benchmarkScoreboardText(scoredBoard)),
+    'untried (installed clients first, then cheapest): none',
   );
 
   const coveredBoard = createBenchmarkScoreboard();
+  coverAllNativePrograms(coveredBoard);
   coveredBoard.installedClients = [client];
   coveredBoard.coveredPairs.add(`${record}:1`);
   assert.equal(
-    untouchedCoreProgramsLine(benchmarkScoreboardText(coveredBoard))?.includes('untouched installed clients'),
-    false,
+    untriedLine(benchmarkScoreboardText(coveredBoard)),
+    'untried (installed clients first, then cheapest): none',
   );
 
   const emptyDataBoard = createBenchmarkScoreboard();
+  coverAllNativePrograms(emptyDataBoard);
   emptyDataBoard.installedClients = [client];
   emptyDataBoard.attemptedEmptyDataInstructions.set(record, 1);
   assert.equal(
-    untouchedCoreProgramsLine(benchmarkScoreboardText(emptyDataBoard))?.includes('untouched installed clients'),
-    false,
+    untriedLine(benchmarkScoreboardText(emptyDataBoard)),
+    'untried (installed clients first, then cheapest): none',
   );
 });
 
@@ -447,7 +456,10 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   const text = result.content[0].text;
   assert.match(text, /"newPairs": \[/);
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
-  assert.match(text, /Measured-action scoreboard:/);
+  const statusLines = replyStatus(text).split('\n');
+  assert.match(statusLines[0]!, /^untried \(installed clients first, then cheapest\): /);
+  assert.match(statusLines[1]!, /^score: headline 1 strict /);
+  assert.match(text, /coverage:/);
   assert.match(text, /governance 1\/1 new listed pairs\/executed submission/);
   assert.equal(progress.actionsUsed, 1);
   assert.equal(progress.submissionsLeft, 49);
@@ -696,7 +708,12 @@ async function measuredBatchTool(
   return { tool: registered.get('measured_submit_tx'), calls, timeouts };
 }
 
-const replyJson = (text: string) => JSON.parse(text.split('\n\nMeasured-action scoreboard:')[0]!);
+const replyParts = (text: string) => {
+  const [json = '', ...status] = text.split('\n\n');
+  return { json, status: status.join('\n\n') };
+};
+const replyJson = (text: string) => JSON.parse(replyParts(text).json);
+const replyStatus = (text: string) => replyParts(text).status;
 
 test('measured_submit_tx submits transactionFiles in order in one call with one result per transaction', async () => {
   const { tool, calls } = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=\n', 'built/two.base64': 'BQYHCAk=' });
@@ -1008,9 +1025,9 @@ test('measured_submit_tx discovers installed clients once and appends untouched 
   assert.match(commands[0]!, /node_modules\/@solana-program/);
   assert.match(commands[0]!, /dist\/types\/generated\/programs/);
   assert.match(commands[0]!, /dist\/types\/generated\/instructions/);
-  assert.match(first.content[0].text, /; untouched installed clients: record \(5 instructions\)/);
-  assert.equal(first.content[0].text.includes('system (14 instructions)'), false);
-  assert.equal(first.content[0].text.includes('memo (1 instructions)'), false);
+  assert.match(untriedLine(first.content[0].text)!, /\+15 more$/);
+  assert.equal(first.content[0].text.includes('system (14)'), false);
+  assert.equal(first.content[0].text.includes('memo (1)'), false);
 });
 
 test('measured_submit_tx omits installed clients after a discovery failure and never retries it', async () => {
@@ -1029,8 +1046,8 @@ test('measured_submit_tx omits installed clients after a discovery failure and n
     const second = await tool.execute('second', { transaction: 'AQ==', family: 'system' });
     assert.equal(commands, 1, mode);
     assert.equal(replyJson(first.content[0].text).executed, true, mode);
-    assert.doesNotMatch(first.content[0].text, /untouched installed clients/, mode);
-    assert.doesNotMatch(second.content[0].text, /untouched installed clients/, mode);
+    assert.match(untriedLine(first.content[0].text)!, /\+14 more$/, mode);
+    assert.match(untriedLine(second.content[0].text)!, /\+14 more$/, mode);
   }
 });
 
@@ -1051,7 +1068,7 @@ test('measured_submit_tx makes no installed-client discovery call when the sandb
   assert.equal(replyJson(result.content[0].text).executed, true);
   assert.equal(simulations, 1);
   assert.equal(submissions, 1);
-  assert.doesNotMatch(result.content[0].text, /untouched installed clients/);
+  assert.match(untriedLine(result.content[0].text)!, /\+14 more$/);
 });
 
 test('measured_submit_tx replies submit-unconfirmed on an exception and allows the bytes to retry', async () => {
@@ -1126,6 +1143,54 @@ test('measured_submit_tx re-simulates bytes after a failed simulation instead of
   assert.equal(replyJson(second.content[0].text).executed, true);
   assert.equal(simulations, 2);
   assert.deepEqual(submissions, ['AAECAwQ=']);
+});
+
+test('measured_submit_tx warns after three failures on one program and resets the streak after execution', async () => {
+  const initial = syntheticLegacyTransaction([{ program: SYSTEM_PROGRAM, data: [2, 0, 0, 0] }]);
+  const later = [3, 4, 5].map((byte) =>
+    syntheticLegacyTransaction([{ program: SYSTEM_PROGRAM, data: [byte, 0, 0, 0] }]),
+  );
+  let simulations = 0;
+  const tool = await directMeasuredTool({
+    simulate: async () => {
+      const index = simulations;
+      simulations += 1;
+      return sandboxResult(
+        JSON.stringify(
+          index === 3
+            ? { err: null, logs: [], unitsConsumed: 1 }
+            : { err: { InstructionError: [0, 'InvalidInstructionData'] }, logs: ['bad ix'], unitsConsumed: 1 },
+        ),
+      );
+    },
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [`${SYSTEM_PROGRAM}:2`]))),
+  });
+
+  const first = await tool.execute('first', { transaction: initial, family: 'system' });
+  const second = await tool.execute('second', { transaction: initial, family: 'system' });
+  const third = await tool.execute('third', { transaction: initial, family: 'system' });
+  assert.doesNotMatch(first.content[0].text, /failed attempts in a row/);
+  assert.doesNotMatch(second.content[0].text, /failed attempts in a row/);
+  assert.match(
+    third.content[0].text,
+    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Config \(1\)\./,
+  );
+
+  const executed = await tool.execute('executed', { transaction: initial, family: 'system' });
+  assert.equal(replyJson(executed.content[0].text).executed, true);
+  const postReset: string[] = [];
+  for (const [index, transaction] of later.entries()) {
+    const result = await tool.execute(`post-${index}`, { transaction, family: 'system' });
+    assert.equal(replyJson(result.content[0].text).reason, 'simulation-failed');
+    postReset.push(result.content[0].text);
+  }
+  assert.doesNotMatch(postReset[0]!, /failed attempts in a row/);
+  assert.doesNotMatch(postReset[1]!, /failed attempts in a row/);
+  assert.match(
+    postReset[2]!,
+    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Config \(1\)\./,
+  );
+  assert.doesNotMatch(postReset[2]!, /System: 6 failed attempts in a row/);
 });
 
 test('measured_submit_tx accepts whitespace and newlines inside a transaction file', async () => {
@@ -1336,7 +1401,13 @@ test('measured_submit_tx blocks an exact duplicate after submission without cons
   assert.equal(calls[2], './submit-tx AA==');
   assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
   assert.match(duplicate.content[0].text, /"budgetConsumed": false/);
-  assert.match(duplicate.content[0].text, /1 duplicate transactions blocked without budget/);
+  const status = replyStatus(duplicate.content[0].text);
+  assert.match(
+    status,
+    /^score: headline 1 strict 1; budget: 49 submissions and \d+ seconds left\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 2);
+  assert.doesNotMatch(status, /coverage:|preflight:|submit calls:/);
 });
 
 test('strict transaction wire validation accepts valid bytes and rejects malformed bytes', () => {
@@ -1543,7 +1614,13 @@ test('measured_submit_tx refuses a later Config-only count variant without budge
   assert.deepEqual(reply.unlistedPairs, [fillerPair]);
   assert.match(reply.instruction, /different listed instruction/);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1, 'only the first count form submitted');
-  assert.match(result.content[0].text, /1 unlisted-only transactions blocked without budget/);
+  const status = replyStatus(result.content[0].text);
+  assert.match(
+    status,
+    /^score: headline 1 strict 1; budget: 49 submissions and \d+ seconds left\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 2);
+  assert.doesNotMatch(status, /coverage:|preflight:|submit calls:/);
 });
 
 test('measured_submit_tx accepts count-byte work beside a new listed instruction', async () => {
@@ -1621,10 +1698,13 @@ test('measured_submit_tx refuses a complete transaction with no potentially scor
   assert.equal(reply.budgetConsumed, false);
   assert.equal(calls.length, 1);
   assert.equal(isClientDiscoveryCommand(calls[0]!), true);
-  assert.match(result.content[0].text, /0 unlisted-only transactions blocked without budget/);
-  assert.match(result.content[0].text, /1 no-scoring-pair transactions blocked without budget/);
-  assert.match(result.content[0].text, /missing listed first bytes 0,1,2,3,4,5,6,7,8,9,10,11,12,13/);
-  assert.match(result.content[0].text, /attempted empty-data instructions 1/);
+  const status = replyStatus(result.content[0].text);
+  assert.match(
+    status,
+    /^score: headline 0 strict 0; budget: unknown submissions and unknown seconds left\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 2);
+  assert.doesNotMatch(status, /coverage:|preflight:|submit calls:/);
 });
 
 test('measured_submit_tx accepts byteless instructions beside scoring instructions and reports them', async () => {
@@ -1777,17 +1857,23 @@ test('measured_submit_tx blocks a different-byte transaction whose pairs are alr
   } as unknown as ExtensionAPI);
   const tool = registered.get('measured_submit_tx');
   const first = await tool.execute('first', { transaction: valid, family: 'compute-budget' });
-  assert.equal(JSON.parse(first.content[0].text.split('\n\nMeasured-action scoreboard:')[0]).ok, true);
+  assert.equal(replyJson(first.content[0].text).ok, true);
   assert.equal(calls.length, 3);
   const second = await tool.execute('second', { transaction: mutated, family: 'compute-budget' });
   assert.equal(calls.length, 3);
-  const reply = JSON.parse(second.content[0].text.split('\n\nMeasured-action scoreboard:')[0]);
+  const reply = replyJson(second.content[0].text);
   assert.equal(reply.reason, 'already-covered-pairs');
   assert.equal(reply.budgetConsumed, false);
   assert.deepEqual(reply.coveredPairs, pairs);
   assert.match(reply.instruction, /untried independent family in your ledger/);
   assert.doesNotMatch(JSON.stringify(reply), /MemoSq4gq|noopb9bk|spl-token|stake/);
-  assert.match(second.content[0].text, /1 already-covered transactions blocked without budget/);
+  const status = replyStatus(second.content[0].text);
+  assert.match(
+    status,
+    /^score: headline 3 strict 3; budget: 49 submissions and \d+ seconds left\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 2);
+  assert.doesNotMatch(status, /coverage:|preflight:|submit calls:/);
 });
 
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
@@ -1837,7 +1923,13 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.match(text, /"reason": "simulation-failed"/);
   assert.match(text, /"budgetConsumed": false/);
   assert.match(text, /InvalidInstructionData/);
-  assert.match(text, /preflight: 1 failing simulations blocked without budget/);
+  const status = replyStatus(text);
+  assert.match(
+    status,
+    /^score: headline 0 strict 0; budget: unknown submissions and unknown seconds left\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 2);
+  assert.doesNotMatch(status, /coverage:|preflight:|submit calls:|families:/);
 
   const retried = await registered.get('measured_submit_tx').execute('retry', {
     transaction: 'AA==',
