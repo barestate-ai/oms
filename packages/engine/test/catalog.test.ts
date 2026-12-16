@@ -119,7 +119,7 @@ test('regional TP models keep canonical subscription authentication and explicit
 test('real OpenCode provider wrapper keeps the conversation header and exact corrected transport', async () => {
   const runtime = await runtimeFixture();
   registerOmsCatalog(runtime);
-  for (const key of ['grok', 'deepseek-flash'] as const) {
+  for (const key of ['grok', 'deepseek-flash', 'muse-ember-free', 'deepseek-flash-free', 'mimo-flash-free'] as const) {
     const model = runtime.getPhysicalModel('opencode', MODEL_CATALOG[key].modelId)!;
     let calls = 0;
     const result = await runtime.completeSimple(
@@ -132,7 +132,10 @@ test('real OpenCode provider wrapper keeps the conversation header and exact cor
         maxRetries: 0,
         fetch: async (url, init) => {
           calls++;
-          assert.equal(String(url), `${model.baseUrl}/${key === 'grok' ? 'responses' : 'chat/completions'}`);
+          assert.equal(
+            String(url),
+            `${model.baseUrl}/${key === 'grok' || key === 'muse-ember-free' ? 'responses' : 'chat/completions'}`,
+          );
           assert.equal(new Headers(init?.headers).get('x-opencode-session'), 'catalog-session');
           assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer synthetic-offline-key');
           assert.equal(JSON.parse(String(init?.body)).model, model.id);

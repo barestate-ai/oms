@@ -29,6 +29,9 @@ export function isTinkerInklingFreeRoute(model: Pick<Model<Api>, 'provider' | 'i
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
+function zeroPriced(rates: ModelCostRates): boolean {
+  return rates != null && costFields.every((field) => Number.isFinite(rates[field]) && rates[field] === 0);
+}
 function priced(rates: ModelCostRates): boolean {
   return (
     rates != null &&
@@ -39,9 +42,10 @@ function priced(rates: ModelCostRates): boolean {
 }
 function pricingKnown(model: Model<Api>): boolean {
   if (
-    isTinkerInklingFreeRoute(model) &&
-    !model.cost?.tiers?.length &&
-    costFields.every((field) => model.cost?.[field] === 0)
+    (isTinkerInklingFreeRoute(model) &&
+      !model.cost?.tiers?.length &&
+      costFields.every((field) => model.cost?.[field] === 0)) ||
+    curatedZeroPriced(model)
   )
     return true;
   return priced(model.cost) && (model.cost.tiers ?? []).every((tier) => count(tier.inputTokensAbove) && priced(tier));
@@ -69,6 +73,18 @@ function curatedSpec(model: Model<Api>): WorkerSpec | undefined {
           Object.entries(MIMO_BINDINGS).some(
             ([provider, binding]) => provider === model.provider && binding.baseUrl === model.baseUrl,
           ))),
+  );
+}
+function curatedZeroPriced(model: Model<Api>): boolean {
+  const spec = curatedSpec(model);
+  return (
+    spec !== undefined &&
+    spec.cost.input === 0 &&
+    spec.cost.output === 0 &&
+    spec.cost.cacheRead === 0 &&
+    (spec.cost.cacheWrite ?? 0) === 0 &&
+    zeroPriced(model.cost) &&
+    (model.cost.tiers ?? []).every(zeroPriced)
   );
 }
 
@@ -99,6 +115,7 @@ export function normalizePiUsage(
     (usage.cacheWrite1h !== undefined && (!count(usage.cacheWrite1h) || usage.cacheWrite1h > usage.cacheWrite))
   )
     return null;
+  const zeroCostModel = zeroPriced(model.cost) && (model.cost.tiers ?? []).every(zeroPriced);
   let rates: ModelCostRates = model.cost;
   let threshold = -1;
   for (const tier of model.cost.tiers ?? []) {
@@ -118,7 +135,7 @@ export function normalizePiUsage(
     (Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
       (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
       (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
-      (!free && usage.cacheRead > 0 && rates.cacheRead === 0) ||
+      (!free && usage.cacheRead > 0 && rates.cacheRead === 0 && !zeroCostModel) ||
       (!free && usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free'))
   )
     return null;
