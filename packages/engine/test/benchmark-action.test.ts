@@ -225,9 +225,11 @@ test('the benchmark capped prompt inventories clients, uses short scripts and pa
   assert.match(BENCH_CAPPED_WORK, /emit many independent transactions in one run/);
   assert.match(BENCH_CAPPED_WORK, /one call using transactionFiles in dependency order/);
   assert.match(BENCH_CAPPED_WORK, /missing listed first bytes per program/);
-  assert.doesNotMatch(BENCH_CAPPED_WORK, /untouched programs/);
+  assert.match(BENCH_CAPPED_WORK, /Order work by cost: take the simple first instructions of every untouched program/);
+  assert.match(BENCH_CAPPED_WORK, /the scoreboard lists untouched core programs; the ledger lists installed clients/);
+  assert.match(BENCH_CAPPED_WORK, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
   assert.match(BENCH_CAPPED_WORK, /plain variants of already scored instructions in its sibling programs/);
-  assert.match(BENCH_CAPPED_WORK, /Move on only when a program is blocked by authority or a missing prerequisite/);
+  assert.doesNotMatch(BENCH_CAPPED_WORK, /Move on only when a program is blocked by authority or a missing prerequisite/);
   assert.match(BENCH_CAPPED_WORK, /Pack several missing instructions of one or more programs into each transaction/);
   assert.match(BENCH_CAPPED_WORK, /less than a third of the time is left/);
   assert.doesNotMatch(

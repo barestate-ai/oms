@@ -226,11 +226,13 @@ export const BENCH_CAPPED_WORK = lines(
   ),
   words(
     '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard; it lists',
-    "missing listed first bytes per program. Probe breadth across independent ledger families early, then keep working down a",
-    "program's missing listed instructions while you can build them, simple ones first. Once a program's simple instructions work,",
-    'also try the plain variants of already scored instructions in its sibling programs (same instruction set under another',
-    'program id). Move on only when a program is blocked by authority or a missing prerequisite, not when its per-action gain',
-    'drops. Pack several missing instructions of one or more programs into each transaction.',
+    'missing listed first bytes per program. Order work by cost: take the simple first instructions of every untouched program',
+    '(the scoreboard lists untouched core programs; the ledger lists installed clients) before spending turns on any',
+    "program's hard remaining instructions (multi-step prerequisites, waiting, special authorities), then return to the hard",
+    'tails, simple ones first. At each third of the run, reread the ledger and give any candidate family not yet tried its',
+    "simplest instruction next. Once a program's simple instructions work, also try the plain variants of already scored",
+    'instructions in its sibling programs (same instruction set under another program id). Pack several missing instructions',
+    'of one or more programs into each transaction.',
   ),
   words(
     "4. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",

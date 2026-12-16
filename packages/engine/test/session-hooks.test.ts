@@ -153,11 +153,12 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.match(text, /one call using transactionFiles in dependency order/);
   assert.match(text, /rewriting a one-off builder per transaction/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
-  assert.match(text, /Probe breadth across independent ledger families early/);
+  assert.match(text, /Order work by cost: take the simple first instructions of every untouched program/);
   assert.match(text, /missing listed first bytes per program/);
   assert.match(text, /plain variants of already scored instructions in its sibling programs/);
   assert.match(text, /less than a third of the time is left/);
-  assert.match(text, /Move on only when a program is blocked by authority or a missing prerequisite/);
+  assert.match(text, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
+  assert.doesNotMatch(text, /Move on only when a program is blocked by authority or a missing prerequisite/);
   assert.match(text, /Prefer @solana\/web3\.js plus @solana\/spl-token helpers/);
   assert.match(text, /Kit-to-web3\.js conversion/);
   assert.match(text, /completion test only marks the end of the run and is never a reason to submit/);
