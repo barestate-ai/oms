@@ -255,7 +255,7 @@ function compactMeasuredScore(score: MeasuredSubmitResult['score']): MeasuredSub
   if (!score) return score;
   const compact = { ...score };
   const pairCount = compact.pairCount ?? compact.pairs?.length;
-  delete compact.pairs;
+  for (const [key, value] of Object.entries(compact)) if (Array.isArray(value)) delete compact[key as keyof typeof compact];
   if (pairCount !== undefined) compact.pairCount = pairCount;
   return compact;
 }

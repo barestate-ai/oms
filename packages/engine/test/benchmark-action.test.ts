@@ -44,6 +44,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
     programs: new Set(gained.map((pair) => pair.slice(0, pair.lastIndexOf(':')))).size,
     failed: 0,
     pairs: gained,
+    strictPairs: gained,
   },
   submissionsLeft,
   secondsLeft,
@@ -552,6 +553,7 @@ test('measured_submit_tx compacts cumulative score pairs and execution logs in m
   const reply = replyJson(result.content[0].text);
   for (const entry of reply.results) {
     assert.equal(entry.score.pairs, undefined);
+    assert.equal(entry.score.strictPairs, undefined);
     assert.equal(entry.score.pairCount, 1);
     assert.deepEqual(entry.logs, []);
     assert.equal(entry.logsOmitted, 40);
