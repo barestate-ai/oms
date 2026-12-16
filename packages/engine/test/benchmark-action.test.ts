@@ -216,19 +216,27 @@ test('the benchmark capped prompt says the completion test never justifies a fil
   );
 });
 
-test('the benchmark capped prompt inventories clients, uses short scripts and packs the endgame', () => {
+test('the benchmark capped prompt inventories clients, batches tool work and packs transactions', () => {
   assert.match(BENCH_CAPPED_WORK, /list node_modules and each scope unfiltered/);
   assert.match(BENCH_CAPPED_WORK, /generated instruction sources for discriminators and account order/);
   assert.match(BENCH_CAPPED_WORK, /helper module for wallet, blockhash, signing, simulation and file output/);
   assert.match(BENCH_CAPPED_WORK, /write a complete short script importing it with a heredoc and run node in the same shell command/);
   assert.match(BENCH_CAPPED_WORK, /avoid long edit-run loops on one file/);
-  assert.match(BENCH_CAPPED_WORK, /emit many independent transactions in one run/);
-  assert.match(BENCH_CAPPED_WORK, /one call using transactionFiles in dependency order/);
+  assert.match(BENCH_CAPPED_WORK, /Each tool call costs a model round trip: combine related lookups/);
+  assert.match(BENCH_CAPPED_WORK, /read relevant type files in full once instead of many small greps/);
+  assert.match(BENCH_CAPPED_WORK, /chain a program's lifecycle by creating and initializing fresh accounts/);
+  assert.match(BENCH_CAPPED_WORK, /in later instructions of the same transaction, up to the size limit/);
+  assert.match(BENCH_CAPPED_WORK, /Prefer one big transaction of many new instructions over several small ones/);
+  assert.match(BENCH_CAPPED_WORK, /emit many independent transactions in one run and write each signed base64 transaction to its own file/);
+  assert.match(BENCH_CAPPED_WORK, /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/);
+  assert.match(BENCH_CAPPED_WORK, /one call builds and submits; a failing build submits nothing/);
   assert.match(BENCH_CAPPED_WORK, /missing listed first bytes per program/);
-  assert.match(BENCH_CAPPED_WORK, /Order work by cost: take the simple first instructions of every untouched program/);
+  assert.match(BENCH_CAPPED_WORK, /before spending turns on any program's hard remaining instructions/);
+  assert.match(BENCH_CAPPED_WORK, /a touched program's missing base instructions/);
+  assert.match(BENCH_CAPPED_WORK, /the simple first instructions of every untouched program/);
   assert.match(BENCH_CAPPED_WORK, /the scoreboard lists untouched core programs; the ledger lists installed clients/);
   assert.match(BENCH_CAPPED_WORK, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
-  assert.match(BENCH_CAPPED_WORK, /plain variants of already scored instructions in its sibling programs/);
+  assert.match(BENCH_CAPPED_WORK, /plain variants of already scored instructions in sibling programs/);
   assert.doesNotMatch(BENCH_CAPPED_WORK, /Move on only when a program is blocked by authority or a missing prerequisite/);
   assert.match(BENCH_CAPPED_WORK, /Pack several missing instructions of one or more programs into each transaction/);
   assert.match(BENCH_CAPPED_WORK, /less than a third of the time is left/);
