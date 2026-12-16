@@ -55,6 +55,7 @@ export interface BenchmarkScoreboard {
   coveredPairBlocks: number;
   coveredPairs: Set<string>;
   scoredPairs: Set<string>;
+  attemptedEmptyDataInstructions: Map<string, number>;
   attemptedSubmitCalls: number;
   executedSubmitCalls: number;
   attemptedTransactions: number;
@@ -79,6 +80,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   coveredPairBlocks: 0,
   coveredPairs: new Set(),
   scoredPairs: new Set(),
+  attemptedEmptyDataInstructions: new Map(),
   attemptedSubmitCalls: 0,
   executedSubmitCalls: 0,
   attemptedTransactions: 0,
@@ -95,6 +97,26 @@ const pairFirstByte = (pair: string): number | undefined => {
 };
 
 const isCountByteProgram = (programId: string) => countByteProgramIds().has(programId);
+
+const referenceProgramById = (programId: string) =>
+  programReference().programs.find((program) => program.id === programId);
+
+function canonicalFamilyKey(fallback: string, newListedPairs: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const pair of newListedPairs) {
+    const program = pairProgram(pair);
+    counts.set(program, (counts.get(program) ?? 0) + 1);
+  }
+  let dominant: string | undefined;
+  let dominantCount = 0;
+  for (const [program, count] of counts) {
+    if (count > dominantCount) {
+      dominant = program;
+      dominantCount = count;
+    }
+  }
+  return dominant === undefined ? fallback : (referenceProgramById(dominant)?.name.toLowerCase() ?? fallback);
+}
 
 const countByteProgramsIn = (pairs: Iterable<string>): Set<string> => {
   const programs = new Set<string>();
@@ -153,6 +175,7 @@ export interface TransactionPairExtraction {
   complete: boolean;
   /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
   pairs: string[];
+  emptyDataInstructions?: Array<{ program: string; count: number }>;
   unresolvedInstructions: number;
   instructionCount: number;
 }
@@ -200,6 +223,7 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
     skip(32);
     const instructionCount = readShortvec();
     const pairs = new Set<string>();
+    const emptyDataCounts = new Map<string, number>();
     let unresolvedInstructions = 0;
     for (let instructionIndex = 0; instructionIndex < instructionCount; instructionIndex += 1) {
       const programIndex = readByte();
@@ -208,16 +232,25 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
       if (offset + dataLength > raw.length) return undefined;
       const firstByte = dataLength ? raw[offset] : undefined;
       skip(dataLength);
-      if (firstByte === undefined) continue;
-      if (programIndex < accountKeys.length) {
-        pairs.add(`${encodeBase58(accountKeys[programIndex]!)}:${firstByte}`);
+      const program = programIndex < accountKeys.length ? encodeBase58(accountKeys[programIndex]!) : undefined;
+      if (firstByte === undefined) {
+        if (program !== undefined && isReferencedProgramId(program))
+          emptyDataCounts.set(program, (emptyDataCounts.get(program) ?? 0) + 1);
+        continue;
+      }
+      if (program !== undefined) {
+        pairs.add(`${program}:${firstByte}`);
       } else {
         unresolvedInstructions += 1;
       }
     }
+    const emptyDataInstructions = [...emptyDataCounts]
+      .map(([program, count]) => ({ program, count }))
+      .sort((a, b) => a.program.localeCompare(b.program));
     return {
       complete: unresolvedInstructions === 0,
       pairs: [...pairs].sort(),
+      ...(emptyDataInstructions.length ? { emptyDataInstructions } : {}),
       unresolvedInstructions,
       instructionCount,
     };
@@ -236,7 +269,9 @@ function provablyUnlistedPair(pair: string, scoreboard: BenchmarkScoreboard): bo
   const program = pairProgram(pair);
   if (byte === undefined || !isReferencedProgramId(program)) return false;
   if (isCountByteProgram(program))
-    return [...scoreboard.coveredPairs, ...scoreboard.scoredPairs].some((existing) => pairProgram(existing) === program);
+    return [...scoreboard.coveredPairs, ...scoreboard.scoredPairs].some(
+      (existing) => pairProgram(existing) === program,
+    );
   return !isListedInstructionFirstByte(program, byte);
 }
 
@@ -244,8 +279,9 @@ function provablyUnlistedPair(pair: string, scoreboard: BenchmarkScoreboard): bo
 export function provablyCoveredTransaction(
   scoreboard: BenchmarkScoreboard,
   transaction: string,
+  extracted?: TransactionPairExtraction,
 ): CoveredPairBlock | undefined {
-  const extraction = extractTransactionPairs(transaction);
+  const extraction = extracted ?? extractTransactionPairs(transaction);
   if (!extraction?.complete || !extraction.pairs.length) return undefined;
   const coveredPairs: string[] = [];
   for (const pair of extraction.pairs) {
@@ -259,8 +295,9 @@ export function provablyCoveredTransaction(
 export function unlistedOnlyTransaction(
   scoreboard: BenchmarkScoreboard,
   transaction: string,
+  extracted?: TransactionPairExtraction,
 ): { unlistedPairs: string[]; reason: 'unlisted-first-byte-only' | 'no-scoring-pairs' } | undefined {
-  const extraction = extractTransactionPairs(transaction);
+  const extraction = extracted ?? extractTransactionPairs(transaction);
   if (!extraction?.complete) return undefined;
   if (!extraction.pairs.length && extraction.instructionCount > 0)
     return { unlistedPairs: [], reason: 'no-scoring-pairs' };
@@ -275,7 +312,8 @@ function compactMeasuredScore(score: MeasuredSubmitResult['score']): MeasuredSub
   if (!score) return score;
   const compact = { ...score };
   const pairCount = compact.pairCount ?? compact.pairs?.length;
-  for (const [key, value] of Object.entries(compact)) if (Array.isArray(value)) delete compact[key as keyof typeof compact];
+  for (const [key, value] of Object.entries(compact))
+    if (Array.isArray(value)) delete compact[key as keyof typeof compact];
   if (pairCount !== undefined) compact.pairCount = pairCount;
   return compact;
 }
@@ -307,8 +345,9 @@ export function recordMeasuredSubmission(
     scoreboard.budgetReadMs = nowMs;
   }
   scoreboard.lastSubmissionMs = nowMs;
-  const current = scoreboard.families.get(family) ?? {
-    family,
+  const familyKey = canonicalFamilyKey(family, newListedPairs);
+  const current = scoreboard.families.get(familyKey) ?? {
+    family: familyKey,
     submissions: 0,
     successful: 0,
     gained: 0,
@@ -330,7 +369,7 @@ export function recordMeasuredSubmission(
     typeof result.score?.strict === 'number'
       ? result.score.strict
       : collapseCountBytePairs([...scoreboard.scoredPairs]).length;
-  scoreboard.families.set(family, current);
+  scoreboard.families.set(familyKey, current);
   return newListedPairs;
 }
 
@@ -370,6 +409,34 @@ function firstByteList(programId: string, pairs: Set<string>): number[] {
     .sort((a, b) => a - b);
 }
 
+const REMOVED_REFERENCE_INSTRUCTION = /^removed(?:_|$)/;
+
+function referenceListedFirstBytes(programId: string): number[] {
+  const program = referenceProgramById(programId);
+  if (!program || program.style === 'count' || program.style === 'none') return [];
+  const bytes = new Set<number>();
+  for (const instruction of program.instructions) {
+    if (REMOVED_REFERENCE_INSTRUCTION.test(instruction.name)) continue;
+    const hex = instruction.discriminator.slice(0, 2);
+    if (/^[0-9a-f]{2}$/.test(hex)) bytes.add(Number.parseInt(hex, 16));
+  }
+  return [...bytes].sort((a, b) => a - b);
+}
+
+function missingListedFirstBytesText(
+  programId: string,
+  countByte: boolean,
+  listedBytes: readonly number[],
+): string | undefined {
+  if (!isReferencedProgramId(programId)) return undefined;
+  if (countByte) return listedBytes.length ? 'none' : 'first form not yet scored';
+  const scored = new Set(listedBytes);
+  const missing = referenceListedFirstBytes(programId).filter((byte) => !scored.has(byte));
+  if (!missing.length) return 'none';
+  const shown = missing.slice(0, 20).join(',');
+  return missing.length > 20 ? `${shown} (+${missing.length - 20} more)` : shown;
+}
+
 /** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */
 export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
   const ranked = rankedFamilies(scoreboard);
@@ -393,6 +460,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         .join('; ')}`
     : 'families: none measured';
   const programs = new Set([...scoreboard.coveredPairs, ...scoreboard.scoredPairs].map(pairProgram));
+  for (const program of scoreboard.attemptedEmptyDataInstructions.keys()) programs.add(program);
   const coverage = programs.size
     ? `coverage: ${[...programs]
         .sort()
@@ -412,7 +480,9 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
               : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
             : [];
           const unclassified = referenced ? [] : scored;
-          return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'}); unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}`;
+          const missing = missingListedFirstBytesText(program, countByte, listedBytes);
+          const emptyAttempts = scoreboard.attemptedEmptyDataInstructions.get(program) ?? 0;
+          return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'})${missing === undefined ? '' : `; missing listed first bytes ${missing}`}; unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}${emptyAttempts ? `; attempted empty-data instructions ${emptyAttempts}` : ''}`;
         })
         .join('; ')}`
     : 'coverage: none scored or disproven yet';
@@ -673,7 +743,14 @@ export function createMeasuredSubmitExtension(
               },
             };
           }
-          const coveredBlock = provablyCoveredTransaction(scoreboard, transaction);
+          const submissionExtraction = extractTransactionPairs(transaction);
+          for (const empty of submissionExtraction?.emptyDataInstructions ?? []) {
+            scoreboard.attemptedEmptyDataInstructions.set(
+              empty.program,
+              (scoreboard.attemptedEmptyDataInstructions.get(empty.program) ?? 0) + empty.count,
+            );
+          }
+          const coveredBlock = provablyCoveredTransaction(scoreboard, transaction, submissionExtraction);
           if (coveredBlock) {
             scoreboard.coveredPairBlocks += 1;
             return {
@@ -687,7 +764,7 @@ export function createMeasuredSubmitExtension(
               },
             };
           }
-          const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction);
+          const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction, submissionExtraction);
           if (unlistedOnly) {
             if (unlistedOnly.reason === 'no-scoring-pairs') scoreboard.noScoringPairBlocks += 1;
             else scoreboard.unlistedPairBlocks += 1;
@@ -805,7 +882,6 @@ export function createMeasuredSubmitExtension(
                 isError: true,
               };
             }
-            const submissionExtraction = extractTransactionPairs(transaction);
             scoreboard.executedTransactions += 1;
             scoreboard.executedInstructions += submissionExtraction?.instructionCount ?? 0;
             const output = `${run.stdout}${run.stderr ? `\nstderr:\n${run.stderr}` : ''}`;
@@ -854,6 +930,14 @@ export function createMeasuredSubmitExtension(
                 ...(logsOmitted > 0 ? { logsOmitted } : {}),
                 newPairs: rawNewPairs,
                 newListedPairs,
+                ...(submissionExtraction?.emptyDataInstructions?.length
+                  ? {
+                      unscoredInstructions: submissionExtraction.emptyDataInstructions.map((empty) => ({
+                        ...empty,
+                        reason: 'empty-data',
+                      })),
+                    }
+                  : {}),
                 score: compactMeasuredScore(measured.score),
                 submissionsLeft: measured.submissionsLeft,
                 secondsLeft: measured.secondsLeft,

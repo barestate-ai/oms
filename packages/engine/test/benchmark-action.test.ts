@@ -18,6 +18,7 @@ import {
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
 import { BENCH_CAPPED_WORK, omsSystemPrompt } from '../src/runtime/system-prompt.ts';
+import { programReference } from '../src/runtime/program-reference.ts';
 import { hostBackend } from '../src/runtime/execution-backend.ts';
 import { assertBenchmarkPaceCommand, createSandboxTools } from '../src/runtime/sandbox-tools.ts';
 import {
@@ -127,10 +128,10 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   assert.match(text, /submit calls: 2\/4 executed/);
   assert.match(text, /transaction entries: 3\/5 executed/);
   assert.match(text, /instructions per executed transaction: 4\.0/);
-  assert.match(text, /spl-token 2\/1 new listed pairs\/executed submission, 1 programs, 1 ok/);
+  assert.match(text, /spl token 2\/1 new listed pairs\/executed submission, 1 programs, 1 ok/);
   assert.match(
     text,
-    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 by first-byte group \(bytes 3,7\); unlisted first bytes none; proven non-scoring first bytes 1/,
+    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 by first-byte group \(bytes 3,7\); missing listed first bytes 0,1,2,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21 \(\+6 more\); unlisted first bytes none; proven non-scoring first bytes 1/,
   );
   assert.doesNotMatch(
     text,
@@ -339,11 +340,11 @@ test('measured_submit_tx reports instructions and executed/attempted volume in i
   assert.match(text, /instructions per executed transaction: 3\.0/);
   assert.match(
     text,
-    /11111111111111111111111111111111: listed instructions scored 1 of 14 by first-byte group \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes none/,
+    /11111111111111111111111111111111: listed instructions scored 1 of 14 by first-byte group \(bytes 2\); missing listed first bytes 0,1,3,4,5,6,7,8,9,10,11,12,13; unlisted first bytes none; proven non-scoring first bytes none/,
   );
   assert.match(
     text,
-    /ComputeBudget111111111111111111111111111111: listed instructions scored 1 of 5 by first-byte group \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes 3/,
+    /ComputeBudget111111111111111111111111111111: listed instructions scored 1 of 5 by first-byte group \(bytes 2\); missing listed first bytes 0,1,3,4; unlisted first bytes none; proven non-scoring first bytes 3/,
   );
 });
 
@@ -1070,13 +1071,13 @@ test('the benchmark scoreboard splits listed instruction coverage from unlisted 
   assert.match(
     text,
     new RegExp(
-      `${CONFIG_PROGRAM}: listed instructions scored 1 of 1 by first-byte group \\(bytes 1\\); unlisted first bytes 2; proven non-scoring first bytes none`,
+      `${CONFIG_PROGRAM}: listed instructions scored 1 of 1 by first-byte group \\(bytes 1\\); missing listed first bytes none; unlisted first bytes 2; proven non-scoring first bytes none`,
     ),
   );
   assert.match(
     text,
     new RegExp(
-      `${SYSTEM_PROGRAM}: listed instructions scored 1 of 14 by first-byte group \\(bytes 2\\); unlisted first bytes none; proven non-scoring first bytes none`,
+      `${SYSTEM_PROGRAM}: listed instructions scored 1 of 14 by first-byte group \\(bytes 2\\); missing listed first bytes 0,1,3,4,5,6,7,8,9,10,11,12,13; unlisted first bytes none; proven non-scoring first bytes none`,
     ),
   );
 });
@@ -1172,7 +1173,7 @@ test('measured_submit_tx refuses a later Config-only count variant without budge
 test('measured_submit_tx accepts count-byte work beside a new listed instruction', async () => {
   const configPair = `${CONFIG_PROGRAM}:3`;
   const systemPair = `${SYSTEM_PROGRAM}:2`;
-  const measured = submitResult(1, 49, 1700, [configPair, systemPair]);
+  const measured = submitResult(1, 49, 1700, [systemPair, configPair]);
   measured.score!.strict = 2;
   const { tool, calls } = await measuredToolForTransaction(measured);
   const transaction = syntheticLegacyTransaction([
@@ -1183,7 +1184,7 @@ test('measured_submit_tx accepts count-byte work beside a new listed instruction
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true);
   assert.equal(reply.ok, true);
-  assert.deepEqual(reply.newListedPairs, [configPair, systemPair]);
+  assert.deepEqual(reply.newListedPairs, [systemPair, configPair]);
   assert.equal(reply.expectation.actualNewPairs, 2);
   assert.equal(reply.expectation.actualRawNewPairs, 2);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
@@ -1233,6 +1234,7 @@ test('measured_submit_tx refuses a complete transaction with no potentially scor
   assert.deepEqual(extractTransactionPairs(transaction), {
     complete: true,
     pairs: [],
+    emptyDataInstructions: [{ program: SYSTEM_PROGRAM, count: 1 }],
     unresolvedInstructions: 0,
     instructionCount: 1,
   });
@@ -1244,6 +1246,76 @@ test('measured_submit_tx refuses a complete transaction with no potentially scor
   assert.equal(calls.length, 0);
   assert.match(result.content[0].text, /0 unlisted-only transactions blocked without budget/);
   assert.match(result.content[0].text, /1 no-scoring-pair transactions blocked without budget/);
+  assert.match(result.content[0].text, /missing listed first bytes 0,1,2,3,4,5,6,7,8,9,10,11,12,13/);
+  assert.match(result.content[0].text, /attempted empty-data instructions 1/);
+});
+
+test('measured_submit_tx accepts byteless instructions beside scoring instructions and reports them', async () => {
+  const associatedToken = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+  const systemPair = `${SYSTEM_PROGRAM}:2`;
+  const measured = submitResult(1, 49, 1700, [systemPair]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([
+    { program: associatedToken, data: [] },
+    { program: associatedToken, data: [] },
+    { program: SYSTEM_PROGRAM, data: [2, 0, 0, 0] },
+  ]);
+  assert.deepEqual(extractTransactionPairs(transaction)?.emptyDataInstructions, [
+    { program: associatedToken, count: 2 },
+  ]);
+  const result = await tool.execute('mixed-empty-data', { transaction, family: 'token', expectedNewPairs: 1 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true, reply.instruction);
+  assert.equal(reply.ok, true);
+  assert.deepEqual(reply.newListedPairs, [systemPair]);
+  assert.deepEqual(reply.unscoredInstructions, [{ program: associatedToken, count: 2, reason: 'empty-data' }]);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+  assert.match(
+    result.content[0].text,
+    new RegExp(
+      `${associatedToken}: listed instructions scored 0 of 4 by first-byte group \\(bytes none\\); missing listed first bytes 0,1,2,3; unlisted first bytes none; proven non-scoring first bytes none; attempted empty-data instructions 2`,
+    ),
+  );
+});
+
+test('the benchmark scoreboard lists missing reference first bytes ascending and caps the list at twenty', () => {
+  const board = createBenchmarkScoreboard();
+  const token2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+  recordMeasuredSubmission(board, 'token-2022-extensions', {
+    ok: true,
+    newPairs: [`${token2022}:26`],
+  });
+  const text = benchmarkScoreboardText(board);
+  assert.match(
+    text,
+    new RegExp(
+      `${token2022}: listed instructions scored 1 of 57 by first-byte group \\(bytes 26\\); missing listed first bytes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 \\(\\+36 more\\)`,
+    ),
+  );
+});
+
+test('count-byte coverage treats the first scored form as the only listed opportunity', () => {
+  const board = createBenchmarkScoreboard();
+  board.attemptedEmptyDataInstructions.set(CONFIG_PROGRAM, 1);
+  assert.match(benchmarkScoreboardText(board), /missing listed first bytes first form not yet scored/);
+  recordMeasuredSubmission(board, 'config', { ok: true, newPairs: [`${CONFIG_PROGRAM}:9`] });
+  assert.match(benchmarkScoreboardText(board), /missing listed first bytes none/);
+});
+
+test('family accounting canonicalizes to the dominant reference program and falls back without listed pairs', () => {
+  const board = createBenchmarkScoreboard();
+  const splToken = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  recordMeasuredSubmission(board, 'token', {
+    ok: true,
+    newPairs: [`${splToken}:3`, `${splToken}:7`, `${SYSTEM_PROGRAM}:2`],
+  });
+  recordMeasuredSubmission(board, 'spl-token', { ok: true, newPairs: [`${splToken}:4`] });
+  assert.deepEqual([...board.families.keys()], ['spl token']);
+  assert.equal(board.families.get('spl token')?.submissions, 2);
+  assert.equal(board.families.get('spl token')?.gained, 4);
+  assert.match(benchmarkScoreboardText(board), /spl token 4\/2 new listed pairs\/executed submission/);
+  recordMeasuredSubmission(board, 'legacy-misc', { ok: true, newPairs: [`${splToken}:250`] });
+  assert.deepEqual([...board.families.keys()], ['spl token', 'legacy-misc']);
 });
 
 test('the benchmark scoreboard counts colliding first-byte instruction groups once and separates unclassified programs', () => {
