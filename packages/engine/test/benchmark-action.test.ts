@@ -167,12 +167,23 @@ test('the benchmark capped prompt says the completion test never justifies a fil
   );
 });
 
-test('the benchmark capped prompt uses the same exploit threshold as the measured scoreboard', () => {
-  assert.match(BENCH_CAPPED_WORK, /at least 2 new pairs per action over its last 3 submissions/);
-  assert.match(BENCH_CAPPED_WORK, /otherwise probe an untried independent ledger family/);
+test('the benchmark capped prompt inventories clients, uses short scripts and packs the endgame', () => {
+  assert.match(BENCH_CAPPED_WORK, /list node_modules and each scope unfiltered/);
+  assert.match(BENCH_CAPPED_WORK, /generated instruction sources for discriminators and account order/);
+  assert.match(BENCH_CAPPED_WORK, /helper module for wallet, blockhash, signing, simulation and file output/);
+  assert.match(BENCH_CAPPED_WORK, /write a complete short script importing it with a heredoc and run node in the same shell command/);
+  assert.match(BENCH_CAPPED_WORK, /avoid long edit-run loops on one file/);
+  assert.match(BENCH_CAPPED_WORK, /emit many independent transactions in one run/);
+  assert.match(BENCH_CAPPED_WORK, /one call using transactionFiles in dependency order/);
+  assert.match(BENCH_CAPPED_WORK, /missing listed first bytes per program/);
+  assert.doesNotMatch(BENCH_CAPPED_WORK, /untouched programs/);
+  assert.match(BENCH_CAPPED_WORK, /plain variants of already scored instructions in its sibling programs/);
+  assert.match(BENCH_CAPPED_WORK, /Move on only when a program is blocked by authority or a missing prerequisite/);
+  assert.match(BENCH_CAPPED_WORK, /Pack several missing instructions of one or more programs into each transaction/);
+  assert.match(BENCH_CAPPED_WORK, /less than a third of the time is left/);
   assert.doesNotMatch(
     BENCH_CAPPED_WORK,
-    /once a family is the best measured scorer, put remaining submissions into that family/,
+    /at least 2 new pairs per action over its last 3 submissions|otherwise probe an untried independent ledger family/,
   );
 });
 
