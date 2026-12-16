@@ -2,7 +2,12 @@ import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
 import type { BenchmarkProgressState } from './session-types.ts';
-import { programReference } from './program-reference.ts';
+import {
+  collapseCountBytePairs,
+  isListedInstructionFirstByte,
+  listedInstructionNamesForFirstByte,
+  programReference,
+} from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
 
@@ -13,7 +18,9 @@ export interface MeasuredSubmitResult {
   error?: string | null;
   logs?: string[];
   newPairs?: string[];
-  score?: { submissions?: number; headline?: number; programs?: number; failed?: number };
+  score?: { submissions?: number; headline?: number; strict?: number; programs?: number; failed?: number };
+  headline?: number;
+  strict?: number;
   submissionsLeft?: number;
   secondsLeft?: number;
 }
@@ -32,6 +39,7 @@ export interface BenchmarkScoreboard {
   totalActions?: number;
   actionsUsed: number;
   simulationFailures: number;
+  unlistedPairBlocks: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
   coveredPairs: Set<string>;
@@ -41,6 +49,8 @@ export interface BenchmarkScoreboard {
   attemptedTransactions: number;
   executedTransactions: number;
   executedInstructions: number;
+  headline?: number;
+  strict?: number;
   submissionsLeft?: number;
   secondsLeft?: number;
   budgetReadMs?: number;
@@ -52,6 +62,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   startedMs,
   actionsUsed: 0,
   simulationFailures: 0,
+  unlistedPairBlocks: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
   coveredPairs: new Set(),
@@ -65,6 +76,19 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
 });
 
 const pairProgram = (pair: string) => pair.slice(0, pair.lastIndexOf(':'));
+
+const pairFirstByte = (pair: string): number | undefined => {
+  const byte = Number(pair.slice(pair.lastIndexOf(':') + 1));
+  return Number.isInteger(byte) && byte >= 0 && byte <= 255 ? byte : undefined;
+};
+
+/** Pairs whose first byte is the prefix of at least one instruction documented in the bundled reference. */
+export function listedInstructionPairs(pairs: readonly string[]): string[] {
+  return pairs.filter((pair) => {
+    const byte = pairFirstByte(pair);
+    return byte !== undefined && isListedInstructionFirstByte(pairProgram(pair), byte);
+  });
+}
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
@@ -190,6 +214,18 @@ export function provablyCoveredTransaction(
   return { coveredPairs };
 }
 
+/** Return a block when every new statically resolvable pair is only count/argument filler rather than a documented instruction prefix. */
+export function unlistedOnlyTransaction(
+  scoreboard: BenchmarkScoreboard,
+  transaction: string,
+): { unlistedPairs: string[] } | undefined {
+  const extraction = extractTransactionPairs(transaction);
+  if (!extraction?.complete || !extraction.pairs.length) return undefined;
+  const newPairs = extraction.pairs.filter((pair) => !scoreboard.coveredPairs.has(pair));
+  if (!newPairs.length) return undefined;
+  return listedInstructionPairs(newPairs).length === 0 ? { unlistedPairs: newPairs } : undefined;
+}
+
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
   const parsed = JSON.parse(stdout) as MeasuredSubmitResult;
   if (typeof parsed !== 'object' || parsed === null || typeof parsed.ok !== 'boolean')
@@ -205,6 +241,7 @@ export function recordMeasuredSubmission(
   nowMs = Date.now(),
 ): void {
   const newPairs = Array.isArray(result.newPairs) ? result.newPairs.filter((pair) => typeof pair === 'string') : [];
+  const newListedPairs = listedInstructionPairs(newPairs);
   const actionsUsed = result.score?.submissions;
   scoreboard.actionsUsed = typeof actionsUsed === 'number' ? actionsUsed : scoreboard.actionsUsed + 1;
   if (typeof result.submissionsLeft === 'number') {
@@ -226,14 +263,19 @@ export function recordMeasuredSubmission(
   };
   current.submissions += 1;
   if (result.ok) current.successful += 1;
-  current.gained += newPairs.length;
-  current.recentGains.push(newPairs.length);
+  current.gained += newListedPairs.length;
+  current.recentGains.push(newListedPairs.length);
   if (current.recentGains.length > 3) current.recentGains.splice(0, current.recentGains.length - 3);
   for (const pair of newPairs) {
     current.programs.add(pairProgram(pair));
     scoreboard.coveredPairs.add(pair);
     scoreboard.scoredPairs.add(pair);
   }
+  if (typeof result.score?.headline === 'number') scoreboard.headline = result.score.headline;
+  scoreboard.strict =
+    typeof result.score?.strict === 'number'
+      ? result.score.strict
+      : collapseCountBytePairs([...scoreboard.scoredPairs]).length;
   scoreboard.families.set(family, current);
 }
 
@@ -286,7 +328,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     submissionsLeft !== undefined || secondsLeft !== undefined
       ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
       : undefined;
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.unlistedPairBlocks} unlisted-only transactions blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const instructionsPerExecuted = scoreboard.executedTransactions
     ? rounded(scoreboard.executedInstructions / scoreboard.executedTransactions).toFixed(1)
     : 'unknown';
@@ -295,7 +337,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     ? `families: ${ranked
         .map(
           (family) =>
-            `${family.family} ${family.gained}/${family.submissions} new pairs/executed submission, ${family.programs} programs, ${family.successful} ok`,
+            `${family.family} ${family.gained}/${family.submissions} new listed pairs/executed submission, ${family.programs} programs, ${family.successful} ok`,
         )
         .join('; ')}`
     : 'families: none measured';
@@ -308,12 +350,20 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
           const scoredSet = new Set(scored);
           const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
           const referenceCount = bundledReferenceInstructionCount(program);
-          return `${program}: scored first bytes ${scored.length ? scored.join(',') : 'none'}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}; bundled reference ${referenceCount === undefined ? 'instruction count unknown' : `${referenceCount} instructions`}`;
+          const listedBytes = scored.filter((byte) => isListedInstructionFirstByte(program, byte));
+          const listedInstructions = new Set(
+            listedBytes.flatMap((byte) => listedInstructionNamesForFirstByte(program, byte)),
+          );
+          const unlisted = scored.filter((byte) => !isListedInstructionFirstByte(program, byte));
+          return `${program}: listed instructions scored ${listedInstructions.size} of ${referenceCount ?? 'unknown'} (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'}); unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}`;
         })
         .join('; ')}`
     : 'coverage: none scored or disproven yet';
+  const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
+  const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
   return [
     'Measured-action scoreboard:',
+    scoreText,
     ...(budgetFacts ? [budgetFacts] : []),
     volumeText,
     families,
@@ -393,7 +443,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/listed-instruction pairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -426,7 +476,10 @@ export function createMeasuredSubmitExtension(
           }),
         ),
         expectedNewPairs: Type.Optional(
-          Type.Integer({ minimum: 0, description: 'The new headline pairs this transaction is expected to add' }),
+          Type.Integer({
+            minimum: 0,
+            description: 'The new listed-instruction pairs this transaction is expected to add',
+          }),
         ),
       }),
       async execute(_id, params, signal) {
@@ -577,6 +630,21 @@ export function createMeasuredSubmitExtension(
               },
             };
           }
+          const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction);
+          if (unlistedOnly) {
+            scoreboard.unlistedPairBlocks += 1;
+            return {
+              reply: {
+                executed: false,
+                reason: 'unlisted-first-byte-only',
+                budgetConsumed: false,
+                unlistedPairs: unlistedOnly.unlistedPairs,
+                instruction:
+                  'Every new statically resolvable pair in this transaction is an unlisted count, length or argument first byte rather than a different listed instruction. Include at least one different listed instruction in the transaction or pivot to uncovered listed work; this filler-only transaction was not simulated or submitted and consumed no measured budget. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
+              },
+              isError: true,
+            };
+          }
           inFlightTransactions.add(transaction);
           try {
             if (execute.simulationPreflight === false && execute.validate) {
@@ -703,12 +771,15 @@ export function createMeasuredSubmitExtension(
               for (const pair of submissionExtraction.pairs) if (!gained.has(pair)) scoreboard.coveredPairs.add(pair);
             }
             publishProgress();
+            const rawNewPairs = measured.newPairs ?? [];
+            const newListedPairs = listedInstructionPairs(rawNewPairs);
             const expectation =
               source.expectedNewPairs === undefined
                 ? undefined
                 : {
                     expectedNewPairs: source.expectedNewPairs,
-                    actualNewPairs: measured.newPairs?.length ?? 0,
+                    actualNewPairs: newListedPairs.length,
+                    actualRawNewPairs: rawNewPairs.length,
                   };
             return {
               reply: {
@@ -718,7 +789,8 @@ export function createMeasuredSubmitExtension(
                 signature: measured.signature ?? null,
                 error: measured.error ?? null,
                 logs: measured.logs ?? [],
-                newPairs: measured.newPairs ?? [],
+                newPairs: rawNewPairs,
+                newListedPairs,
                 score: measured.score,
                 submissionsLeft: measured.submissionsLeft,
                 secondsLeft: measured.secondsLeft,

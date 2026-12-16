@@ -91,6 +91,7 @@ export {
   type ErrorMatch,
 } from './runtime/error-tables.ts';
 export {
+  collapseCountBytePairs,
   countByteProgramIds,
   isListedInstructionFirstByte,
   listedInstructionNamesForFirstByte,

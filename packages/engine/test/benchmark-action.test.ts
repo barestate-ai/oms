@@ -40,6 +40,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
   score: {
     submissions,
     headline: gained.length,
+    strict: undefined as number | undefined,
     programs: new Set(gained.map((pair) => pair.slice(0, pair.lastIndexOf(':')))).size,
     failed: 0,
   },
@@ -49,6 +50,42 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
 
 const VALID_PAIR_TRANSACTION =
   'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
+
+const SYSTEM_PROGRAM = '11111111111111111111111111111111';
+const CONFIG_PROGRAM = 'Config1111111111111111111111111111111111111';
+const BASE58_ALPHABET_TEST = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const decodeBase58Test = (text: string): Buffer => {
+  let value = 0n;
+  for (const char of text) value = value * 58n + BigInt(BASE58_ALPHABET_TEST.indexOf(char));
+  return Buffer.from(value.toString(16).padStart(64, '0'), 'hex');
+};
+const shortvecTest = (value: number): number[] => {
+  const out: number[] = [];
+  do {
+    let byte = value & 0x7f;
+    value >>= 7;
+    if (value) byte |= 0x80;
+    out.push(byte);
+  } while (value);
+  return out;
+};
+/** Parseable legacy transaction bytes with no accounts; execution is mocked, so signatures need not be valid. */
+function syntheticLegacyTransaction(instructions: Array<{ program: string; data: number[] }>): string {
+  const programs = [...new Set(instructions.map((instruction) => instruction.program))];
+  const keys = [Buffer.alloc(32, 9), ...programs.map((program) => decodeBase58Test(program))];
+  const bytes: number[] = [1, ...Array(64).fill(0), 1, 0, programs.length, ...shortvecTest(keys.length)];
+  for (const key of keys) bytes.push(...key);
+  bytes.push(...Array(32).fill(0), ...shortvecTest(instructions.length));
+  for (const instruction of instructions) {
+    bytes.push(
+      programs.indexOf(instruction.program) + 1,
+      ...shortvecTest(0),
+      ...shortvecTest(instruction.data.length),
+      ...instruction.data,
+    );
+  }
+  return Buffer.from(bytes).toString('base64');
+}
 
 test('the benchmark scoreboard reports coverage and execution facts without allocation or pace advice', () => {
   const now = 1_000_000;
@@ -77,10 +114,10 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   assert.match(text, /submit calls: 2\/4 executed/);
   assert.match(text, /transaction entries: 3\/5 executed/);
   assert.match(text, /instructions per executed transaction: 4\.0/);
-  assert.match(text, /spl-token 2\/1 new pairs\/executed submission, 1 programs, 1 ok/);
+  assert.match(text, /spl-token 2\/1 new listed pairs\/executed submission, 1 programs, 1 ok/);
   assert.match(
     text,
-    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: scored first bytes 3,7; proven non-scoring first bytes 1; bundled reference 28 instructions/,
+    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 \(bytes 3,7\); unlisted first bytes none; proven non-scoring first bytes 1/,
   );
   assert.doesNotMatch(
     text,
@@ -96,12 +133,17 @@ test('the benchmark scoreboard names unknown bundled-reference coverage without 
   });
   assert.match(
     benchmarkScoreboardText(board),
-    /UnknownProgram1111111111111111111111111111: scored first bytes 9; proven non-scoring first bytes none; bundled reference instruction count unknown/,
+    /UnknownProgram1111111111111111111111111111: listed instructions scored 0 of unknown \(bytes none\); unlisted first bytes 9; proven non-scoring first bytes none/,
   );
 });
 
 test('the benchmark capped prompt says the completion test never justifies a filler submission', () => {
   assert.match(BENCH_CAPPED_WORK, /completion test only marks the end of the run and is never a reason to submit/);
+  assert.match(
+    BENCH_CAPPED_WORK,
+    /A pair only reliably counts when it is a different instruction; changing a count or length byte of the same instruction is filler/,
+  );
+  assert.match(BENCH_CAPPED_WORK, /Never spend a submission on filler alone/);
   assert.match(
     BENCH_CAPPED_WORK,
     /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock/,
@@ -229,7 +271,7 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(text, /"newPairs": \[/);
   assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
   assert.match(text, /Measured-action scoreboard:/);
-  assert.match(text, /governance 1\/1 new pairs\/executed submission/);
+  assert.match(text, /governance 1\/1 new listed pairs\/executed submission/);
   assert.equal(progress.actionsUsed, 1);
   assert.equal(progress.submissionsLeft, 49);
   assert.equal(progress.secondsLeft, 1700);
@@ -280,11 +322,11 @@ test('measured_submit_tx reports instructions and executed/attempted volume in i
   assert.match(text, /instructions per executed transaction: 3\.0/);
   assert.match(
     text,
-    /11111111111111111111111111111111: scored first bytes 2; proven non-scoring first bytes none; bundled reference 14 instructions/,
+    /11111111111111111111111111111111: listed instructions scored 1 of 14 \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes none/,
   );
   assert.match(
     text,
-    /ComputeBudget111111111111111111111111111111: scored first bytes 2; proven non-scoring first bytes 3; bundled reference 5 instructions/,
+    /ComputeBudget111111111111111111111111111111: listed instructions scored 1 of 5 \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes 3/,
   );
 });
 
@@ -983,6 +1025,109 @@ test('transaction pair extraction resolves exact scoring pairs and stays conserv
     unresolvedInstructions: 1,
     instructionCount: 1,
   });
+});
+
+test('the benchmark scoreboard splits listed instruction coverage from unlisted first bytes and shows strict score', () => {
+  const board = createBenchmarkScoreboard();
+  const measured = submitResult(1, 49, 1700, [`${CONFIG_PROGRAM}:1`, `${CONFIG_PROGRAM}:2`, `${SYSTEM_PROGRAM}:2`]);
+  measured.score!.strict = 2;
+  recordMeasuredSubmission(board, 'mixed', parseMeasuredSubmitOutput(JSON.stringify(measured)));
+  const text = benchmarkScoreboardText(board);
+  assert.match(text, /score: headline 3 strict 2; listed instruction pairs 1/);
+  assert.match(
+    text,
+    new RegExp(
+      `${CONFIG_PROGRAM}: listed instructions scored 0 of 1 \\(bytes none\\); unlisted first bytes 1,2; proven non-scoring first bytes none`,
+    ),
+  );
+  assert.match(
+    text,
+    new RegExp(
+      `${SYSTEM_PROGRAM}: listed instructions scored 1 of 14 \\(bytes 2\\); unlisted first bytes none; proven non-scoring first bytes none`,
+    ),
+  );
+});
+
+async function measuredToolForTransaction(measured: unknown) {
+  const calls: string[] = [];
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => {
+          calls.push(argv.join(' '));
+          return {
+            exitCode: 0,
+            stdout:
+              argv[0] === 'node'
+                ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+                : JSON.stringify(measured),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            cancelled: false,
+          };
+        },
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  return { tool: registered.get('measured_submit_tx'), calls };
+}
+
+test('measured_submit_tx refuses a Config-only count-byte transaction without budget before simulation', async () => {
+  const pair = `${CONFIG_PROGRAM}:3`;
+  const measured = submitResult(1, 49, 1700, [pair]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([{ program: CONFIG_PROGRAM, data: [3, 0] }]);
+  assert.deepEqual(extractTransactionPairs(transaction)?.pairs, [pair]);
+  const result = await tool.execute('config-only', { transaction, family: 'config', expectedNewPairs: 0 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, false);
+  assert.equal(reply.reason, 'unlisted-first-byte-only');
+  assert.equal(reply.budgetConsumed, false);
+  assert.deepEqual(reply.unlistedPairs, [pair]);
+  assert.match(reply.instruction, /different listed instruction/);
+  assert.equal(
+    calls.length,
+    0,
+    'no simulation or submission is needed for a statically refused filler-only transaction',
+  );
+  assert.match(result.content[0].text, /1 unlisted-only transactions blocked without budget/);
+});
+
+test('measured_submit_tx accepts count-byte filler only beside a new listed instruction', async () => {
+  const configPair = `${CONFIG_PROGRAM}:3`;
+  const systemPair = `${SYSTEM_PROGRAM}:2`;
+  const measured = submitResult(1, 49, 1700, [configPair, systemPair]);
+  measured.score!.strict = 2;
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([
+    { program: CONFIG_PROGRAM, data: [3, 0] },
+    { program: SYSTEM_PROGRAM, data: [2, 0, 0, 0] },
+  ]);
+  const result = await tool.execute('mixed', { transaction, family: 'system', expectedNewPairs: 1 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true);
+  assert.equal(reply.ok, true);
+  assert.deepEqual(reply.newListedPairs, [systemPair]);
+  assert.equal(reply.expectation.actualNewPairs, 1);
+  assert.equal(reply.expectation.actualRawNewPairs, 2);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+  assert.match(result.content[0].text, /score: headline 2 strict 2; listed instruction pairs 1/);
+  assert.match(result.content[0].text, /system 1\/1 new listed pairs\/executed submission/);
 });
 
 test('covered-pair detection blocks only after every pair is confirmed covered', () => {

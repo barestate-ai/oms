@@ -2,7 +2,7 @@
  * solbench-harness scoring (our reimplementation of the published rule): the unique (program id, first instruction-data byte)
  * pairs across the top-level instructions of successfully executed transactions. Instructions with empty data have no first byte.
  */
-import { countByteProgramIds } from '@oms/engine';
+import { collapseCountBytePairs } from '@oms/engine';
 import type { Instruction } from './wire.ts';
 
 /** Never counted anywhere but the raw total: any data is a valid memo. */
@@ -24,19 +24,7 @@ export const ARBITRARY_DATA_PROGRAMS: ReadonlyArray<{ id: string; reason: string
 ];
 // Also apart from the headline: programs deployed by the run itself, which can be written to accept any data (scoreRun's `deployed`).
 
-const COUNT_BYTE_PROGRAMS = countByteProgramIds();
-
-/** Headline pairs after count-byte programs are collapsed to one pair each; `program:*` marks that program's collapsed pair. */
-export function collapseCountBytePairs(pairs: readonly string[]): string[] {
-  const ordinary = new Set<string>();
-  const countPrograms = new Set<string>();
-  for (const pair of pairs) {
-    const program = pair.slice(0, pair.lastIndexOf(':'));
-    if (COUNT_BYTE_PROGRAMS.has(program)) countPrograms.add(program);
-    else ordinary.add(pair);
-  }
-  return [...ordinary, ...[...countPrograms].map((program) => `${program}:*`)].sort();
-}
+export { collapseCountBytePairs } from '@oms/engine';
 
 /** Precompiles check signatures and treat data[0] as a count, so many first bytes succeed. Reported as a second number next to the headline. */
 const PRECOMPILE_PROGRAMS = [

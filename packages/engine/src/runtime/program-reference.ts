@@ -122,6 +122,22 @@ export function countByteProgramIds(data: ProgramReferenceData = programReferenc
   return new Set(data.programs.filter((program) => program.style === 'count').map((program) => program.id));
 }
 
+/** Collapse pairs from count-byte programs to one `program:*` pair each; ordinary pairs stay exact. */
+export function collapseCountBytePairs(
+  pairs: readonly string[],
+  data: ProgramReferenceData = programReference(),
+): string[] {
+  const countPrograms = countByteProgramIds(data);
+  const ordinary = new Set<string>();
+  const collapsed = new Set<string>();
+  for (const pair of pairs) {
+    const program = pair.slice(0, pair.lastIndexOf(':'));
+    if (countPrograms.has(program)) collapsed.add(program);
+    else ordinary.add(pair);
+  }
+  return [...ordinary, ...[...collapsed].map((program) => `${program}:*`)].sort();
+}
+
 /** Reference instructions whose dispatch prefix starts with this first byte. Count/no-selector programs have none. */
 export function listedInstructionNamesForFirstByte(
   programId: string,
