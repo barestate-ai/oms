@@ -206,25 +206,39 @@ export const STANDARD_CAPPED_WORK = lines(
 export const BENCH_CAPPED_WORK = lines(
   'Capped Solana work procedure:',
   words(
-    '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
-    'index and installed packages. Give each family a stable lowercase label; record prerequisites, guessed useful work per action',
-    'and an action budget for each, and revise the ledger after measured results. For repeatable programs, enumerate every',
-    'independent deployment first and budget actions per deployment instead of rediscovering them one at a time.',
+    '1. Before the first capped action, list node_modules and each scope unfiltered (for example ls node_modules/@solana-program),',
+    'then write a ledger file with at least five candidate families drawn from the task, the program index and that inventory.',
+    'Treat every installed client package as a program candidate, even when absent from the bundled reference; read its generated',
+    'instruction sources for discriminators and account order. Give each family a stable lowercase label; record prerequisites,',
+    'guessed useful work per action and an action budget for each, and revise the ledger after measured results. For repeatable',
+    'programs, enumerate every independent deployment first and budget actions per deployment instead of rediscovering them one',
+    'at a time.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. When many instructions reuse accounts, build address lookup',
-    'tables once up front in uncapped setup, then pack as many distinct useful instructions per transaction as fit. Use',
-    'measured_submit_tx for every capped transaction submission; have the build script write the signed base64 transaction to a file and pass transactionFile; never retype base64 or invoke ./submit-tx directly. A pair only reliably counts when it is a different instruction; for count/length-prefixed programs, the first executed count form is that instruction and counts once, while changing the count or length byte afterward is filler. When the bundled reference lists a numbered form, encode its discriminator byte even if a legacy SDK helper emits empty legacy data; empty data is not a scoreable pair. Never spend a submission on filler alone; use it only to fill leftover room in a transaction that already adds a new listed instruction. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock.',
+    'tables once up front in uncapped setup, then pack as many distinct useful instructions per transaction as fit. Keep one small',
+    'helper module for wallet, blockhash, signing, simulation and file output. For each new transaction set, write a complete',
+    'short script importing it with a heredoc and run node in the same shell command, simulating inside the script so one tool',
+    'call returns build errors and simulation results; avoid long edit-run loops on one file or rewriting a one-off builder per',
+    'transaction. Use measured_submit_tx for every capped transaction submission: emit many independent transactions in one run,',
+    'write each signed base64 transaction to its own file, then submit them with one call using transactionFiles in dependency',
+    'order; never retype base64 or invoke ./submit-tx directly. A pair only reliably counts when it is a different instruction; for count/length-prefixed programs, the first executed count form is that instruction and counts once, while changing the count or length byte afterward is filler. When the bundled reference lists a numbered form, encode its discriminator byte even if a legacy SDK helper emits empty legacy data; empty data is not a scoreable pair. Never spend a submission on filler alone; use it only to fill leftover room in a transaction that already adds a new listed instruction. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock.',
   ),
   words(
-    '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
-    'across independent ledger families early. Put remaining submissions into a family only while it measurably gains at least 2',
-    'new pairs per action over its last 3 submissions; otherwise probe an untried independent ledger family. Pack independent',
-    'deployments in v0/LUT transactions when profitable.',
+    '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard; it lists',
+    "missing listed first bytes per program. Probe breadth across independent ledger families early, then keep working down a",
+    "program's missing listed instructions while you can build them, simple ones first. Once a program's simple instructions work,",
+    'also try the plain variants of already scored instructions in its sibling programs (same instruction set under another',
+    'program id). Move on only when a program is blocked by authority or a missing prerequisite, not when its per-action gain',
+    'drops. Pack several missing instructions of one or more programs into each transaction.',
   ),
   words(
     "4. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
     "and the installed SDK's high-level helpers for operations your wallet can authorize before dropping that family.",
+  ),
+  words(
+    '5. When less than a third of the time is left, stop sending single-instruction transactions; combine all remaining',
+    'independent instructions into packed transactions.',
   ),
 );
 
@@ -245,6 +259,16 @@ export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
     'program_reference with a specific program or instruction name returns purpose, deployment notes about wallet operations on',
     'existing pools or configs and authority requirements, and SDK helpers. Use it before giving up on a program after an',
     'authority or initialize refusal.',
+  ),
+  words(
+    'Prefer @solana/web3.js plus @solana/spl-token helpers where they exist; Token-2022 helpers take the program id as an',
+    'argument. Use @solana-program/* generated sources as documentation for discriminators, data layouts and account order,',
+    'and hand-encode a web3.js TransactionInstruction when no helper exists; do not mix transaction-building stacks in one file.',
+  ),
+  words(
+    'Kit-to-web3.js conversion (0 readonly, 1 writable, 2 readonly signer, 3 writable signer): programId = new PublicKey(ix.programAddress); keys = ix.accounts.map((a) => ({ pubkey:',
+    'new PublicKey(a.address), isSigner: a.role >= 2, isWritable: (a.role & 1) !== 0 })); data = Buffer.from(ix.data); use',
+    'createNoopSigner(address) from @solana/kit for signer inputs when a web3.js Keypair will sign.',
   ),
   words(
     'Large public registries can exceed the web_fetch excerpt. When the result names a locally saved full page, parse that file',

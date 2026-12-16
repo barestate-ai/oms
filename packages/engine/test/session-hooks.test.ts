@@ -146,10 +146,20 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.equal(text.split(SOLANA_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.match(text, /write a ledger file with at least five candidate families/);
   assert.match(text, /stable lowercase label/);
-  assert.match(text, /have the build script write the signed base64 transaction to a file and pass transactionFile/);
+  assert.match(text, /list node_modules and each scope unfiltered/);
+  assert.match(text, /helper module for wallet, blockhash, signing, simulation and file output/);
+  assert.match(text, /write a complete short script importing it with a heredoc and run node in the same shell command/);
+  assert.match(text, /write each signed base64 transaction to its own file/);
+  assert.match(text, /one call using transactionFiles in dependency order/);
+  assert.match(text, /rewriting a one-off builder per transaction/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
   assert.match(text, /Probe breadth across independent ledger families early/);
-  assert.match(text, /measurably gains at least 2 new pairs per action over its last 3 submissions/);
+  assert.match(text, /missing listed first bytes per program/);
+  assert.match(text, /plain variants of already scored instructions in its sibling programs/);
+  assert.match(text, /less than a third of the time is left/);
+  assert.match(text, /Move on only when a program is blocked by authority or a missing prerequisite/);
+  assert.match(text, /Prefer @solana\/web3\.js plus @solana\/spl-token helpers/);
+  assert.match(text, /Kit-to-web3\.js conversion/);
   assert.match(text, /completion test only marks the end of the run and is never a reason to submit/);
   assert.match(
     text,
