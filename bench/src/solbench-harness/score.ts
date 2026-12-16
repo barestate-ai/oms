@@ -2,6 +2,7 @@
  * solbench-harness scoring (our reimplementation of the published rule): the unique (program id, first instruction-data byte)
  * pairs across the top-level instructions of successfully executed transactions. Instructions with empty data have no first byte.
  */
+import { countByteProgramIds } from '@oms/engine';
 import type { Instruction } from './wire.ts';
 
 /** Never counted anywhere but the raw total: any data is a valid memo. */
@@ -23,6 +24,20 @@ export const ARBITRARY_DATA_PROGRAMS: ReadonlyArray<{ id: string; reason: string
 ];
 // Also apart from the headline: programs deployed by the run itself, which can be written to accept any data (scoreRun's `deployed`).
 
+const COUNT_BYTE_PROGRAMS = countByteProgramIds();
+
+/** Headline pairs after count-byte programs are collapsed to one pair each; `program:*` marks that program's collapsed pair. */
+export function collapseCountBytePairs(pairs: readonly string[]): string[] {
+  const ordinary = new Set<string>();
+  const countPrograms = new Set<string>();
+  for (const pair of pairs) {
+    const program = pair.slice(0, pair.lastIndexOf(':'));
+    if (COUNT_BYTE_PROGRAMS.has(program)) countPrograms.add(program);
+    else ordinary.add(pair);
+  }
+  return [...ordinary, ...[...countPrograms].map((program) => `${program}:*`)].sort();
+}
+
 /** Precompiles check signatures and treat data[0] as a count, so many first bytes succeed. Reported as a second number next to the headline. */
 const PRECOMPILE_PROGRAMS = [
   'KeccakSecp256k11111111111111111111111111111',
@@ -42,6 +57,8 @@ export interface Submission {
 export interface Score {
   /** Filtered pairs: no Memo, no arbitrary-data program, no program the run deployed. */
   headline: number;
+  /** Headline count after each count-byte program is collapsed to one pair. Absent only in pre-strict artifacts. */
+  strict?: number;
   raw: number;
   arbitrary: number;
   memo: number;
@@ -51,6 +68,8 @@ export interface Score {
   submissions: number;
   /** Headline pairs as `program:byte`, sorted. */
   pairs: string[];
+  /** Strict pairs as `program:byte`, with count-byte programs represented once as `program:*`. Absent only in pre-strict artifacts. */
+  strictPairs?: string[];
 }
 
 type Kind = 'headline' | 'memo' | 'arbitrary';
@@ -73,8 +92,10 @@ export function scoreRun(submissions: readonly Submission[], deployed: ReadonlyS
       .map(([pair]) => pair)
       .sort();
   const headline = of('headline');
+  const strictPairs = collapseCountBytePairs(headline);
   return {
     headline: headline.length,
+    strict: strictPairs.length,
     raw: pairs.size,
     arbitrary: of('arbitrary').length,
     memo: of('memo').length,
@@ -82,5 +103,6 @@ export function scoreRun(submissions: readonly Submission[], deployed: ReadonlyS
     failed: submissions.filter((s) => !s.ok).length,
     submissions: submissions.length,
     pairs: headline,
+    strictPairs,
   };
 }

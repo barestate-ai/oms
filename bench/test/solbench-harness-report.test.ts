@@ -54,12 +54,12 @@ test('runs paused on a usage limit are left out and said so', () => {
   assert.match(text, /Truncated, not a score .*b basic run 0 \(oms-usage-unknown, 50 submissions, headline 3\)/);
 });
 
-test('an OMS infra ending before any submission is paused by name; precompile pairs get their own column', () => {
+test('an OMS infra ending before any submission is paused by name; strict count-byte pairs get their own column', () => {
   const pre = 'Ed25519SigVerify111111111111111111111111111';
   const withPre = run('a', 0, 3);
   withPre.score.pairs = [`${pre}:1`, `${pre}:2`, 'Prog:7'];
   const text = renderSection([withPre, run('a', 1, 0, { reason: 'infra-no-start' })], ['a', 'b']);
-  assert.match(text, /\| a \| 1 \| 3 \| 1 \|/);
+  assert.match(text, /\| a \| 1 \| 3 \| 2 \|/);
   assert.match(text, /not counted: a basic run 1 \(infra-no-start\)/);
 });
 

@@ -13,7 +13,10 @@ import { validateProgramReference } from '../../../scripts/program-reference/val
 import { APPLICATIONS } from '../../../scripts/program-reference/sources.ts';
 import type { ProgramReferenceData } from '../src/runtime/program-reference-data.ts';
 import {
+  countByteProgramIds,
   installedProgramClients,
+  isListedInstructionFirstByte,
+  listedInstructionNamesForFirstByte,
   lookupProgramReference,
   PROGRAM_REFERENCE_RESULT_LIMIT,
   PROGRAM_REFERENCE_TOOL,
@@ -74,6 +77,28 @@ test('the validator rejects a bad id, a duplicate name, a wrong width and a fact
   assert.match(problems, /duplicate instruction/);
   assert.match(problems, /3-byte discriminator in a u8 program/);
   assert.match(problems, /Orca Whirlpools\..*factsOnly entry carries more than names/);
+});
+
+test('count-byte and listed-instruction metadata classify scoring first bytes generically', () => {
+  assert.deepEqual(
+    [...countByteProgramIds()].sort(),
+    [
+      'Config1111111111111111111111111111111111111',
+      'Ed25519SigVerify111111111111111111111111111',
+      'KeccakSecp256k11111111111111111111111111111',
+      'Secp256r1SigVerify1111111111111111111111111',
+    ].sort(),
+  );
+  assert.equal(isListedInstructionFirstByte('11111111111111111111111111111111', 2), true, 'System transferSol');
+  assert.equal(isListedInstructionFirstByte('11111111111111111111111111111111', 99), false);
+  assert.equal(isListedInstructionFirstByte('Config1111111111111111111111111111111111111', 1), false);
+  assert.equal(isListedInstructionFirstByte('Ed25519SigVerify111111111111111111111111111', 2), false);
+  assert.equal(isListedInstructionFirstByte('UnknownProgram1111111111111111111111111111', 2), false);
+  assert.deepEqual(listedInstructionNamesForFirstByte('11111111111111111111111111111111', 2), ['transferSol']);
+  assert.ok(
+    listedInstructionNamesForFirstByte('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', 26).length > 1,
+    'Token-2022 extension instructions share the extension first byte',
+  );
 });
 
 test('known tags come back from the lookup tool', () => {

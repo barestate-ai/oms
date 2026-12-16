@@ -1,6 +1,6 @@
 /** The section "Solana Bench, harness version (our environment)", rendered from the run results. */
 import { meanPermutation, signTest } from './stats.ts';
-import { withoutPrecompiles, type Score } from './score.ts';
+import { collapseCountBytePairs, type Score } from './score.ts';
 
 export interface RunResult {
   cell: string;
@@ -31,6 +31,8 @@ const median = (values: readonly number[]) => {
 const fmt = (n: number) => (Number.isNaN(n) ? 'n/a' : Number.isInteger(n) ? String(n) : n.toFixed(1));
 const k = (n: number) => (Number.isNaN(n) ? 'n/a' : `${Math.round(n / 1000)}k`);
 
+const strictCount = (score: Score) => score.strict ?? collapseCountBytePairs(score.pairs).length;
+
 export function summarize(runs: readonly RunResult[]) {
   const by = (pick: (r: RunResult) => number) => runs.map(pick);
   const headline = by((r) => r.score.headline);
@@ -44,7 +46,7 @@ export function summarize(runs: readonly RunResult[]) {
     failed: median(by((r) => r.score.failed)),
     submissions: median(by((r) => r.score.submissions)),
     raw: median(by((r) => r.score.raw)),
-    noPrecompile: median(by((r) => withoutPrecompiles(r.score.pairs).length)),
+    strict: median(by((r) => strictCount(r.score))),
     arbitrary: median(by((r) => r.score.arbitrary)),
     memo: median(by((r) => r.score.memo)),
     input: median(known.map((r) => r.tokens!.inputTokens + r.tokens!.cacheReadTokens + r.tokens!.cacheWriteTokens)),
@@ -96,7 +98,7 @@ export function renderSection(all: readonly RunResult[], cells: readonly string[
     lines.push(
       `### ${variant}`,
       '',
-      '| harness | runs | filtered median | without precompiles (median) | max | min | programs (median) | failed submissions (median) | submissions (median) | raw (median) | arbitrary-data (median) | input tokens (median, of which cached) | output tokens (median) | wall min (median) |',
+      '| harness | runs | filtered median | strict (median) | max | min | programs (median) | failed submissions (median) | submissions (median) | raw (median) | arbitrary-data (median) | input tokens (median, of which cached) | output tokens (median) | wall min (median) |',
       '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
     );
     for (const cell of cells) {
@@ -107,7 +109,7 @@ export function renderSection(all: readonly RunResult[], cells: readonly string[
       }
       const s = summarize(of);
       lines.push(
-        `| ${cell} | ${s.runs} | ${fmt(s.median)} | ${fmt(s.noPrecompile)} | ${s.max} | ${s.min} | ${fmt(s.programs)} | ${fmt(s.failed)} | ${fmt(s.submissions)} | ${fmt(s.raw)} | ${fmt(s.arbitrary)} | ${k(s.input)} (${k(s.cached)})${s.tokensKnown < s.runs ? ` [${s.tokensKnown} of ${s.runs} known]` : ''} | ${k(s.output)} | ${fmt(s.wallMin)} |`,
+        `| ${cell} | ${s.runs} | ${fmt(s.median)} | ${fmt(s.strict)} | ${s.max} | ${s.min} | ${fmt(s.programs)} | ${fmt(s.failed)} | ${fmt(s.submissions)} | ${fmt(s.raw)} | ${fmt(s.arbitrary)} | ${k(s.input)} (${k(s.cached)})${s.tokensKnown < s.runs ? ` [${s.tokensKnown} of ${s.runs} known]` : ''} | ${k(s.output)} | ${fmt(s.wallMin)} |`,
       );
     }
     lines.push('');

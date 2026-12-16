@@ -117,6 +117,34 @@ export function programReferenceIndex(data: ProgramReferenceData = programRefere
   return `${preamble}\n${section('Native and SPL programs:', 'native')}\n${section('Applications (most used on Solana by DefiLlama volume and TVL, plus oracle, multisig and NFT standards):', 'application')}`;
 }
 
+/** Programs whose first instruction-data byte is a count or length rather than an instruction selector, according to the bundled reference. */
+export function countByteProgramIds(data: ProgramReferenceData = programReference()): Set<string> {
+  return new Set(data.programs.filter((program) => program.style === 'count').map((program) => program.id));
+}
+
+/** Reference instructions whose dispatch prefix starts with this first byte. Count/no-selector programs have none. */
+export function listedInstructionNamesForFirstByte(
+  programId: string,
+  firstByte: number,
+  data: ProgramReferenceData = programReference(),
+): string[] {
+  const program = data.programs.find((entry) => entry.id === programId);
+  if (!program || program.style === 'count' || program.style === 'none' || !Number.isInteger(firstByte)) return [];
+  const hex = firstByte.toString(16).padStart(2, '0');
+  return program.instructions
+    .filter((instruction) => instruction.discriminator.startsWith(hex))
+    .map((instruction) => instruction.name);
+}
+
+/** Whether this `(program, first byte)` pair is a documented instruction prefix rather than argument/count filler. */
+export function isListedInstructionFirstByte(
+  programId: string,
+  firstByte: number,
+  data: ProgramReferenceData = programReference(),
+): boolean {
+  return listedInstructionNamesForFirstByte(programId, firstByte, data).length > 0;
+}
+
 /** Official program client packages from the reference that are installed in the workspace, as "name version", for the initial toolchain report. */
 /** Clients installed in any of the given roots' node_modules: the task's own, and the locked dependency set the sandbox mounts read-only over it. */
 export function installedProgramClients(

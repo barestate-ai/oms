@@ -614,7 +614,7 @@ async function main(argv: string[]): Promise<number> {
         if (existsSync(join(runDir, 'result.json'))) continue;
         const result = await runOne(cell, variant, runIndex, runDir, { maxSubmissions, imageId });
         console.log(
-          `${new Date().toISOString()} ${cell} ${variant} run ${runIndex}: headline ${result.score.headline} raw ${result.score.raw} ` +
+          `${new Date().toISOString()} ${cell} ${variant} run ${runIndex}: headline ${result.score.headline} strict ${result.score.strict} raw ${result.score.raw} ` +
             `submissions ${result.score.submissions} failed ${result.score.failed} wall ${Math.round(result.wallMs / 1000)}s reason ${result.reason}`,
         );
         if (result.reason === 'usage-limit') {

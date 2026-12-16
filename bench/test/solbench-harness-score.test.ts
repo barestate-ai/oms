@@ -108,6 +108,29 @@ test('score: unique (program, first byte) pairs over successful transactions onl
   assert.equal(score.submissions, 4);
 });
 
+test('score: strict count collapses count-byte programs to one pair each using reference metadata', () => {
+  const config = 'Config1111111111111111111111111111111111111';
+  const ed25519 = 'Ed25519SigVerify111111111111111111111111111';
+  const secp256k1 = 'KeccakSecp256k11111111111111111111111111111';
+  const score = scoreRun([
+    submission(
+      tx([
+        { program: config, data: [1, 0] },
+        { program: config, data: [2, 0] },
+        { program: config, data: [3, 0] },
+        { program: ed25519, data: [1] },
+        { program: ed25519, data: [2] },
+        { program: secp256k1, data: [1] },
+        { program: SYSTEM, data: [2, 0, 0, 0] },
+      ]),
+      true,
+    ),
+  ]);
+  assert.equal(score.headline, 7);
+  assert.equal(score.strict, 4, 'Config, Ed25519 and Secp256k1 collapse to one each; System remains one');
+  assert.deepEqual(score.strictPairs, [`${SYSTEM}:2`, `${config}:*`, `${ed25519}:*`, `${secp256k1}:*`]);
+});
+
 test('score: Memo is never counted; arbitrary-data programs are reported apart from the headline', () => {
   const [memo, memoV1] = MEMO_PROGRAMS;
   const noop = ARBITRARY_DATA_PROGRAMS.find((p) => p.id.startsWith('noop'))!.id;

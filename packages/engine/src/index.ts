@@ -90,7 +90,13 @@ export {
   type ErrorDecoding,
   type ErrorMatch,
 } from './runtime/error-tables.ts';
-export { lookupProgramReference, programReference } from './runtime/program-reference.ts';
+export {
+  countByteProgramIds,
+  isListedInstructionFirstByte,
+  listedInstructionNamesForFirstByte,
+  lookupProgramReference,
+  programReference,
+} from './runtime/program-reference.ts';
 export { DIAGNOSIS_LIMIT, diagnose, readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
 export { readWorktreeText } from './runtime/knowledge-service.ts';
 export {
