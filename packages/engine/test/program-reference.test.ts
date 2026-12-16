@@ -16,6 +16,7 @@ import {
   countByteProgramIds,
   installedProgramClients,
   isListedInstructionFirstByte,
+  isReferencedProgramId,
   listedInstructionNamesForFirstByte,
   lookupProgramReference,
   PROGRAM_REFERENCE_RESULT_LIMIT,
@@ -23,6 +24,7 @@ import {
   programReference,
   programReferenceExtension,
   programReferenceIndex,
+  referenceInstructionFirstByteCount,
 } from '../src/runtime/program-reference.ts';
 import { omsSystemPrompt, sessionToolNames } from '../src/runtime/session.ts';
 
@@ -98,6 +100,20 @@ test('count-byte and listed-instruction metadata classify scoring first bytes ge
   assert.ok(
     listedInstructionNamesForFirstByte('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', 26).length > 1,
     'Token-2022 extension instructions share the extension first byte',
+  );
+  assert.equal(isReferencedProgramId('11111111111111111111111111111111'), true);
+  assert.equal(isReferencedProgramId('UnknownProgram1111111111111111111111111111'), false);
+  assert.equal(referenceInstructionFirstByteCount('Config1111111111111111111111111111111111111'), 1);
+  assert.equal(referenceInstructionFirstByteCount('Vote111111111111111111111111111111111111111'), 12);
+  assert.equal(
+    isListedInstructionFirstByte('Vote111111111111111111111111111111111111111', 2),
+    false,
+    'removed Vote entries are not live instructions',
+  );
+  assert.ok(
+    referenceInstructionFirstByteCount('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')! <
+      program('Token-2022').instructions.length,
+    'first-byte groups collapse extension sub-instructions in coverage denominators',
   );
 });
 

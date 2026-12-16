@@ -148,7 +148,7 @@ export function listedInstructionNamesForFirstByte(
   if (!program || program.style === 'count' || program.style === 'none' || !Number.isInteger(firstByte)) return [];
   const hex = firstByte.toString(16).padStart(2, '0');
   return program.instructions
-    .filter((instruction) => instruction.discriminator.startsWith(hex))
+    .filter((instruction) => !RETIRED.test(instruction.name) && instruction.discriminator.startsWith(hex))
     .map((instruction) => instruction.name);
 }
 
@@ -159,6 +159,28 @@ export function isListedInstructionFirstByte(
   data: ProgramReferenceData = programReference(),
 ): boolean {
   return listedInstructionNamesForFirstByte(programId, firstByte, data).length > 0;
+}
+
+/** Whether the bundled reference has metadata for this exact program id. */
+export function isReferencedProgramId(programId: string, data: ProgramReferenceData = programReference()): boolean {
+  return data.programs.some((program) => program.id === programId);
+}
+
+/** Count of independently scoreable first-byte instruction groups; selector-less live instructions count once each. */
+export function referenceInstructionFirstByteCount(
+  programId: string,
+  data: ProgramReferenceData = programReference(),
+): number | undefined {
+  const program = data.programs.find((entry) => entry.id === programId);
+  if (!program) return undefined;
+  const live = program.instructions.filter((instruction) => !RETIRED.test(instruction.name));
+  const bytes = new Set(
+    live.flatMap((instruction) => {
+      const hex = instruction.discriminator.slice(0, 2);
+      return /^[0-9a-f]{2}$/.test(hex) ? [Number.parseInt(hex, 16)] : [];
+    }),
+  );
+  return bytes.size + live.filter((instruction) => instruction.discriminator.length === 0).length;
 }
 
 /** Official program client packages from the reference that are installed in the workspace, as "name version", for the initial toolchain report. */

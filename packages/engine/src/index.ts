@@ -94,9 +94,11 @@ export {
   collapseCountBytePairs,
   countByteProgramIds,
   isListedInstructionFirstByte,
+  isReferencedProgramId,
   listedInstructionNamesForFirstByte,
   lookupProgramReference,
   programReference,
+  referenceInstructionFirstByteCount,
 } from './runtime/program-reference.ts';
 export { DIAGNOSIS_LIMIT, diagnose, readLocalIdls, type Idl } from './runtime/solana-diagnosis.ts';
 export { readWorktreeText } from './runtime/knowledge-service.ts';

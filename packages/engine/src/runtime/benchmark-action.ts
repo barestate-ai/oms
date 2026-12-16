@@ -5,8 +5,9 @@ import type { BenchmarkProgressState } from './session-types.ts';
 import {
   collapseCountBytePairs,
   isListedInstructionFirstByte,
-  listedInstructionNamesForFirstByte,
   programReference,
+  referenceInstructionFirstByteCount,
+  isReferencedProgramId,
 } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
@@ -199,6 +200,16 @@ export interface CoveredPairBlock {
   coveredPairs: string[];
 }
 
+/** Proven filler requires reference metadata: unreferenced deployment programs are unclassified and must remain allowed. */
+function provablyUnlistedPair(pair: string): boolean {
+  const byte = pairFirstByte(pair);
+  return (
+    byte !== undefined &&
+    isReferencedProgramId(pairProgram(pair)) &&
+    !isListedInstructionFirstByte(pairProgram(pair), byte)
+  );
+}
+
 /** Return a block only when static resolution proves every potentially scoring pair is already proven non-scoring in this session. */
 export function provablyCoveredTransaction(
   scoreboard: BenchmarkScoreboard,
@@ -214,16 +225,20 @@ export function provablyCoveredTransaction(
   return { coveredPairs };
 }
 
-/** Return a block when every new statically resolvable pair is only count/argument filler rather than a documented instruction prefix. */
+/** Return a block when static resolution proves the transaction cannot add a real instruction pair. Incomplete extraction and unreferenced deployment programs stay allowed. */
 export function unlistedOnlyTransaction(
   scoreboard: BenchmarkScoreboard,
   transaction: string,
-): { unlistedPairs: string[] } | undefined {
+): { unlistedPairs: string[]; reason: 'unlisted-first-byte-only' | 'no-scoring-pairs' } | undefined {
   const extraction = extractTransactionPairs(transaction);
-  if (!extraction?.complete || !extraction.pairs.length) return undefined;
+  if (!extraction?.complete) return undefined;
+  if (!extraction.pairs.length && extraction.instructionCount > 0)
+    return { unlistedPairs: [], reason: 'no-scoring-pairs' };
   const newPairs = extraction.pairs.filter((pair) => !scoreboard.coveredPairs.has(pair));
   if (!newPairs.length) return undefined;
-  return listedInstructionPairs(newPairs).length === 0 ? { unlistedPairs: newPairs } : undefined;
+  return newPairs.every(provablyUnlistedPair)
+    ? { unlistedPairs: newPairs, reason: 'unlisted-first-byte-only' }
+    : undefined;
 }
 
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
@@ -303,12 +318,8 @@ function rankedFamilies(scoreboard: BenchmarkScoreboard) {
     );
 }
 
-let referenceInstructionCounts: Map<string, number> | undefined;
 function bundledReferenceInstructionCount(programId: string): number | undefined {
-  referenceInstructionCounts ??= new Map(
-    programReference().programs.map((program) => [program.id, program.instructions.length] as const),
-  );
-  return referenceInstructionCounts.get(programId);
+  return referenceInstructionFirstByteCount(programId);
 }
 
 function firstByteList(programId: string, pairs: Set<string>): number[] {
@@ -351,11 +362,10 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
           const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
           const referenceCount = bundledReferenceInstructionCount(program);
           const listedBytes = scored.filter((byte) => isListedInstructionFirstByte(program, byte));
-          const listedInstructions = new Set(
-            listedBytes.flatMap((byte) => listedInstructionNamesForFirstByte(program, byte)),
-          );
-          const unlisted = scored.filter((byte) => !isListedInstructionFirstByte(program, byte));
-          return `${program}: listed instructions scored ${listedInstructions.size} of ${referenceCount ?? 'unknown'} (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'}); unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}`;
+          const referenced = isReferencedProgramId(program);
+          const unlisted = referenced ? scored.filter((byte) => !isListedInstructionFirstByte(program, byte)) : [];
+          const unclassified = referenced ? [] : scored;
+          return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'}); unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}`;
         })
         .join('; ')}`
     : 'coverage: none scored or disproven yet';
@@ -636,11 +646,13 @@ export function createMeasuredSubmitExtension(
             return {
               reply: {
                 executed: false,
-                reason: 'unlisted-first-byte-only',
+                reason: unlistedOnly.reason,
                 budgetConsumed: false,
                 unlistedPairs: unlistedOnly.unlistedPairs,
                 instruction:
-                  'Every new statically resolvable pair in this transaction is an unlisted count, length or argument first byte rather than a different listed instruction. Include at least one different listed instruction in the transaction or pivot to uncovered listed work; this filler-only transaction was not simulated or submitted and consumed no measured budget. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
+                  unlistedOnly.reason === 'no-scoring-pairs'
+                    ? 'Static resolution shows every instruction has empty data, so this transaction cannot add any scoring pair. It was not simulated or submitted and consumed no measured budget. Include at least one instruction with a nonzero chance of adding a new pair.'
+                    : 'Every new statically resolvable pair in this transaction is a metadata-proven count, length or argument first byte rather than a different listed instruction. Include at least one different listed instruction in the transaction or pivot to uncovered work; this filler-only transaction was not simulated or submitted and consumed no measured budget. Transactions with unresolved lookup-table instructions or unreferenced deployment programs are never blocked for this reason.',
               },
               isError: true,
             };

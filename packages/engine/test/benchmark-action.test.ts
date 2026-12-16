@@ -59,6 +59,17 @@ const decodeBase58Test = (text: string): Buffer => {
   for (const char of text) value = value * 58n + BigInt(BASE58_ALPHABET_TEST.indexOf(char));
   return Buffer.from(value.toString(16).padStart(64, '0'), 'hex');
 };
+const encodeBase58Test = (bytes: Buffer): string => {
+  let value = BigInt(`0x${bytes.toString('hex') || '0'}`);
+  let text = '';
+  while (value) {
+    const digit = Number(value % 58n);
+    text = BASE58_ALPHABET_TEST[digit] + text;
+    value /= 58n;
+  }
+  const firstNonzero = bytes.findIndex((byte) => byte !== 0);
+  return '1'.repeat(firstNonzero < 0 ? bytes.length : firstNonzero) + text;
+};
 const shortvecTest = (value: number): number[] => {
   const out: number[] = [];
   do {
@@ -117,7 +128,7 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   assert.match(text, /spl-token 2\/1 new listed pairs\/executed submission, 1 programs, 1 ok/);
   assert.match(
     text,
-    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 \(bytes 3,7\); unlisted first bytes none; proven non-scoring first bytes 1/,
+    /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 by first-byte group \(bytes 3,7\); unlisted first bytes none; proven non-scoring first bytes 1/,
   );
   assert.doesNotMatch(
     text,
@@ -133,7 +144,7 @@ test('the benchmark scoreboard names unknown bundled-reference coverage without 
   });
   assert.match(
     benchmarkScoreboardText(board),
-    /UnknownProgram1111111111111111111111111111: listed instructions scored 0 of unknown \(bytes none\); unlisted first bytes 9; proven non-scoring first bytes none/,
+    /UnknownProgram1111111111111111111111111111: listed instructions scored 0 of unknown by first-byte group \(bytes none\); unlisted first bytes none; unclassified first bytes 9; proven non-scoring first bytes none/,
   );
 });
 
@@ -322,11 +333,11 @@ test('measured_submit_tx reports instructions and executed/attempted volume in i
   assert.match(text, /instructions per executed transaction: 3\.0/);
   assert.match(
     text,
-    /11111111111111111111111111111111: listed instructions scored 1 of 14 \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes none/,
+    /11111111111111111111111111111111: listed instructions scored 1 of 14 by first-byte group \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes none/,
   );
   assert.match(
     text,
-    /ComputeBudget111111111111111111111111111111: listed instructions scored 1 of 5 \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes 3/,
+    /ComputeBudget111111111111111111111111111111: listed instructions scored 1 of 5 by first-byte group \(bytes 2\); unlisted first bytes none; proven non-scoring first bytes 3/,
   );
 });
 
@@ -1037,13 +1048,13 @@ test('the benchmark scoreboard splits listed instruction coverage from unlisted 
   assert.match(
     text,
     new RegExp(
-      `${CONFIG_PROGRAM}: listed instructions scored 0 of 1 \\(bytes none\\); unlisted first bytes 1,2; proven non-scoring first bytes none`,
+      `${CONFIG_PROGRAM}: listed instructions scored 0 of 1 by first-byte group \\(bytes none\\); unlisted first bytes 1,2; proven non-scoring first bytes none`,
     ),
   );
   assert.match(
     text,
     new RegExp(
-      `${SYSTEM_PROGRAM}: listed instructions scored 1 of 14 \\(bytes 2\\); unlisted first bytes none; proven non-scoring first bytes none`,
+      `${SYSTEM_PROGRAM}: listed instructions scored 1 of 14 by first-byte group \\(bytes 2\\); unlisted first bytes none; proven non-scoring first bytes none`,
     ),
   );
 });
@@ -1128,6 +1139,57 @@ test('measured_submit_tx accepts count-byte filler only beside a new listed inst
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
   assert.match(result.content[0].text, /score: headline 2 strict 2; listed instruction pairs 1/);
   assert.match(result.content[0].text, /system 1\/1 new listed pairs\/executed submission/);
+});
+
+test('measured_submit_tx allows an unreferenced deployment program instead of treating it as proven filler', async () => {
+  const unknownProgram = encodeBase58Test(Buffer.alloc(32, 7));
+  const pair = `${unknownProgram}:2`;
+  const measured = submitResult(1, 49, 1700, [pair]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([{ program: unknownProgram, data: [2, 0] }]);
+  assert.deepEqual(extractTransactionPairs(transaction)?.pairs, [pair]);
+  const result = await tool.execute('unknown-deployment', { transaction, family: 'deployment', expectedNewPairs: 0 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true, reply.instruction);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
+  assert.match(result.content[0].text, /unclassified first bytes 2/);
+});
+
+test('measured_submit_tx refuses a complete transaction with no potentially scoring instruction bytes', async () => {
+  const measured = submitResult(1, 49, 1700, []);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const transaction = syntheticLegacyTransaction([{ program: SYSTEM_PROGRAM, data: [] }]);
+  assert.deepEqual(extractTransactionPairs(transaction), {
+    complete: true,
+    pairs: [],
+    unresolvedInstructions: 0,
+    instructionCount: 1,
+  });
+  const result = await tool.execute('empty-only', { transaction, family: 'empty', expectedNewPairs: 0 });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, false);
+  assert.equal(reply.reason, 'no-scoring-pairs');
+  assert.equal(reply.budgetConsumed, false);
+  assert.equal(calls.length, 0);
+});
+
+test('the benchmark scoreboard counts colliding first-byte instruction groups once and separates unclassified programs', () => {
+  const board = createBenchmarkScoreboard();
+  const token2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+  const unknownProgram = encodeBase58Test(Buffer.alloc(32, 7));
+  const measured = submitResult(1, 49, 1700, [`${token2022}:26`, `${unknownProgram}:2`]);
+  recordMeasuredSubmission(board, 'mixed', parseMeasuredSubmitOutput(JSON.stringify(measured)));
+  const text = benchmarkScoreboardText(board);
+  assert.match(
+    text,
+    new RegExp(`${token2022}: listed instructions scored 1 of \\d+ by first-byte group \\(bytes 26\\)`),
+  );
+  assert.match(
+    text,
+    new RegExp(
+      `${unknownProgram}: listed instructions scored 0 of unknown by first-byte group \\(bytes none\\); unlisted first bytes none; unclassified first bytes 2`,
+    ),
+  );
 });
 
 test('covered-pair detection blocks only after every pair is confirmed covered', () => {
