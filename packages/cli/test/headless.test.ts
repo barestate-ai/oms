@@ -207,6 +207,8 @@ for (const scenario of ['closed', 'blocked', 'usd', 'wall', 'unknown', 'owned'] 
           repetitionWindow: 12,
           exemptSubmissions: false,
           benchmarkStallWindow: 0,
+          simulationPreflight: true,
+          simulationPassRequired: false,
           maxNoProgressTurns: MAX_NO_PROGRESS_TURNS,
         });
         assert.equal(record.configuration?.pace.cappedWorkRules, 'standard');
