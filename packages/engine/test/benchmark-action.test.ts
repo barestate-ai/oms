@@ -51,6 +51,9 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
   secondsLeft,
 });
 
+const untouchedCoreProgramsLine = (text: string) =>
+  text.split('\n').find((line) => line.startsWith('untouched core programs: '));
+
 const VALID_PAIR_TRANSACTION =
   'AeyYMqmBctgsA4gVmLlU2ADKyWr4XB30BGaXcN1V9pTRlLWNTaFohEBMPfmjesS/Ch7qY61RyOXF+USWkbnmzAoBAAIDOdn85zfYAZsV8yv5gP29NuQfBL4pCQoGM5tgRCuoTwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAA6ks5M2Y0ICct8vpy0WzOu0gFBDm396PXQak/AnG73JsDAgAFAkANAwACAAkDAQAAAAAAAAABAgAADAIAAAAAAAAAAAAAAA==';
 
@@ -137,6 +140,51 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
     text,
     /pace:|allocation:|breadth pressure|exploit |probe an untried|do not slow sending|Never hold back a verified action/,
   );
+});
+
+test('the benchmark scoreboard lists untouched native programs ascending by listed instruction count and omits memo', () => {
+  const line = untouchedCoreProgramsLine(benchmarkScoreboardText(createBenchmarkScoreboard()));
+  assert.ok(line);
+  assert.match(
+    line,
+    /^untouched core programs: Config \(1 listed\), Ed25519 Precompile \(1 listed\), Feature Gate \(1 listed\), Secp256k1 Precompile \(1 listed\), Secp256r1 Precompile \(1 listed\), BPF Loader \(2 listed\), Associated Token Account \(4 listed\)/,
+  );
+  const entries = line
+    .replace(/^untouched core programs: /, '')
+    .split(', ')
+    .map((entry) => {
+      const match = /^(.*) \((\d+) listed\)$/.exec(entry);
+      assert.ok(match);
+      return { name: match[1]!, count: Number(match[2]) };
+    });
+  assert.deepEqual(
+    entries,
+    [...entries].sort((a, b) => a.count - b.count || a.name.localeCompare(b.name)),
+  );
+  assert.equal(entries.some((entry) => entry.name === 'Memo'), false);
+  assert.equal(entries.find((entry) => entry.name === 'Vote')?.count, 12);
+});
+
+test('the benchmark scoreboard drops an untouched native program after a scored pair or an empty-data attempt', () => {
+  const associatedToken = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+  const scoredBoard = createBenchmarkScoreboard();
+  recordMeasuredSubmission(scoredBoard, 'token', { ok: true, newPairs: [`${associatedToken}:0`] });
+  const scoredLine = untouchedCoreProgramsLine(benchmarkScoreboardText(scoredBoard));
+  assert.equal(scoredLine?.includes('Associated Token Account ('), false);
+  assert.match(scoredLine!, /BPF Loader \(2 listed\)/);
+
+  const emptyDataBoard = createBenchmarkScoreboard();
+  emptyDataBoard.attemptedEmptyDataInstructions.set(associatedToken, 1);
+  const emptyDataLine = untouchedCoreProgramsLine(benchmarkScoreboardText(emptyDataBoard));
+  assert.equal(emptyDataLine?.includes('Associated Token Account ('), false);
+  assert.match(emptyDataLine!, /BPF Loader \(2 listed\)/);
+});
+
+test('the benchmark scoreboard prints no untouched core programs once every native program is covered', () => {
+  const board = createBenchmarkScoreboard();
+  for (const program of programReference().programs)
+    if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
+  assert.equal(untouchedCoreProgramsLine(benchmarkScoreboardText(board)), 'untouched core programs: none');
 });
 
 test('the benchmark scoreboard names unknown bundled-reference coverage without inventing an instruction count', () => {

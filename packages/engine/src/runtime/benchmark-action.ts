@@ -2,6 +2,7 @@ import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
 import type { BenchmarkProgressState } from './session-types.ts';
+import type { ReferenceProgram } from './program-reference-data.ts';
 import {
   collapseCountBytePairs,
   countByteProgramIds,
@@ -97,6 +98,11 @@ const pairFirstByte = (pair: string): number | undefined => {
 };
 
 const isCountByteProgram = (programId: string) => countByteProgramIds().has(programId);
+
+const MEMO_PROGRAM_IDS = new Set([
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+]);
 
 const referenceProgramById = (programId: string) =>
   programReference().programs.find((program) => program.id === programId);
@@ -411,6 +417,9 @@ function firstByteList(programId: string, pairs: Set<string>): number[] {
 
 const REMOVED_REFERENCE_INSTRUCTION = /^removed(?:_|$)/;
 
+const referenceListedInstructionCount = (program: ReferenceProgram) =>
+  program.instructions.filter((instruction) => !REMOVED_REFERENCE_INSTRUCTION.test(instruction.name)).length;
+
 function referenceListedFirstBytes(programId: string): number[] {
   const program = referenceProgramById(programId);
   if (!program || program.style === 'count' || program.style === 'none') return [];
@@ -486,6 +495,15 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         })
         .join('; ')}`
     : 'coverage: none scored or disproven yet';
+  const untouchedCore = programReference()
+    .programs.filter(
+      (program) => program.category === 'native' && !MEMO_PROGRAM_IDS.has(program.id) && !programs.has(program.id),
+    )
+    .sort(
+      (a, b) => referenceListedInstructionCount(a) - referenceListedInstructionCount(b) || a.name.localeCompare(b.name),
+    )
+    .map((program) => `${program.name} (${referenceListedInstructionCount(program)} listed)`);
+  const untouchedCoreText = `untouched core programs: ${untouchedCore.length ? untouchedCore.join(', ') : 'none'}`;
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
   return [
@@ -495,6 +513,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     volumeText,
     families,
     coverage,
+    untouchedCoreText,
     preflightText,
   ].join('\n');
 }
