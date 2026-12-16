@@ -373,6 +373,8 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
           repetitionWindow: options.toolCallRepetition?.window ?? 12,
           exemptSubmissions: options.toolCallRepetition?.exemptSubmissions === true,
           benchmarkStallWindow: 0,
+          simulationPreflight: options.benchmarkSimulationPreflight !== false,
+          simulationPassRequired: options.benchmarkRequireSimulationPass === true,
           maxNoProgressTurns:
             options.maxNoProgressTurns === Number.POSITIVE_INFINITY
               ? 'unlimited'

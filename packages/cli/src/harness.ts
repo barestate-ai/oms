@@ -156,6 +156,7 @@ export async function runHarnessCommand(
     | 'cappedWorkRules'
     | 'benchmarkProgress'
     | 'benchmarkSimulationPreflight'
+    | 'benchmarkRequireSimulationPass'
     | 'reasoningSummary'
     | 'wallClockCompletionGraceMs'
     | 'engineCommit'

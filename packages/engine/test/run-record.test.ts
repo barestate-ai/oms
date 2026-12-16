@@ -41,6 +41,8 @@ test('run records round-trip exact benchmark comparability configuration', () =>
       repetitionWindow: 12,
       exemptSubmissions: true,
       benchmarkStallWindow: 0,
+      simulationPreflight: true,
+      simulationPassRequired: true,
       maxNoProgressTurns: 'unlimited',
     },
     pace: {
@@ -54,6 +56,10 @@ test('run records round-trip exact benchmark comparability configuration', () =>
   };
   const record = parseRunRecord({ ...base, configuration });
   assert.deepEqual(record.configuration, configuration);
+  const legacyGuards = { ...configuration.guards } as Record<string, unknown>;
+  delete legacyGuards.simulationPreflight;
+  delete legacyGuards.simulationPassRequired;
+  assert.doesNotThrow(() => parseRunRecord({ ...base, configuration: { ...configuration, guards: legacyGuards } }));
   assert.throws(() => parseRunRecord({ ...base, configuration: { ...configuration, unexpected: true } }));
   assert.throws(() =>
     parseRunRecord({

@@ -338,7 +338,7 @@ function diffSizeDecision(call: GuardedToolCall, maxEditBytes: number): GuardDec
   );
 }
 
-const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'task_status', 'program_reference']);
+const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'task_status', 'program_reference', 'simulate_tx']);
 const READ_ONLY_COMMAND =
   /^(?:(?:node\s+)?(?:[\w.-]*\/)*submit-tx\s+--status(?:\s|$)|node\s+--test(?:\s|$)|npm(?:\s+run)?\s+test(?:\s|$)|cat\s|tail\s|head\s|grep\s|find\s|ls(?:\s|$)|sha256sum\s|wc\s|date(?:\s|$)|pwd(?:\s|$)|echo(?:\s|$)|printf\s)/i;
 
@@ -474,7 +474,8 @@ function repetitionDecision(
   history: GuardHistory,
   exemptSubmissions: boolean,
 ): GuardDecision | null {
-  if (exemptSubmissions && isSubmissionToolCall(call)) return null;
+  const rebuildableFileSimulation = call.toolName === 'simulate_tx' && typeof call.input.transactionFile === 'string';
+  if (exemptSubmissions && (isSubmissionToolCall(call) || rebuildableFileSimulation)) return null;
   const key = canonicalizeToolCall(call);
   const recent = history.slice(Math.max(0, history.length - window));
   let seen = 0;

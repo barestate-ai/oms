@@ -284,6 +284,7 @@ export function createSessionHooks(
             validate: (transaction, signal) =>
               tools.sandboxTools.execute(['node', '-e', VALIDATE_TRANSACTION_SCRIPT, transaction], signal, 5_000),
             simulationPreflight: options.benchmarkSimulationPreflight !== false,
+            requireSimulationPass: options.benchmarkRequireSimulationPass === true,
             readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
           },
           options.benchmarkProgress,

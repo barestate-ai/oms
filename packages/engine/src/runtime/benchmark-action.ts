@@ -35,6 +35,7 @@ export interface BenchmarkScoreboard {
   actionsUsed: number;
   simulationFailures: number;
   signerVerificationFailures: number;
+  simulationRequiredBlocks: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
   coveredPairs: Set<string>;
@@ -56,6 +57,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   actionsUsed: 0,
   simulationFailures: 0,
   signerVerificationFailures: 0,
+  simulationRequiredBlocks: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
   coveredPairs: new Set(),
@@ -343,7 +345,7 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     submissionsLeft !== undefined || secondsLeft !== undefined
       ? `budget: ${submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`
       : undefined;
-  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.signerVerificationFailures} bad extra-signer signatures blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
+  const preflightText = `preflight: ${scoreboard.simulationFailures} failing simulations blocked without budget; ${scoreboard.signerVerificationFailures} bad extra-signer signatures blocked without budget; ${scoreboard.simulationRequiredBlocks} unsimulated transactions blocked without budget; ${scoreboard.duplicateTransactions} duplicate transactions blocked without budget; ${scoreboard.coveredPairBlocks} already-covered transactions blocked without budget`;
   const instructionsPerExecuted = scoreboard.executedTransactions
     ? rounded(scoreboard.executedInstructions / scoreboard.executedTransactions).toFixed(1)
     : 'unknown';
@@ -390,6 +392,8 @@ export interface MeasuredSubmitExecutors {
   validate?: MeasuredSubmitExecutor;
   /** Benchmark-only diagnostic switch; default true. Wire validation is independent of this setting. */
   simulationPreflight?: boolean;
+  /** Require a successful simulate_tx pass for the exact bytes before measured submission; benchmark runs set this. */
+  requireSimulationPass?: boolean;
   /** Reads a workspace-relative transaction file inside the session sandbox. */
   readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
 }
@@ -445,6 +449,7 @@ export function createMeasuredSubmitExtension(
   };
   const inFlightTransactions = new Set<string>();
   const completedTransactions = new Set<string>();
+  const simulationPassedTransactions = new Set<string>();
 
   type TransactionSource = { transaction?: string; transactionFile?: string };
   type ToolFailure = { reply: Record<string, unknown>; isError?: boolean };
@@ -494,7 +499,7 @@ export function createMeasuredSubmitExtension(
         name: SIMULATE_TX_TOOL,
         label: 'Simulate transaction',
         description:
-          'Benchmark-only uncapped local simulation of one exact base64 transaction. Use this to iterate on construction before measured_submit_tx: pass the same workspace transactionFile bytes you intend to submit. It never invokes ./submit-tx, never consumes measured budget, and is never a measured submit call. Simulation uses sigVerify false, so extra-signer signature problems are reported separately when statically detectable.',
+          'Benchmark-only uncapped local simulation of one exact base64 transaction. Use this to iterate on construction before measured_submit_tx: pass the same workspace transactionFile bytes you intend to submit. It never invokes ./submit-tx, never consumes measured budget, and is never a measured submit call. A pass authorizes one measured_submit_tx attempt for the same exact bytes; measured_submit_tx still re-simulates immediately before submission as a safety check. Simulation uses sigVerify false, so extra-signer signature problems are reported separately when statically detectable.',
         parameters: Type.Object({
           transaction: Type.Optional(Type.String({ description: 'Base64 transaction to simulate unchanged' })),
           transactionFile: Type.Optional(
@@ -578,8 +583,10 @@ export function createMeasuredSubmitExtension(
           }
           try {
             const simulation = parseTransactionSimulationOutput(simulationRun.stdout);
-            const passed = simulation.err === null || simulation.err === undefined;
+            const simulationPassed = simulation.err === null || simulation.err === undefined;
             const signatureProblems = nonFeePayerSignatureProblems(transaction);
+            const passed = simulationPassed && signatureProblems.length === 0;
+            if (passed) simulationPassedTransactions.add(transaction);
             return {
               content: [
                 {
@@ -588,15 +595,19 @@ export function createMeasuredSubmitExtension(
                     {
                       passed,
                       budgetConsumed: false,
-                      error: passed ? null : simulationFailureText(simulation),
+                      error: passed
+                        ? null
+                        : simulationPassed
+                          ? signatureProblems.join('\n')
+                          : simulationFailureText(simulation),
                       logs: simulation.logs ?? [],
                       unitsConsumed: simulation.unitsConsumed,
                       ...(signatureProblems.length ? { signatureProblems } : {}),
                       instruction: passed
-                        ? signatureProblems.length
-                          ? 'Simulation passed, but the listed extra-signer signatures will fail submission. Re-sign the exact final message before measured_submit_tx.'
-                          : 'Simulation passed for these exact bytes. If construction is finished, submit this same file with measured_submit_tx.'
-                        : 'Simulation failed without consuming measured budget. Fix construction and simulate the rebuilt exact bytes again before measured_submit_tx.',
+                        ? 'Simulation passed for these exact bytes. If construction is finished, submit this same file with measured_submit_tx.'
+                        : simulationPassed
+                          ? 'Simulation passed, but the listed extra-signer signatures will fail submission. Re-sign the exact final message and simulate the rebuilt bytes before measured_submit_tx.'
+                          : 'Simulation failed without consuming measured budget. Fix construction and simulate the rebuilt exact bytes again before measured_submit_tx.',
                     },
                     null,
                     2,
@@ -632,7 +643,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: iterate with simulate_tx until the exact bytes pass, have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call. It rejects bytes without a successful exact-byte simulate_tx pass, duplicate transaction bytes, bad extra-signer signatures and failing safety re-simulation without budget; it submits immediately only when the safety re-simulation succeeds, records exact newPairs/score/budget results by stable family label, and returns exact coverage and execution facts. Simulation uses sigVerify false, so static signer preflight also checks exact-message extra-signer signatures.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -789,6 +800,23 @@ export function createMeasuredSubmitExtension(
                 error: signatureProblems.join('\n'),
                 instruction:
                   'The benchmark harness signs only the wallet fee-payer slot. Every other required signer must sign the exact final message after the recent blockhash is set. Rebuild or re-sign the transaction before calling measured_submit_tx; this transaction was not simulated or submitted and consumed no measured budget.',
+              },
+              isError: true,
+            };
+          }
+          if (
+            execute.requireSimulationPass === true &&
+            execute.simulate &&
+            !simulationPassedTransactions.delete(transaction)
+          ) {
+            scoreboard.simulationRequiredBlocks += 1;
+            return {
+              reply: {
+                executed: false,
+                reason: 'simulation-required',
+                budgetConsumed: false,
+                instruction:
+                  'measured_submit_tx only accepts bytes after simulate_tx has passed the same exact transaction. Run simulate_tx on this transaction file, fix and resimulate it until it passes, then call measured_submit_tx once; this call was not simulated or submitted and consumed no measured budget.',
               },
               isError: true,
             };

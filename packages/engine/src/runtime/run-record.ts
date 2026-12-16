@@ -143,6 +143,8 @@ export const RunRecordSchema = Type.Object(
               repetitionWindow: count,
               exemptSubmissions: Type.Boolean(),
               benchmarkStallWindow: count,
+              simulationPreflight: Type.Optional(Type.Boolean()),
+              simulationPassRequired: Type.Optional(Type.Boolean()),
               maxNoProgressTurns: Type.Union([count, Type.Literal('unlimited')]),
             },
             object,

@@ -592,6 +592,7 @@ async function directBenchmarkTools(executors: {
     cancelled: boolean;
   }>;
   simulationPreflight?: boolean;
+  requireSimulationPass?: boolean;
   files?: Record<string, string>;
   progress?: BenchmarkProgressState;
 }) {
@@ -602,6 +603,7 @@ async function directBenchmarkTools(executors: {
       simulate: executors.simulate,
       validate: executors.validate,
       simulationPreflight: executors.simulationPreflight,
+      requireSimulationPass: executors.requireSimulationPass,
       readFile: executors.files
         ? async (path) => ({
             exitCode: path in executors.files! ? 0 : 1,
@@ -1194,6 +1196,121 @@ test('simulate_tx simulates exact inline or file bytes without submitting or cou
   assert.doesNotMatch(file.content[0].text, /Measured-action scoreboard/);
 });
 
+test('measured_submit_tx requires one successful exact-byte simulate_tx pass first', async () => {
+  const simulations: string[] = [];
+  const submissions: string[] = [];
+  const tools = await directBenchmarkTools({
+    requireSimulationPass: true,
+    simulate: async (transaction) => {
+      simulations.push(transaction);
+      return simulationOk();
+    },
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const transaction = 'AAECAwQ=';
+
+  const premature = await tools.get(MEASURED_SUBMIT_TOOL).execute('premature', { transaction, family: 'system' });
+  const prematureReply = replyJson(premature.content[0].text);
+  assert.equal(prematureReply.executed, false);
+  assert.equal(prematureReply.reason, 'simulation-required');
+  assert.equal(prematureReply.budgetConsumed, false);
+  assert.equal(premature.isError, true);
+  assert.deepEqual(simulations, []);
+  assert.deepEqual(submissions, []);
+  assert.match(premature.content[0].text, /1 unsimulated transactions blocked without budget/);
+
+  const simulated = await tools.get(SIMULATE_TX_TOOL).execute('simulate', { transaction });
+  assert.equal(JSON.parse(simulated.content[0].text).passed, true);
+  const submitted = await tools.get(MEASURED_SUBMIT_TOOL).execute('submit', { transaction, family: 'system' });
+  assert.equal(replyJson(submitted.content[0].text).executed, true);
+  assert.deepEqual(
+    simulations,
+    [transaction, transaction],
+    'simulate_tx passes once and measured_submit_tx revalidates current state',
+  );
+  assert.deepEqual(submissions, [transaction]);
+});
+
+test('a failed measured safety resimulation consumes the exact-byte simulation pass', async () => {
+  let simulationCalls = 0;
+  const submissions: string[] = [];
+  const tools = await directBenchmarkTools({
+    requireSimulationPass: true,
+    simulate: async () => {
+      simulationCalls += 1;
+      return sandboxResult(
+        JSON.stringify(
+          simulationCalls === 1
+            ? { err: null, logs: [], unitsConsumed: 1 }
+            : { err: 'BlockhashNotFound', logs: [], unitsConsumed: 1 },
+        ),
+      );
+    },
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const transaction = 'AAECAwQ=';
+  await tools.get(SIMULATE_TX_TOOL).execute('simulate', { transaction });
+  const failed = await tools.get(MEASURED_SUBMIT_TOOL).execute('submit', { transaction, family: 'system' });
+  assert.equal(replyJson(failed.content[0].text).reason, 'simulation-failed');
+  assert.equal(simulationCalls, 2);
+
+  const retry = await tools.get(MEASURED_SUBMIT_TOOL).execute('retry', { transaction, family: 'system' });
+  assert.equal(replyJson(retry.content[0].text).reason, 'simulation-required');
+  assert.equal(simulationCalls, 2, 'the consumed pass does not authorize a retry without a fresh simulate_tx pass');
+  assert.deepEqual(submissions, []);
+});
+
+test('simulate_tx reports extra-signer signature problems as not passed', async () => {
+  const tools = await directBenchmarkTools({
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+  });
+  const { transaction } = extraSignerTransaction('missing');
+  const result = await tools.get(SIMULATE_TX_TOOL).execute('simulate', { transaction });
+  const reply = JSON.parse(result.content[0].text);
+  assert.equal(reply.passed, false);
+  assert.match(reply.error, /missing its signature/);
+  assert.match(reply.signatureProblems[0], /missing its signature/);
+  assert.match(reply.instruction, /Re-sign the exact final message/);
+});
+
+test('pre-simulated transactionFiles submit together in one measured batch', async () => {
+  const submissions: string[] = [];
+  const tools = await directBenchmarkTools({
+    requireSimulationPass: true,
+    files: { 'built/one.b64': 'AQID', 'built/two.b64': 'BAUG' },
+    simulate: simulationOk,
+    submit: async (transaction) => {
+      submissions.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  await tools.get(SIMULATE_TX_TOOL).execute('sim-one', { transactionFile: 'built/one.b64' });
+  await tools.get(SIMULATE_TX_TOOL).execute('sim-two', { transactionFile: 'built/two.b64' });
+
+  const result = await tools.get(MEASURED_SUBMIT_TOOL).execute('batch', {
+    transactionFiles: [
+      { transactionFile: 'built/one.b64', family: 'system' },
+      { transactionFile: 'built/two.b64', family: 'config' },
+    ],
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.deepEqual(
+    reply.results.map((entry: any) => [entry.executed, entry.family]),
+    [
+      [true, 'system'],
+      [true, 'config'],
+    ],
+  );
+  assert.deepEqual(submissions, ['AQID', 'BAUG']);
+});
+
 test('measured_submit_tx blocks missing or invalid non-fee-payer signatures without simulation or budget', async () => {
   for (const mode of ['missing', 'invalid'] as const) {
     const simulations: string[] = [];
@@ -1258,6 +1375,52 @@ test('simulation failures explain lookup-table and blockhash recovery and the to
       JSON.stringify(error),
     );
   }
+});
+
+test('session wiring enforces benchmarkRequireSimulationPass through both benchmark tools', async () => {
+  const hooks = createSessionHooks(
+    { cappedWorkRules: 'benchmark', benchmarkRequireSimulationPass: true } as CommonSessionOptions,
+    {} as SessionLifecycle,
+    { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
+    {
+      taskRoot: '/work',
+      toolchainSummary: 'ok',
+      sandboxTools: {
+        execute: async (argv: string[]) => ({
+          exitCode: 0,
+          stdout:
+            argv[0] === 'node'
+              ? JSON.stringify({ err: null, logs: [], unitsConsumed: 1000 })
+              : JSON.stringify(submitResult(1, 49, 1700, [])),
+          stderr: '',
+          truncated: false,
+          timedOut: false,
+          cancelled: false,
+        }),
+      },
+    } as unknown as SessionTools,
+  );
+  const registered = new Map<string, any>();
+  await hooks.policy({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+
+  const premature = await registered.get(MEASURED_SUBMIT_TOOL).execute('premature', {
+    transaction: 'AAECAwQ=',
+    family: 'system',
+  });
+  assert.equal(replyJson(premature.content[0].text).reason, 'simulation-required');
+  await registered.get(SIMULATE_TX_TOOL).execute('simulate', { transaction: 'AAECAwQ=' });
+  const submitted = await registered.get(MEASURED_SUBMIT_TOOL).execute('submit', {
+    transaction: 'AAECAwQ=',
+    family: 'system',
+  });
+  assert.equal(replyJson(submitted.content[0].text).executed, true);
 });
 
 test('session wiring passes benchmarkSimulationPreflight false to measured_submit_tx', async () => {

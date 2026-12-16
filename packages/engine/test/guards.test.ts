@@ -274,6 +274,27 @@ test('submission exemption does not disable repetition guarding for read-only st
   );
 });
 
+test('benchmark repetition guarding treats file-backed simulation as rebuildable work', () => {
+  cleanup();
+  const config: GuardsConfig = {
+    cwd: tempDir(),
+    repetition: { threshold: 3, window: 12, exemptSubmissions: true },
+  };
+  const fileSimulation: GuardedToolCall = { toolName: 'simulate_tx', input: { transactionFile: 'built/tx.b64' } };
+  const fileHistory = [fileSimulation, fileSimulation].map((call) => ({ key: canonicalizeToolCall(call) }));
+  assert.equal(
+    decideToolCall(fileSimulation, config, fileHistory).block,
+    false,
+    'the file bytes can change even when the path input is identical',
+  );
+
+  const inlineSimulation: GuardedToolCall = { toolName: 'simulate_tx', input: { transaction: 'AAECAwQ=' } };
+  const inlineHistory = [inlineSimulation, inlineSimulation].map((call) => ({ key: canonicalizeToolCall(call) }));
+  const decision = decideToolCall(inlineSimulation, config, inlineHistory);
+  assert.equal(decision.block, true, 'identical inline bytes cannot produce new simulation information');
+  assert.equal(decision.block === true && decision.rule, 'repetition');
+});
+
 test('benchmark repetition guarding exempts submissions but not unchanging non-read-only loops', () => {
   cleanup();
   const config: GuardsConfig = {
