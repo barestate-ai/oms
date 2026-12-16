@@ -8,12 +8,12 @@ import { omsChatPrompt } from '../src/runtime/system-prompt.ts';
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
   chat_plain: {
     bytes: 23307,
-    sha256: 'bdd601301a3db8b3f8267a7146b885c2ded50dda9a21cee10b1d99d75e627c4f',
+    sha256: '22b46b4975d7ce9b6dc16ede72609e42949e0355ab3e9ab52b7718786214cd05',
     text: () => omsChatPrompt('/work', 'ok'),
   },
   chat_tail: {
     bytes: 23334,
-    sha256: '908a4f36143493731215d61fab3b4e09b9c0cf2da4e3621aaf19cd5cfe664e3e',
+    sha256: 'ebe420db0630a93f8688735b46b18067279bd30bbd80bd358a472df48fa8bac1',
     text: () => omsChatPrompt('/home/dev/app', 'toolchain: anchor 0.32.1', '\nTAIL'),
   },
 };
