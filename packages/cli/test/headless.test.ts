@@ -494,5 +494,6 @@ test('benchmark continuation text always carries numeric budget facts and never 
     const text = benchmarkContinuationInstruction(progress, Date.now());
     assert.doesNotMatch(text, /unknown/i);
     assert.match(text, /Benchmark continuation: \d+ submissions and \d+ seconds are left/);
+    assert.match(text, /Continue with tool calls; do not end your turn with a status summary\./);
   }
 });

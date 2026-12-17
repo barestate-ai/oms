@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  BENCHMARK_KEEP_WORKING,
   benchmarkContinuationInstruction,
   buildFirstTurn,
   ensureBenchmarkProgress,
@@ -19,6 +20,13 @@ test('the first turn carries the task status, TASK.md and primer, so no orientat
 
 test('absent status, brief and primer leave only the instruction', () => {
   assert.equal(buildFirstTurn({ brief: '' }), HEADLESS_INSTRUCTION);
+});
+
+test('the benchmark first-turn addition keeps work going until the wall-clock deadline', () => {
+  assert.equal(
+    BENCHMARK_KEEP_WORKING,
+    'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary, and do not call propose_done before the deadline.',
+  );
 });
 
 test('benchmark continuation states budget facts and never asks for filler submissions', () => {
@@ -40,6 +48,7 @@ test('benchmark continuation states budget facts and never asks for filler submi
     prompt,
     /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
   );
+  assert.match(prompt, /Continue with tool calls; do not end your turn with a status summary\./);
   assert.ok(!prompt.includes(HEADLESS_INSTRUCTION));
 });
 

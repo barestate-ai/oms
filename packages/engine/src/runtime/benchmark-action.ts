@@ -498,10 +498,18 @@ function touchedPrograms(scoreboard: BenchmarkScoreboard): Set<string> {
 
 function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportunity[] {
   const programs = touchedPrograms(scoreboard);
+  const installedPackages = new Set((scoreboard.installedClients ?? []).map((client) => `@solana-program/${client.name}`));
+  // A program whose only clients are packages absent from the workspace is not cheaply buildable here.
+  const buildable = (clients: readonly string[] | undefined) =>
+    !clients?.length || !installedPackages.size || clients.some((client) => installedPackages.has(client));
   return [
     ...programReference()
       .programs.filter(
-        (program) => program.category === 'native' && !MEMO_PROGRAM_IDS.has(program.id) && !programs.has(program.id),
+        (program) =>
+          program.category === 'native' &&
+          !MEMO_PROGRAM_IDS.has(program.id) &&
+          !programs.has(program.id) &&
+          buildable(program.clients),
       )
       .map((program) => ({
         name: program.name,
@@ -535,10 +543,15 @@ const untriedEntryText = (opportunity: UntriedOpportunity) => `${opportunity.nam
 
 function untriedOpportunityLine(scoreboard: BenchmarkScoreboard): string {
   const opportunities = untriedOpportunities(scoreboard);
-  const shown = opportunities.slice(0, 6);
-  if (!shown.length) return 'untried (installed clients first, then cheapest): none';
-  const remaining = opportunities.length - shown.length;
-  return `untried (installed clients first, then cheapest): ${shown.map(untriedEntryText).join(', ')}${remaining ? `, +${remaining} more` : ''}`;
+  if (!opportunities.length) return 'untried: none';
+  const largest = opportunities
+    .filter((opportunity) => !opportunity.installedClient)
+    .sort((a, b) => b.instructionCount - a.instructionCount)
+    .slice(0, 4);
+  const shown = new Set(largest);
+  // opportunities is already ordered installed clients first, then by ascending instruction count.
+  const smallest = opportunities.filter((opportunity) => !shown.has(opportunity)).slice(0, 5);
+  return `untried: largest ${largest.map(untriedEntryText).join(', ')}${smallest.length ? `; cheap riders ${smallest.map(untriedEntryText).join(', ')}` : ''}`;
 }
 
 /** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */

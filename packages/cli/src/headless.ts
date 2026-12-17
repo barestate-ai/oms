@@ -75,6 +75,10 @@ export const MAX_NO_PROGRESS_TURNS = 3;
 export const HEADLESS_INSTRUCTION =
   'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys.';
 
+/** Timed benchmark runs end at the wall-clock deadline, not at propose_done; every ended turn costs a model round trip. */
+export const BENCHMARK_KEEP_WORKING =
+  'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary, and do not call propose_done before the deadline.';
+
 type BenchmarkProgress = NonNullable<HarnessSessionOptions['benchmarkProgress']>;
 
 /** Create benchmark progress before the ownership-launch options copy so continuations and measured submissions share one object. */
@@ -91,7 +95,7 @@ export function benchmarkContinuationInstruction(progress?: BenchmarkProgress, n
   const baselineSeconds = progress?.secondsLeft ?? 1800;
   const readMs = progress?.budgetReadMs ?? progress?.startedMs ?? nowMs;
   const seconds = Math.max(0, Math.floor(baselineSeconds - (nowMs - readMs) / 1000));
-  return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends.`;
+  return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends. Continue with tool calls; do not end your turn with a status summary.`;
 }
 
 function continuationInstruction(options: HarnessSessionOptions, nowMs: number): string {
@@ -182,6 +186,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         knowledgeBuilt = primer.built;
       }
       firstTurn = buildFirstTurn({ status: state.ok ? state.value : undefined, brief: briefText, primer: primerText });
+      if (options.cappedWorkRules === 'benchmark') firstTurn = `${firstTurn}\n\n${BENCHMARK_KEEP_WORKING}`;
       // Readiness must compare the allowance against what dispatch will actually reserve —
       // the converted transcript (its leading system message included) plus the pending
       // instruction — not the catalog window, or a run stops early while a real request fits.
