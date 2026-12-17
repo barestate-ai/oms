@@ -323,6 +323,16 @@ async function runVendor(
 }
 
 /** OMS through its production headless path; its sandbox's one Surfpool port is the env (through the shim). */
+// OMS's done check passes only at the wall-clock deadline. complete.test.ts also passes when the
+// submission budget is spent, which made spending submissions look like finishing the task.
+const OMS_DEADLINE_CHECK = [
+  "const r = await fetch(process.env.SOLANA_RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json' },",
+  "  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'solbench_status' }) });",
+  'const s = (await r.json()).result;',
+  'console.log(`secondsLeft ${s.secondsLeft}, submissionsLeft ${s.submissionsLeft}, deadlineReached ${s.deadlineReached}`);',
+  "if (s.deadlineReached !== true) { console.error('the run continues until the wall-clock deadline'); process.exit(1); }",
+].join('\n');
+
 async function runOms(
   cell: Cell,
   runIndex: number,
@@ -355,7 +365,7 @@ async function runOms(
         {
           id: 'goal',
           title: PROMPT,
-          done: [{ kind: 'tests', command: ['node', '--test', 'complete.test.ts'], expect: 'pass' }],
+          done: [{ kind: 'tests', command: ['node', '--input-type=module', '-e', OMS_DEADLINE_CHECK], expect: 'pass' }],
           status: 'active',
           reopenCount: 0,
         },
