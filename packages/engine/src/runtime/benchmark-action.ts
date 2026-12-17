@@ -409,6 +409,22 @@ function effectiveSecondsLeft(scoreboard: BenchmarkScoreboard, nowMs: number): n
 
 const rounded = (value: number) => Math.round(value * 10) / 10;
 
+function benchmarkPaceLine(scoreboard: BenchmarkScoreboard, nowMs: number): string | undefined {
+  const executedSubmissions = scoreboard.actionsUsed;
+  const submissionsLeft = scoreboard.submissionsLeft;
+  const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
+  const elapsedSeconds = (nowMs - scoreboard.startedMs) / 1000;
+  if (executedSubmissions < 3 || submissionsLeft === undefined || secondsLeft === undefined || elapsedSeconds <= 0)
+    return undefined;
+  const newPairs = scoreboard.headline ?? scoreboard.scoredPairs.size;
+  const pairsPerSubmission = newPairs / executedSubmissions;
+  const secondsPerSubmission = elapsedSeconds / executedSubmissions;
+  const submissionsMinute = (elapsedSeconds + submissionsLeft * secondsPerSubmission) / 60;
+  const clockMinute = (elapsedSeconds + secondsLeft) / 60;
+  const binding = submissionsMinute <= clockMinute ? 'submissions' : 'the clock';
+  return `pace: at the current rate (${pairsPerSubmission.toFixed(1)} new pairs per executed submission, ${secondsPerSubmission.toFixed(1)} s per executed submission) submissions run out at about minute ${rounded(submissionsMinute)} and the clock at minute ${rounded(clockMinute)}; ${binding} binds first.`;
+}
+
 function rankedFamilies(scoreboard: BenchmarkScoreboard) {
   return [...scoreboard.families.values()]
     .map((family) => ({
@@ -526,7 +542,7 @@ function untriedOpportunityLine(scoreboard: BenchmarkScoreboard): string {
   return `untried (installed clients first, then cheapest): ${shown.map(untriedEntryText).join(', ')}${remaining ? `, +${remaining} more` : ''}`;
 }
 
-/** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */
+/** Factual benchmark coverage, pace and execution volume; no allocation or strategy advice. */
 export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
   const ranked = rankedFamilies(scoreboard);
   const submissionsLeft = scoreboard.submissionsLeft;
@@ -576,9 +592,11 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     : 'coverage: none scored or disproven yet';
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
+  const paceText = benchmarkPaceLine(scoreboard, nowMs);
   return [
     untriedOpportunityLine(scoreboard),
     scoreText,
+    ...(paceText ? [paceText] : []),
     ...(budgetFacts ? [budgetFacts] : []),
     volumeText,
     families,
@@ -590,7 +608,8 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
 function compactBenchmarkStatusText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
   const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; budget: ${scoreboard.submissionsLeft ?? 'unknown'} submissions and ${secondsLeft === undefined ? 'unknown' : Math.floor(secondsLeft)} seconds left`;
-  return `${scoreText}\n${untriedOpportunityLine(scoreboard)}`;
+  const paceText = benchmarkPaceLine(scoreboard, nowMs);
+  return [scoreText, ...(paceText ? [paceText] : []), untriedOpportunityLine(scoreboard)].join('\n');
 }
 
 /** The trusted executor is the session sandbox, so Docker benches execute inside the task container. */

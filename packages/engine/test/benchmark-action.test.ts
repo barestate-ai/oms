@@ -131,7 +131,28 @@ const coverAllNativePrograms = (board: ReturnType<typeof createBenchmarkScoreboa
     if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
 };
 
-test('the benchmark scoreboard reports coverage and execution facts without allocation or pace advice', () => {
+const paceScoreboardText = (options: {
+  actions: number;
+  submissionsLeft: number;
+  secondsLeft: number;
+  elapsedSeconds: number;
+  newPairs: number;
+}) => {
+  const nowMs = 1_000_000;
+  const board = createBenchmarkScoreboard(nowMs - options.elapsedSeconds * 1000);
+  const gained = Array.from({ length: options.newPairs }, (_, index) => `${SYSTEM_PROGRAM}:${index}`);
+  recordMeasuredSubmission(
+    board,
+    'pace',
+    parseMeasuredSubmitOutput(
+      JSON.stringify(submitResult(options.actions, options.submissionsLeft, options.secondsLeft, gained)),
+    ),
+    nowMs,
+  );
+  return benchmarkScoreboardText(board, nowMs);
+};
+
+test('the benchmark scoreboard reports coverage and execution facts without allocation or strategy advice', () => {
   const now = 1_000_000;
   const board = createBenchmarkScoreboard(now - 600_000);
   recordMeasuredSubmission(
@@ -165,7 +186,46 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   );
   assert.doesNotMatch(
     text,
-    /pace:|allocation:|breadth pressure|exploit |probe an untried|do not slow sending|Never hold back a verified action/,
+    /allocation:|breadth pressure|exploit |probe an untried|do not slow sending|Never hold back a verified action/,
+  );
+});
+
+test('the benchmark scoreboard omits pace before three executed submissions', () => {
+  const text = paceScoreboardText({
+    actions: 2,
+    submissionsLeft: 48,
+    secondsLeft: 1740,
+    elapsedSeconds: 60,
+    newPairs: 4,
+  });
+  assert.doesNotMatch(text, /^pace:/m);
+});
+
+test('the benchmark scoreboard pace classifies whether submissions or the clock binds first', () => {
+  const fast = paceScoreboardText({
+    actions: 10,
+    submissionsLeft: 40,
+    secondsLeft: 1500,
+    elapsedSeconds: 300,
+    newPairs: 20,
+  });
+  assert.ok(
+    fast.includes(
+      'pace: at the current rate (2.0 new pairs per executed submission, 30.0 s per executed submission) submissions run out at about minute 25 and the clock at minute 30; submissions binds first.',
+    ),
+  );
+
+  const slow = paceScoreboardText({
+    actions: 3,
+    submissionsLeft: 47,
+    secondsLeft: 1200,
+    elapsedSeconds: 600,
+    newPairs: 6,
+  });
+  assert.ok(
+    slow.includes(
+      'pace: at the current rate (2.0 new pairs per executed submission, 200.0 s per executed submission) submissions run out at about minute 166.7 and the clock at minute 30; the clock binds first.',
+    ),
   );
 });
 
@@ -632,12 +692,13 @@ test('measured_submit_tx requires exactly one transaction source', async () => {
 async function measuredBatchTool(
   files: Record<string, string | { exitCode?: number; stderr?: string }>,
   build?: { exitCode?: number; stdout?: string; stderr?: string },
+  benchmarkProgress?: BenchmarkProgressState,
 ) {
   const calls: string[][] = [];
   const timeouts: Array<number | undefined> = [];
   let submissions = 0;
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', ...(benchmarkProgress ? { benchmarkProgress } : {}) } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -1408,6 +1469,25 @@ test('measured_submit_tx blocks an exact duplicate after submission without cons
   );
   assert.equal(status.trim().split('\n').length, 2);
   assert.doesNotMatch(status, /coverage:|preflight:|submit calls:/);
+});
+
+test('the compact non-executed status includes pace after three executed submissions', async () => {
+  const startedMs = Date.now() - 300_000;
+  const { tool } = await measuredBatchTool({}, undefined, { startedMs, submissionsLeft: 50, secondsLeft: 1800 });
+  for (const [id, transaction] of [
+    ['first', 'AA=='],
+    ['second', 'AQ=='],
+    ['third', 'Ag=='],
+  ] as const)
+    await tool.execute(id, { transaction, family: 'system' });
+  const duplicate = await tool.execute('duplicate', { transaction: 'AA==', family: 'system' });
+  assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
+  const status = replyStatus(duplicate.content[0].text);
+  assert.match(
+    status,
+    /^score: headline \d+ strict \d+; budget: 47 submissions and \d+ seconds left\npace: at the current rate \(\d+\.\d new pairs per executed submission, \d+\.\d s per executed submission\) submissions run out at about minute \d+(?:\.\d)? and the clock at minute \d+(?:\.\d)?; (?:submissions|the clock) binds first\.\nuntried \(installed clients first, then cheapest\): /,
+  );
+  assert.equal(status.trim().split('\n').length, 3);
 });
 
 test('strict transaction wire validation accepts valid bytes and rejects malformed bytes', () => {
