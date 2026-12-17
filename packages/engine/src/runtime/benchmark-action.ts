@@ -498,7 +498,9 @@ function touchedPrograms(scoreboard: BenchmarkScoreboard): Set<string> {
 
 function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportunity[] {
   const programs = touchedPrograms(scoreboard);
-  const installedPackages = new Set((scoreboard.installedClients ?? []).map((client) => `@solana-program/${client.name}`));
+  const installedPackages = new Set(
+    (scoreboard.installedClients ?? []).map((client) => `@solana-program/${client.name}`),
+  );
   // A program whose only clients are packages absent from the workspace is not cheaply buildable here.
   const buildable = (clients: readonly string[] | undefined) =>
     !clients?.length || !installedPackages.size || clients.some((client) => installedPackages.has(client));
