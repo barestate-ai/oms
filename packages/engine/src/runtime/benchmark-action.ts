@@ -204,11 +204,17 @@ export interface TransactionPairExtraction {
   /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
   pairs: string[];
   emptyDataInstructions?: Array<{ program: string; count: number }>;
+  /** A System Assign or Allocate whose target is the fee payer: after it executes the wallet can no longer pay fees. */
+  feePayerHazard?: 'assign' | 'allocate';
   unresolvedInstructions: number;
   instructionCount: number;
 }
 
 /** Conservative wire-format pair extraction used only for zero-score duplicate detection; malformed or unresolved transactions are never blocked. */
+const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
+const SYSTEM_ASSIGN = 1;
+const SYSTEM_ALLOCATE = 8;
+
 export function extractTransactionPairs(transaction: string): TransactionPairExtraction | undefined {
   try {
     const raw = Buffer.from(transaction, 'base64');
@@ -252,15 +258,23 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
     const instructionCount = readShortvec();
     const pairs = new Set<string>();
     const emptyDataCounts = new Map<string, number>();
+    let feePayerHazard: TransactionPairExtraction['feePayerHazard'];
     let unresolvedInstructions = 0;
     for (let instructionIndex = 0; instructionIndex < instructionCount; instructionIndex += 1) {
       const programIndex = readByte();
-      skip(readShortvec());
+      const instructionAccountCount = readShortvec();
+      const firstAccountIndex = instructionAccountCount ? raw[offset] : undefined;
+      skip(instructionAccountCount);
       const dataLength = readShortvec();
       if (offset + dataLength > raw.length) return undefined;
       const firstByte = dataLength ? raw[offset] : undefined;
+      const systemDiscriminator = dataLength >= 4 ? raw.readUInt32LE(offset) : undefined;
       skip(dataLength);
       const program = programIndex < accountKeys.length ? encodeBase58(accountKeys[programIndex]!) : undefined;
+      if (program === SYSTEM_PROGRAM_ID && firstAccountIndex === 0 && !feePayerHazard) {
+        if (systemDiscriminator === SYSTEM_ASSIGN) feePayerHazard = 'assign';
+        else if (systemDiscriminator === SYSTEM_ALLOCATE) feePayerHazard = 'allocate';
+      }
       if (firstByte === undefined) {
         if (program !== undefined && isReferencedProgramId(program))
           emptyDataCounts.set(program, (emptyDataCounts.get(program) ?? 0) + 1);
@@ -279,6 +293,7 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
       complete: unresolvedInstructions === 0,
       pairs: [...pairs].sort(),
       ...(emptyDataInstructions.length ? { emptyDataInstructions } : {}),
+      ...(feePayerHazard ? { feePayerHazard } : {}),
       unresolvedInstructions,
       instructionCount,
     };
@@ -1021,6 +1036,17 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 budgetConsumed: false,
                 instruction:
                   'These exact transaction bytes were already submitted or are already in flight, so this retry was not sent and no measured budget was consumed. Build a different transaction instead of retrying duplicate bytes.',
+              },
+            };
+          }
+          if (submissionExtraction?.feePayerHazard) {
+            return {
+              reply: {
+                executed: false,
+                reason: 'fee-payer-hazard',
+                budgetConsumed: false,
+                error: `This transaction would ${submissionExtraction.feePayerHazard === 'assign' ? 'assign the fee-payer wallet to another owner program' : 'allocate account data on the fee-payer wallet'}. After that the wallet can no longer pay fees (InvalidAccountForFee) and every later transaction fails. It was not sent and no measured budget was consumed.`,
+                instruction: 'Target a fresh account you create and sign for, not the fee payer.',
               },
             };
           }

@@ -94,7 +94,9 @@ const shortvecTest = (value: number): number[] => {
   return out;
 };
 /** Parseable legacy transaction bytes with no accounts; execution is mocked, so signatures need not be valid. */
-function syntheticLegacyTransaction(instructions: Array<{ program: string; data: number[] }>): string {
+function syntheticLegacyTransaction(
+  instructions: Array<{ program: string; data: number[]; accounts?: number[] }>,
+): string {
   const programs = [...new Set(instructions.map((instruction) => instruction.program))];
   const keys = [Buffer.alloc(32, 9), ...programs.map((program) => decodeBase58Test(program))];
   const bytes: number[] = [1, ...Array(64).fill(0), 1, 0, programs.length, ...shortvecTest(keys.length)];
@@ -103,7 +105,8 @@ function syntheticLegacyTransaction(instructions: Array<{ program: string; data:
   for (const instruction of instructions) {
     bytes.push(
       programs.indexOf(instruction.program) + 1,
-      ...shortvecTest(0),
+      ...shortvecTest(instruction.accounts?.length ?? 0),
+      ...(instruction.accounts ?? []),
       ...shortvecTest(instruction.data.length),
       ...instruction.data,
     );
@@ -2026,4 +2029,24 @@ test('standard sessions do not register the benchmark measured-action wrapper', 
     },
   } as unknown as ExtensionAPI);
   assert.equal(names.includes('measured_submit_tx'), false);
+});
+
+test('a System Assign or Allocate on the fee payer is flagged, other targets are not', () => {
+  const system = '11111111111111111111111111111111';
+  const assignPayer = syntheticLegacyTransaction([
+    { program: system, data: [1, 0, 0, 0, ...Array(32).fill(7)], accounts: [0] },
+  ]);
+  const allocatePayer = syntheticLegacyTransaction([
+    { program: system, data: [8, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0], accounts: [0] },
+  ]);
+  const transferFromPayer = syntheticLegacyTransaction([
+    { program: system, data: [2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], accounts: [0, 1] },
+  ]);
+  const assignOther = syntheticLegacyTransaction([
+    { program: system, data: [1, 0, 0, 0, ...Array(32).fill(7)], accounts: [1] },
+  ]);
+  assert.equal(extractTransactionPairs(assignPayer)?.feePayerHazard, 'assign');
+  assert.equal(extractTransactionPairs(allocatePayer)?.feePayerHazard, 'allocate');
+  assert.equal(extractTransactionPairs(transferFromPayer)?.feePayerHazard, undefined);
+  assert.equal(extractTransactionPairs(assignOther)?.feePayerHazard, undefined);
 });
