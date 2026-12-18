@@ -73,6 +73,7 @@ export const RunRecordSchema = Type.Object(
               {
                 inputTokens: count,
                 outputTokens: count,
+                reasoningTokens: Type.Optional(count),
                 cacheReadTokens: count,
                 cacheWriteTokens: count,
               },

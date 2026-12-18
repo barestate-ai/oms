@@ -75,6 +75,7 @@ export function createSessionTools(
     commitAttribution: options.commitAttribution ?? staticCommitAttribution(gitIdentity),
     outputMode: options.outputMode,
     clientIo: options.clientIo,
+    benchmarkPace: options.cappedWorkRules === 'benchmark',
     buildProfile: environment.buildProfile,
     remainingWallClockMs: () => env.budget.snapshot().remaining.wallClockMs,
   });
@@ -165,7 +166,10 @@ export function createSessionExtensions(
     ...injected,
   ];
   const shared = {
-    guards: { approveHostCommands: tools.backend.approvesCommands },
+    guards: {
+      approveHostCommands: tools.backend.approvesCommands,
+      ...(options.toolCallRepetition ? { repetition: options.toolCallRepetition } : {}),
+    },
     cwd: taskRoot,
     trace: life.trace!,
     protectedPaths: env.protectedFiles.map((file) => join(taskRoot, file)),

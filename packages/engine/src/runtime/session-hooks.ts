@@ -8,6 +8,7 @@ import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionTools } from './session-tools.ts';
 import type { CommonSessionOptions } from './session-types.ts';
 import {
+  BENCH_CAPPED_WORK,
   CLAUDE_CAPPED_WORK,
   CLAUDE_DEPLOYMENT_KNOWLEDGE,
   coAuthorTrailerHint,
@@ -20,6 +21,7 @@ import {
 } from './system-prompt.ts';
 import { elideOldFetches } from './web.ts';
 import { omsCommand } from './cli-command.ts';
+import { createMeasuredSubmitExtension } from './benchmark-action.ts';
 
 /** The prompt text and the per-turn context hooks of one session. */
 export interface SessionHooks {
@@ -59,21 +61,24 @@ export function createSessionHooks(
     // model re-issue the call and stubs the next result too. Read per call so an in-flight batch is seen.
     () => life.nativeSession?.pendingCallIds(),
   );
-  const promptFor = (config: KnowledgeConfig | undefined) =>
-    (env.contract ? omsSystemPrompt : omsChatPrompt)(
-      taskRoot,
-      tools.toolchainSummary,
-      `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`,
-    );
+  const promptFor = (config: KnowledgeConfig | undefined) => {
+    const tail = `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`;
+    return env.contract
+      ? omsSystemPrompt(taskRoot, tools.toolchainSummary, tail, options.cappedWorkRules)
+      : omsChatPrompt(taskRoot, tools.toolchainSummary, tail);
+  };
   const policy: ExtensionFactory = (pi) => {
     pi.on('before_agent_start', (event, ctx) => {
       event.systemPromptOptions.cwd = taskRoot;
       promptBytes = Buffer.byteLength(event.systemPrompt);
       if (env.executionMode === 'bounded' && event.messageType === 'user') turn.id = randomUUID();
       const additions: string[] = [];
-      if (env.contract && ctx.model?.provider === 'claude-code')
+      if (env.contract)
         additions.push(
-          ...[CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE].filter((text) => !event.systemPrompt.includes(text)),
+          ...[
+            options.cappedWorkRules === 'benchmark' ? BENCH_CAPPED_WORK : CLAUDE_CAPPED_WORK,
+            CLAUDE_DEPLOYMENT_KNOWLEDGE,
+          ].filter((text) => !event.systemPrompt.includes(text)),
         );
       const attribution = options.commitAttribution?.();
       const attributionHint = attribution ? sharedCommitAttributionHint(attribution) : '';
@@ -129,6 +134,10 @@ export function createSessionHooks(
           return { content: [{ type: 'text', text: JSON.stringify(state.value, null, 2) }], details: undefined };
         },
       });
+      if (options.cappedWorkRules === 'benchmark')
+        createMeasuredSubmitExtension((transaction, signal) =>
+          tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
+        )(pi);
     }
   };
   return { turn, trim, promptFor, policy };

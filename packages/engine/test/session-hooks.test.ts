@@ -12,11 +12,16 @@ import { createSessionHooks } from '../src/runtime/session-hooks.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import type { SessionTools } from '../src/runtime/session-tools.ts';
 import type { CommonSessionOptions } from '../src/runtime/session-types.ts';
-import { CLAUDE_CAPPED_WORK, CLAUDE_DEPLOYMENT_KNOWLEDGE, CO_AUTHOR_TRAILER } from '../src/runtime/system-prompt.ts';
+import {
+  BENCH_CAPPED_WORK,
+  CLAUDE_CAPPED_WORK,
+  CLAUDE_DEPLOYMENT_KNOWLEDGE,
+  CO_AUTHOR_TRAILER,
+} from '../src/runtime/system-prompt.ts';
 
-async function beforeStart(contract: boolean) {
+async function beforeStart(contract: boolean, options: CommonSessionOptions = {} as CommonSessionOptions) {
   const hooks = createSessionHooks(
-    {} as CommonSessionOptions,
+    options,
     {} as SessionLifecycle,
     { executionMode: 'bounded', ...(contract ? { contract: {} } : {}) } as RuntimeEnvironment,
     { taskRoot: '/work', toolchainSummary: 'ok' } as SessionTools,
@@ -79,12 +84,12 @@ test('switching a folder conversation tells npx users how to resume without chan
 
 for (const contract of [false, true]) {
   for (const provider of ['claude-code', 'anthropic', 'openai', undefined]) {
-    test(`capped-work guidance is ${contract && provider === 'claude-code' ? 'present' : 'absent'} for ${provider ?? 'no model'} with contract=${contract}`, async () => {
+    test(`capped-work guidance is ${contract ? 'present' : 'absent'} for ${provider ?? 'no model'} with contract=${contract}`, async () => {
       const start = await beforeStart(contract);
       const text = await start(provider);
-      assert.equal(text.includes('Capped Solana work procedure:'), contract && provider === 'claude-code');
-      assert.equal(text.includes('Solana deployment knowledge:'), contract && provider === 'claude-code');
-      if (contract && provider === 'claude-code') {
+      assert.equal(text.includes('Capped Solana work procedure:'), contract);
+      assert.equal(text.includes('Solana deployment knowledge:'), contract);
+      if (contract) {
         assert.match(text, /1\. Before the first capped action, write a ledger file/);
         assert.match(text, /at least five candidate families/);
         assert.match(text, /5\. If the cap would run out/);
@@ -110,14 +115,14 @@ for (const contract of [false, true]) {
   });
 }
 
-test('capped-work guidance is appended once across turns and follows the current provider', async () => {
+test('capped-work guidance is appended once across turns regardless of provider', async () => {
   const start = await beforeStart(true);
   const first = await start('claude-code', 'Trusted prompt');
   assert.ok(first.startsWith('Trusted prompt\n\nCapped Solana work procedure:'));
   assert.equal(await start('claude-code', first), first);
   assert.equal(first.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
   assert.equal(await start('claude-code', 'Trusted prompt'), first);
-  assert.equal(await start('openai', 'Trusted prompt'), 'Trusted prompt');
+  assert.equal(await start('openai', 'Trusted prompt'), first);
   assert.equal(
     await start('claude-code', 'Updated trusted prompt'),
     first.replace('Trusted prompt', 'Updated trusted prompt'),
@@ -132,4 +137,36 @@ test('each Claude guidance block is appended when only the other block is alread
       assert.equal(text.split(block).length - 1, 1);
     assert.equal(await start('claude-code', text), text);
   }
+});
+
+test('benchmark capped-work rules use exact measured-action allocation with clock pace as the only brake', async () => {
+  const start = await beforeStart(true, { cappedWorkRules: 'benchmark' } as CommonSessionOptions);
+  const text = await start('openai');
+  assert.equal(text.split(BENCH_CAPPED_WORK).length - 1, 1);
+  assert.equal(text.split(CLAUDE_DEPLOYMENT_KNOWLEDGE).length - 1, 1);
+  assert.match(text, /write a ledger file with at least five candidate families/);
+  assert.match(text, /stable lowercase label/);
+  assert.match(
+    text,
+    /Use measured_submit_tx for every capped transaction submission; never invoke \.\/submit-tx directly\./,
+  );
+  assert.match(text, /Probe breadth across independent ledger families early/);
+  assert.match(text, /best measured scorer/);
+  assert.match(text, /Pace only against the clock/);
+  assert.match(text, /never run a long idle sleep/);
+  assert.match(
+    text,
+    /Never hold back a verified action because a fuller or higher-value action might become available\./,
+  );
+  assert.match(text, /record it in the ledger/);
+  assert.match(
+    text,
+    /if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified/,
+  );
+  assert.doesNotMatch(text, /gain falls below a floor/);
+  assert.doesNotMatch(text, /stop a strategy when its gain per action falls below/);
+  assert.doesNotMatch(text, /one or two items waits for more/);
+  assert.doesNotMatch(text, /spend time preparing fuller actions/);
+  assert.doesNotMatch(text, /Sweeping one input dimension/);
+  assert.doesNotMatch(text, /more than a quarter of the time left/);
 });

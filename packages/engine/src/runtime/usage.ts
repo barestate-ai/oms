@@ -31,6 +31,7 @@ import {
   formatMicroUsd,
   type BudgetCaps,
   type BudgetLedger,
+  type BudgetLedgerSnapshot,
   type BudgetLedgerEvent,
   type ExecutionMode,
 } from '@oms/core';
@@ -119,6 +120,13 @@ export interface MeteredStreamOptions {
   /** Called when the provider rejects a request with a bare 400 that gives no reason, before the turn is retried. */
   readonly onBareBadRequest?: () => void;
   readonly observeModelUsage?: ModelUsageObserver;
+  /** Benchmark runner only: in-flight streams may finish this far after the logical wall cap; admission still stops at the cap. */
+  readonly wallClockCompletionGraceMs?: number;
+}
+
+/** The hard teardown deadline may include a small completion grace, while admission continues to use the logical cap. */
+export function wallClockDeadlineRemainingMs(snapshot: BudgetLedgerSnapshot, completionGraceMs = 0): number {
+  return Math.max(0, snapshot.caps.wallClockMs + completionGraceMs - snapshot.executionUsed.wallClockMs);
 }
 
 function cleanMessage(message: AssistantMessage): AssistantMessage {
@@ -354,6 +362,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
     throw new Error('explicit positive output cap required');
   if (config.maxInputTokens !== undefined && !count(config.maxInputTokens))
     throw new Error('explicit input cap required');
+  if (config.wallClockCompletionGraceMs !== undefined && !count(config.wallClockCompletionGraceMs))
+    throw new Error('explicit wall-clock completion grace required');
   const clock = config.clock ?? Date.now;
   const streamAttempt = (
     selectedModel: Parameters<StreamFn>[0],
@@ -685,8 +695,8 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         }
         dispatchId = id;
         reserved = { tokens: bound.tokens, spendMicroUsd: bound.spendMicroUsd };
-        const remaining = config.ledger.snapshot().remaining.wallClockMs;
-        if (remaining <= 0) {
+        const remaining = wallClockDeadlineRemainingMs(config.ledger.snapshot(), config.wallClockCompletionGraceMs);
+        if (config.ledger.snapshot().remaining.wallClockMs <= 0) {
           uncertain();
           failed('Wall budget exhausted before dispatch; no provider usage.', true);
           return;
@@ -948,6 +958,18 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
             }
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage, observedSettled))
               return;
+            if (
+              model.provider === 'openai-codex' &&
+              /(?:hit\b[^.\n]*\busage limit|usage limit (?:was )?reached|monthly usage limit reached|insufficient_quota|quota exceeded)/i.test(
+                errorMessage ?? '',
+              )
+            ) {
+              uncertain();
+              failed(
+                `${providerName(model.provider)}'s usage limit was reached. It is counted at its maximum cost. Send your message again after the limit resets.`,
+              );
+              return;
+            }
             const released = !observedSettled && uncertain();
             if (responseStatus === 429 && event.reason !== 'aborted' && isTinkerInklingFreeRoute(model)) {
               failed('Tinker usage limit was reached. Try again after the limit resets.');
@@ -989,6 +1011,9 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
               usage: {
                 inputTokens: event.message.usage.input,
                 outputTokens: event.message.usage.output,
+                ...(event.message.usage.reasoning === undefined
+                  ? {}
+                  : { reasoningTokens: event.message.usage.reasoning }),
                 cacheReadTokens: event.message.usage.cacheRead,
                 cacheWriteTokens: event.message.usage.cacheWrite,
               },

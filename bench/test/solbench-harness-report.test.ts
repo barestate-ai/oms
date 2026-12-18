@@ -63,6 +63,13 @@ test('an OMS infra ending before any submission is paused by name; precompile pa
   assert.match(text, /not counted: a basic run 1 \(infra-no-start\)/);
 });
 
+test('paired sections match the OMS cell to its vendor cell for the same model', () => {
+  const cells = ['oms3-web:gpt-sol', 'oms3-web:gpt-astra', 'codex-web:gpt-sol', 'codex-web:gpt-astra'];
+  const text = renderSection([run('oms3-web:gpt-astra', 0, 8), run('codex-web:gpt-astra', 0, 4)], cells);
+  assert.match(text, /### Paired: oms3-web:gpt-astra vs codex-web:gpt-astra/);
+  assert.doesNotMatch(text, /### Paired: oms3-web:gpt-sol vs oms3-web:gpt-astra/);
+});
+
 test('permutation test on the difference of means: exact for small groups, seeded and reproducible for large ones', () => {
   const r = meanPermutation([10, 11, 12, 13, 14], [1, 2, 3, 4, 5]);
   assert.equal(r.exact, true);

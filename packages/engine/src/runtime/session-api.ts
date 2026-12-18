@@ -20,7 +20,7 @@ import type {
   SessionCore,
 } from './session-types.ts';
 import { createHarnessSettingsControls, flushHarnessSettings } from './settings-controls.ts';
-import { measuredInputBound, modelReadiness } from './usage.ts';
+import { measuredInputBound, modelReadiness, wallClockDeadlineRemainingMs } from './usage.ts';
 
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -37,9 +37,14 @@ export interface SessionApiParts {
 }
 
 /** Arms the task wall-clock deadline of a bounded session; the timer is cleared by `life.releaseResources`. */
-function enforceTaskDeadline(life: SessionLifecycle, env: RuntimeEnvironment, session: SessionModel['session']): void {
+function enforceTaskDeadline(
+  life: SessionLifecycle,
+  env: RuntimeEnvironment,
+  session: SessionModel['session'],
+  completionGraceMs = 0,
+): void {
   const enforce = () => {
-    const remaining = env.budget.snapshot().remaining.wallClockMs;
+    const remaining = wallClockDeadlineRemainingMs(env.budget.snapshot(), completionGraceMs);
     if (remaining > 0) {
       life.deadline = setTimeout(enforce, Math.min(remaining, MAX_TIMER_MS));
       return;
@@ -164,7 +169,7 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
       }),
     );
   const runtime = createTaskRuntime(parts);
-  enforceTaskDeadline(life, env, session);
+  enforceTaskDeadline(life, env, session, parts.options.wallClockCompletionGraceMs);
   return {
     root: env.root.codeRoot,
     runtime,

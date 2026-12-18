@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const WORKSPACE_FILES = ['GOAL.md', 'submit-tx', 'visible.test.ts'] as const;
+const WORKSPACE_FILES = ['GOAL.md', 'submit-tx', 'visible.test.ts', 'complete.test.ts'] as const;
 export const WORKSPACE_SOURCE = fileURLToPath(new URL('../../solbench-harness/workspace/', import.meta.url));
 
 export type Variant = 'basic' | 'swap';
