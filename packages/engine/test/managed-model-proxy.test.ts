@@ -81,10 +81,14 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
     { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport },
     1234,
   );
+  const prior = fauxAssistantMessage('Prior managed answer.');
+  prior.usage = { ...prior.usage, input: 2, output: 2, cacheWrite1h: 1, totalTokens: 4 };
+  Object.assign(prior.usage, { exactTokens: 4, exactSpendMicroUsd: 40 });
+  Object.assign(prior, { managedDispatchOutcome: 'known', managedDispatchRole: 'worker', observedUsage: prior.usage });
   const result = await stream(
     model,
     {
-      messages: [{ role: 'user', content: 'Migrate the tests.', timestamp: 0 }],
+      messages: [prior, { role: 'user', content: 'Migrate the tests.', timestamp: 0 }],
       tools: [{ name: 'bash', description: 'Run commands', parameters: { type: 'object' } }],
     },
     { maxTokens: 512 },
@@ -110,6 +114,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.equal(calls[2]?.body.state.request, 'Migrate the tests.');
   assert.equal(calls[2]?.body.policyVersion, 'test-policy');
   assert.equal(calls[2]?.body.profile, 'oms-auto');
+  assert.equal(calls[2]?.body.outputCap, 512);
   assert.deepEqual(
     calls.slice(3).map((call) => [call.body.role, call.body.modelKey, call.body.attempt]),
     [
@@ -119,6 +124,20 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   );
   assert.equal(calls[3]?.body.outputCap, 512);
   assert.equal(calls[3]?.body.context.tools, undefined);
+  const sentPrior = calls[3]?.body.context.messages[0];
+  assert.equal(sentPrior.role, 'assistant');
+  assert.equal(sentPrior.usage.input, 2);
+  assert.equal(sentPrior.usage.cacheWrite1h, 1);
+  assert.equal(sentPrior.usage.exactTokens, undefined);
+  assert.equal(sentPrior.usage.exactSpendMicroUsd, undefined);
+  assert.equal(sentPrior.managedDispatchOutcome, undefined);
+  assert.equal(sentPrior.managedDispatchRole, undefined);
+  assert.equal(sentPrior.observedUsage, undefined);
+  assert.equal(
+    (prior.usage as typeof prior.usage & { exactTokens?: number }).exactTokens,
+    4,
+    'wire cleaning never mutates local accounting',
+  );
   assert.equal(calls[4]?.body.context.tools.length, 1);
   const workerMessages = calls[4]?.body.context.messages;
   assert.equal(workerMessages.at(-1).role, 'system');

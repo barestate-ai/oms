@@ -113,6 +113,70 @@ function withDispatchContext(
   );
 }
 
+function wireUsage(usage: AssistantMessage['usage']): AssistantMessage['usage'] {
+  return {
+    input: usage.input,
+    output: usage.output,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    ...(usage.cacheWrite1h === undefined ? {} : { cacheWrite1h: usage.cacheWrite1h }),
+    ...(usage.reasoning === undefined ? {} : { reasoning: usage.reasoning }),
+    totalTokens: usage.totalTokens,
+    cost: {
+      input: usage.cost.input,
+      output: usage.cost.output,
+      cacheRead: usage.cost.cacheRead,
+      cacheWrite: usage.cost.cacheWrite,
+      total: usage.cost.total,
+    },
+  };
+}
+
+function wireContext(context: Context): Context {
+  return {
+    ...context,
+    messages: context.messages.map((message) => {
+      if (message.role === 'assistant') {
+        return {
+          role: message.role,
+          content: message.content,
+          api: message.api,
+          provider: message.provider,
+          model: message.model,
+          ...(message.responseModel === undefined ? {} : { responseModel: message.responseModel }),
+          ...(message.responseId === undefined ? {} : { responseId: message.responseId }),
+          ...(message.providerThinkingLevel === undefined
+            ? {}
+            : { providerThinkingLevel: message.providerThinkingLevel }),
+          ...(message.thinkingLevel === undefined ? {} : { thinkingLevel: message.thinkingLevel }),
+          usage: wireUsage(message.usage),
+          stopReason: message.stopReason,
+          ...(message.errorMessage === undefined ? {} : { errorMessage: message.errorMessage }),
+          ...(message.rawStopReason === undefined ? {} : { rawStopReason: message.rawStopReason }),
+          ...(message.endTurn === undefined ? {} : { endTurn: message.endTurn }),
+          timestamp: message.timestamp,
+          ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
+        };
+      }
+      if (message.role === 'toolResult') {
+        return {
+          role: message.role,
+          toolCallId: message.toolCallId,
+          toolName: message.toolName,
+          content: message.content,
+          ...(message.details === undefined ? {} : { details: message.details }),
+          ...(message.usage === undefined ? {} : { usage: wireUsage(message.usage) }),
+          ...(message.nestedCalls === undefined ? {} : { nestedCalls: message.nestedCalls }),
+          isError: message.isError,
+          timestamp: message.timestamp,
+          ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
+        };
+      }
+      return message;
+    }),
+  };
+}
+
 function zeroUsageTotals(): UsageTotals {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0, spendMicroUsd: 0 };
 }
@@ -393,7 +457,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         routeId: input.routeId,
         role: input.role,
         modelKey: input.modelKey,
-        context: input.context,
+        context: wireContext(input.context),
         outputCap: input.outputCap,
         ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
       },
@@ -530,6 +594,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       const current = await managedSession(signal, discovery.policyVersion);
       const logicalTurnId = randomUUID();
       const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
+      const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       const route = (await request(
         '/api/managed/routes',
         {
@@ -540,6 +605,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           profile: discovery.profile as 'oms-pro' | 'oms-flash' | 'oms-auto',
           state: { request: text(latestUser) || 'Continue the current task.' },
           policyVersion: discovery.policyVersion,
+          outputCap,
         },
         signal,
       )) as {
@@ -551,7 +617,6 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
       let attempt = 1;
       let workerContext = context;
-      const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       if (route.decision.plannerKey !== 'none') {
         const planner = await dispatch(
           {
