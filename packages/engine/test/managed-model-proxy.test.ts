@@ -133,7 +133,11 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.equal(sentPrior.managedDispatchOutcome, undefined);
   assert.equal(sentPrior.managedDispatchRole, undefined);
   assert.equal(sentPrior.observedUsage, undefined);
-  assert.equal((prior.usage as typeof prior.usage & { exactTokens?: number }).exactTokens, 4, 'wire cleaning never mutates local accounting');
+  assert.equal(
+    (prior.usage as typeof prior.usage & { exactTokens?: number }).exactTokens,
+    4,
+    'wire cleaning never mutates local accounting',
+  );
   assert.equal(calls[4]?.body.context.tools.length, 1);
   const workerMessages = calls[4]?.body.context.messages;
   assert.equal(workerMessages.at(-1).role, 'system');

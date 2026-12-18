@@ -145,7 +145,9 @@ function wireContext(context: Context): Context {
           model: message.model,
           ...(message.responseModel === undefined ? {} : { responseModel: message.responseModel }),
           ...(message.responseId === undefined ? {} : { responseId: message.responseId }),
-          ...(message.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: message.providerThinkingLevel }),
+          ...(message.providerThinkingLevel === undefined
+            ? {}
+            : { providerThinkingLevel: message.providerThinkingLevel }),
           ...(message.thinkingLevel === undefined ? {} : { thinkingLevel: message.thinkingLevel }),
           usage: wireUsage(message.usage),
           stopReason: message.stopReason,
