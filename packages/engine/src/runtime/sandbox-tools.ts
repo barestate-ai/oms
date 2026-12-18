@@ -660,8 +660,8 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       pi.registerTool(withCancellation(edit));
       pi.registerTool(withCancellation(write));
       pi.registerTool(withCancellation(bash));
-      pi.registerTool(withCancellation(depsFetch));
-      if (options.outputMode === 'head-tail') pi.registerTool(withCancellation(readLog));
+      if (!options.benchmarkPace) pi.registerTool(withCancellation(depsFetch));
+      if (!options.benchmarkPace && options.outputMode === 'head-tail') pi.registerTool(withCancellation(readLog));
       pi.on('user_bash', () => ({ operations: shell }));
     },
     execute,

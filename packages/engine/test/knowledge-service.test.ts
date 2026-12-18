@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   callKnowledgeTool,
+  BENCHMARK_KNOWLEDGE_TOOL_NAMES,
   createKnowledgeExtension,
   KNOWLEDGE_PRIMER_LIMIT,
   KNOWLEDGE_RESULT_LIMIT,
@@ -607,4 +608,15 @@ test('a failed search_docs is recorded on both primer paths', async () => {
       await svc.close();
     }
   }
+});
+
+test('benchmark knowledge registration keeps only the reactive tools', () => {
+  const tools: Array<{ name: string }> = [];
+  createKnowledgeExtension({ endpoint: 'http://x', token: 'token' }, BENCHMARK_KNOWLEDGE_TOOL_NAMES)!({
+    registerTool: (tool: { name: string }) => tools.push(tool),
+  } as never);
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['search_docs', 'read_doc', 'decode_error'],
+  );
 });

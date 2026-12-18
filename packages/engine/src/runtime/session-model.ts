@@ -24,7 +24,7 @@ import {
 import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
 import { MEASURED_SUBMIT_TOOL } from './benchmark-action.ts';
-import { attachKnowledgeContext, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
+import { attachKnowledgeContext, BENCHMARK_KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionHooks } from './session-hooks.ts';
@@ -44,13 +44,14 @@ export function sessionToolNames(
   kind: 'task' | 'chat' = 'task',
   benchmark = false,
 ): string[] {
+  if (kind === 'task' && benchmark)
+    return ['read', 'edit', 'write', 'bash', MEASURED_SUBMIT_TOOL, PROGRAM_REFERENCE_TOOL];
   return [
     'read',
     'edit',
     'write',
     'bash',
     ...(kind === 'task' ? ['propose_done', 'task_status'] : []),
-    ...(kind === 'task' && benchmark ? [MEASURED_SUBMIT_TOOL] : []),
     'toolchain_check',
     RAW_OUTPUT_TOOL,
     PROGRAM_REFERENCE_TOOL,
@@ -233,7 +234,7 @@ export async function createSessionModel(
         env.contract ? 'task' : 'chat',
         options.cappedWorkRules === 'benchmark',
       ),
-      ...KNOWLEDGE_TOOL_NAMES,
+      ...(options.cappedWorkRules === 'benchmark' ? BENCHMARK_KNOWLEDGE_TOOL_NAMES : KNOWLEDGE_TOOL_NAMES),
       ...(tools.web?.toolNames ?? []),
       ...(env.contract ? [] : [AGENT_TOOL]),
       ...injectedTools,

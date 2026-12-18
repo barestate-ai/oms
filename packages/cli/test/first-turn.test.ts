@@ -22,11 +22,17 @@ test('absent status, brief and primer leave only the instruction', () => {
   assert.equal(buildFirstTurn({ brief: '' }), HEADLESS_INSTRUCTION);
 });
 
-test('the benchmark first-turn addition keeps work going until the wall-clock deadline', () => {
+test('the benchmark first turn is a plain objective without contract or proposal framing', () => {
   assert.equal(
     BENCHMARK_KEEP_WORKING,
-    'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary, and do not call propose_done before the deadline.',
+    'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary.',
   );
+  const turn = buildFirstTurn({ status, brief: '# Score pairs', primer: 'PRIMER-MARK', benchmark: true });
+  assert.match(turn, /^Work the task objective directly until its wall-clock deadline\./);
+  assert.match(turn, /Task objective:\n- Swap tokens/);
+  assert.ok(turn.includes('# Score pairs'));
+  assert.ok(turn.endsWith(BENCHMARK_KEEP_WORKING));
+  assert.doesNotMatch(turn, /propose_done|task_status \(trusted/);
 });
 
 test('benchmark continuation states budget facts and never asks for filler submissions', () => {
@@ -43,11 +49,7 @@ test('benchmark continuation states budget facts and never asks for filler submi
     now,
   );
   assert.match(prompt, /17 submissions and 590 seconds are left/);
-  assert.match(prompt, /completion test only marks the end of the run and is never a reason to submit/);
-  assert.match(
-    prompt,
-    /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
-  );
+  assert.doesNotMatch(prompt, /propose_done|completion test/);
   assert.match(prompt, /Continue with tool calls; do not end your turn with a status summary\./);
   assert.ok(!prompt.includes(HEADLESS_INSTRUCTION));
 });

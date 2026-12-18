@@ -54,7 +54,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
 
 const untriedLine = (text: string) => text.split('\n').find((line) => line.startsWith('untried: '));
 const BASELINE_UNTRIED_LINE =
-  'untried: largest Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27); cheap riders Config (1), Ed25519 Precompile (1), Feature Gate (1), Secp256k1 Precompile (1), Secp256r1 Precompile (1)';
+  'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)';
 
 const isClientDiscoveryCall = (argv: readonly string[]) =>
   argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('node_modules/@solana-program') === true;
@@ -181,17 +181,17 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   );
 });
 
-test('the benchmark scoreboard starts with the largest untried programs and cheap riders, both capped', () => {
+test('the benchmark scoreboard starts with the highest-yield untried programs, capped', () => {
   const text = benchmarkScoreboardText(createBenchmarkScoreboard());
   const lines = text.split('\n');
   assert.equal(lines[0], BASELINE_UNTRIED_LINE);
   assert.match(lines[1]!, /^score: headline 0 strict 0; listed instruction pairs 0$/);
   assert.equal(lines[0]?.includes('Memo ('), false);
-  assert.equal(lines[0]?.includes('Stake ('), false, 'the fifth-largest reference program is truncated');
-  assert.equal(lines[0]?.includes('BPF Loader ('), false, 'the sixth cheap rider is truncated');
+  assert.equal(lines[0]?.includes('Stake ('), true, 'the fifth-highest-yield reference program is shown');
+  assert.equal(lines[0]?.includes('Vote ('), false, 'the sixth untried reference program is truncated');
 });
 
-test('the benchmark scoreboard puts installed non-reference clients first as cheap riders', () => {
+test('the benchmark scoreboard orders installed non-reference clients by instruction count', () => {
   const board = createBenchmarkScoreboard();
   coverCheapestNativePrograms(board);
   board.installedClients = [
@@ -203,14 +203,13 @@ test('the benchmark scoreboard puts installed non-reference clients first as che
   ];
   assert.equal(
     untriedLine(benchmarkScoreboardText(board)),
-    'untried: largest System (14), Vote (12), Loader v4 (6); cheap riders record (5), zz-client (9)',
+    'untried: high-yield System (14), Vote (12), zz-client (9), Loader v4 (6), SPL Record (5)',
   );
 });
 
 test('the benchmark scoreboard drops an untried native program after a scored pair or an empty-data attempt', () => {
   const associatedToken = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
-  const expected =
-    'untried: largest Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27); cheap riders Address Lookup Table (5), Compute Budget (5), Name Service (5), Loader v4 (6), BPF Loader Upgradeable (8)';
+  const expected = 'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)';
   const scoredBoard = createBenchmarkScoreboard();
   coverCheapestNativePrograms(scoredBoard);
   recordMeasuredSubmission(scoredBoard, 'token', { ok: true, newPairs: [`${associatedToken}:0`] });
@@ -234,14 +233,13 @@ test('the benchmark scoreboard prints no untried opportunities once every native
 
 test('the benchmark scoreboard excludes a reference program whose clients are absent from discovered installed packages', () => {
   const board = createBenchmarkScoreboard();
-  coverAllNativeProgramsExcept(board, ['System', 'Vote', 'Config']);
+  coverAllNativeProgramsExcept(board, ['System', 'Vote', 'Config', 'Stake', 'SPL Record']);
   board.installedClients = [
     { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
   ];
-  assert.equal(
-    untriedLine(benchmarkScoreboardText(board)),
-    'untried: largest Vote (12), Config (1); cheap riders record (5)',
-  );
+  const line = untriedLine(benchmarkScoreboardText(board));
+  assert.equal(line, 'untried: high-yield Vote (12), SPL Record (5), Config (1)');
+  assert.equal(line?.includes('Stake ('), false);
 });
 
 test('the benchmark scoreboard keeps a reference program without listed clients after installed-client discovery', () => {
@@ -250,7 +248,7 @@ test('the benchmark scoreboard keeps a reference program without listed clients 
   board.installedClients = [
     { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
   ];
-  assert.equal(untriedLine(benchmarkScoreboardText(board)), 'untried: largest Vote (12); cheap riders record (5)');
+  assert.equal(untriedLine(benchmarkScoreboardText(board)), 'untried: high-yield Vote (12)');
 });
 
 test('installed client discovery parsing accepts machine lines and ignores malformed output', () => {
@@ -348,11 +346,11 @@ test('the benchmark capped prompt inventories clients, batches tool work and pac
   );
   assert.match(BENCH_CAPPED_WORK, /one call builds and submits; a failing build submits nothing/);
   assert.match(BENCH_CAPPED_WORK, /missing listed first bytes per program/);
-  assert.match(BENCH_CAPPED_WORK, /before spending turns on any program's hard remaining instructions/);
-  assert.match(BENCH_CAPPED_WORK, /a touched program's missing base instructions/);
-  assert.match(BENCH_CAPPED_WORK, /the simple first instructions of every untouched program/);
-  assert.match(BENCH_CAPPED_WORK, /the scoreboard lists untouched core programs; the ledger lists installed clients/);
-  assert.match(
+  assert.match(BENCH_CAPPED_WORK, /Order work by expected new listed pairs per measured submission and setup cost/);
+  assert.match(BENCH_CAPPED_WORK, /finish a touched high-count program's missing base instructions/);
+  assert.match(BENCH_CAPPED_WORK, /before hard tails/);
+  assert.doesNotMatch(BENCH_CAPPED_WORK, /the simple first instructions of every untouched program/);
+  assert.doesNotMatch(
     BENCH_CAPPED_WORK,
     /At each third of the run, reread the ledger and give any candidate family not yet tried/,
   );
@@ -1026,7 +1024,7 @@ const sandboxResult = (stdout: string, stderr = '') => ({
 });
 const simulationOk = async () => sandboxResult(JSON.stringify({ err: null, logs: [], unitsConsumed: 1 }));
 
-test('measured_submit_tx discovers installed clients once and lists untouched clients as cheap riders', async () => {
+test('measured_submit_tx discovers installed clients once and lists untouched high-yield opportunities', async () => {
   const commands: string[] = [];
   const tool = await directMeasuredTool({
     simulate: simulationOk,
@@ -1052,7 +1050,7 @@ test('measured_submit_tx discovers installed clients once and lists untouched cl
   assert.match(commands[0]!, /dist\/types\/generated\/instructions/);
   assert.equal(
     untriedLine(first.content[0].text),
-    'untried: largest System (14), Vote (12), Loader v4 (6), BPF Loader (2); cheap riders record (5), Config (1), Ed25519 Precompile (1), Feature Gate (1), Secp256k1 Precompile (1)',
+    'untried: high-yield System (14), Vote (12), Loader v4 (6), SPL Record (5), BPF Loader (2)',
   );
   assert.equal(first.content[0].text.includes('system (14)'), false);
   assert.equal(first.content[0].text.includes('memo (1)'), false);
@@ -1201,7 +1199,7 @@ test('measured_submit_tx warns after three failures on one program and resets th
   assert.doesNotMatch(second.content[0].text, /failed attempts in a row/);
   assert.match(
     third.content[0].text,
-    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Config \(1\)\./,
+    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Token-2022 \(100\)\./,
   );
 
   const executed = await tool.execute('executed', { transaction: initial, family: 'system' });
@@ -1216,7 +1214,7 @@ test('measured_submit_tx warns after three failures on one program and resets th
   assert.doesNotMatch(postReset[1]!, /failed attempts in a row/);
   assert.match(
     postReset[2]!,
-    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Config \(1\)\./,
+    /System: 3 failed attempts in a row \(last error: simulation-failed\)\. Switch to an untried program now and come back later: Token-2022 \(100\)\./,
   );
   assert.doesNotMatch(postReset[2]!, /System: 6 failed attempts in a row/);
 });

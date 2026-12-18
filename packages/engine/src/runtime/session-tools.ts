@@ -7,12 +7,17 @@ import { readProject } from '../toolchain/project.ts';
 import { createEdgeCheck } from './edge-check.ts';
 import {
   accountKnowledgeSource,
+  BENCHMARK_KNOWLEDGE_TOOL_NAMES,
   createKnowledgeExtension,
   createKnowledgeVisibility,
   type KnowledgeConfig,
 } from './knowledge-service.ts';
 import type { OmsAccountControls } from './oms-account.ts';
-import { installedProgramClients, programReferenceExtension } from './program-reference.ts';
+import {
+  createProgramReferenceExtension,
+  installedProgramClients,
+  programReferenceExtension,
+} from './program-reference.ts';
 import { validateChainRpcUrl } from './chain-rpc.ts';
 import { backendFor, type ExecutionBackend } from './execution-backend.ts';
 import { createSandboxTools } from './sandbox-tools.ts';
@@ -95,10 +100,11 @@ export function createSessionTools(
     root.codeRoot,
     ...(environment.dependencies ? [environment.dependencies] : []),
   ]);
+  const benchmarkMode = options.cappedWorkRules === 'benchmark';
   const toolchainSummary =
     ('findings' in initialToolchain
-      ? `Compatibility rule findings: ${[...new Set(initialToolchain.findings.map((finding) => finding.rule))].join(', ') || 'none'}; use toolchain_check for details. Build not verified.`
-      : 'Toolchain scan unavailable; use toolchain_check for details. Build not verified.') +
+      ? `Compatibility rule findings: ${[...new Set(initialToolchain.findings.map((finding) => finding.rule))].join(', ') || 'none'}${benchmarkMode ? '' : '; use toolchain_check for details'}. Build not verified.`
+      : `Toolchain scan unavailable${benchmarkMode ? '' : '; use toolchain_check for details'}. Build not verified.`) +
     (installedClients.length ? ` Installed official program clients: ${installedClients.join(', ')}.` : '');
   const web = options.web
     ? createWeb({
@@ -153,14 +159,38 @@ export function createSessionExtensions(
   injected: readonly ExtensionFactory[] = [],
 ): ExtensionFactory[] {
   const { taskRoot, knowledgeSource } = tools;
+  const benchmarkMode = options.cappedWorkRules === 'benchmark';
+  const writeBenchmarkRecipes = async (files: Array<{ name: string; content: string }>) => {
+    for (const file of files) {
+      if (!/^[A-Za-z0-9._-]+$/.test(file.name)) throw new Error(`unsafe recipe filename: ${file.name}`);
+      const encoded = Buffer.from(file.content, 'utf8').toString('base64');
+      const written = await tools.sandboxTools.execute(
+        ['/bin/sh', '-c', `printf %s '${encoded}' | base64 -d > ${file.name}`],
+        undefined,
+        10_000,
+      );
+      if (written.exitCode !== 0) throw new Error(`could not write recipe file ${file.name}`);
+    }
+  };
   const extra: ExtensionFactory[] = [
     tools.sandboxTools.extension,
     hooks.policy,
-    ...readingExtensions(env, tools),
+    ...(benchmarkMode
+      ? [
+          createProgramReferenceExtension(writeBenchmarkRecipes),
+          ...[createKnowledgeExtension(tools.knowledgeSource, BENCHMARK_KNOWLEDGE_TOOL_NAMES)].filter(
+            (extension) => extension !== undefined,
+          ),
+        ]
+      : readingExtensions(env, tools)),
     ...[
-      createKnowledgeVisibility(knowledgeSource, hooks.promptFor, () => initiallyKnown),
-      tools.web?.extension,
-      tools.edgeCheck?.extension,
+      createKnowledgeVisibility(
+        knowledgeSource,
+        hooks.promptFor,
+        () => initiallyKnown,
+        benchmarkMode ? BENCHMARK_KNOWLEDGE_TOOL_NAMES : undefined,
+      ),
+      ...(benchmarkMode ? [] : [tools.web?.extension, tools.edgeCheck?.extension]),
       helpers,
     ].filter((extension) => extension !== undefined),
     ...injected,
@@ -200,6 +230,7 @@ export function createSessionExtensions(
         proposer: env.contract.proposer,
         evaluator: env.contract.evaluator,
         endRunOnProposal,
+        omitProposeDone: benchmarkMode,
       }).extensions
     : createChatExtensions(shared);
 }

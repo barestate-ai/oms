@@ -14,6 +14,7 @@ import { APPLICATIONS } from '../../../scripts/program-reference/sources.ts';
 import type { ProgramReferenceData } from '../src/runtime/program-reference-data.ts';
 import {
   countByteProgramIds,
+  createProgramReferenceExtension,
   installedProgramClients,
   isListedInstructionFirstByte,
   isReferencedProgramId,
@@ -594,4 +595,47 @@ test('the bundled governance reference warns that deployments and instruction la
   assert.match(text, /logs its VERSION on any call/);
   assert.match(text, /account lists and available instructions differ by version/);
   assert.match(text, /legacy tags can still execute/);
+});
+
+test('tested core-program lifecycle recipes are discoverable and carry the bench signing contract', () => {
+  const expected: Array<[string, string[]]> = [
+    ['System', ['system-nonce-setup.mjs', 'system-nonce-use.mjs']],
+    ['SPL Token', ['spl-token-lifecycle.mjs']],
+    ['Token-2022', ['token-2022-base-lifecycle.mjs', 'token-2022-mint-extensions.mjs']],
+    ['Address Lookup Table', ['address-lookup-table-setup.mjs', 'address-lookup-table-close.mjs']],
+    ['Vote', ['vote-stake.mjs']],
+    ['Stake', ['vote-stake.mjs']],
+    ['SPL Record', ['spl-record.mjs']],
+    ['Associated Token Account', ['associated-token.mjs']],
+  ];
+  for (const [name, files] of expected) {
+    assert.match(lookupProgramReference(name), /Tested build scripts: available; ask for instruction "recipes"/, name);
+    const text = lookupProgramReference(name, 'recipes');
+    assert.match(text, /read WALLET\.json, leave the wallet signature empty for the harness/, name);
+    assert.doesNotMatch(text, /\[truncated\]/, name);
+    for (const file of files) assert.ok(text.includes(`----- ${file} -----`), `${name}: ${file}`);
+  }
+  const splRecord = lookupProgramReference('SPL Record', 'write');
+  assert.match(splRecord, /starts with 01/);
+  assert.match(splRecord, /offset: u64/);
+});
+
+test('the recipe write option materializes exact tested files without copying them through the model', async () => {
+  const written: Array<{ name: string; content: string }> = [];
+  const tools: Array<{
+    execute: (
+      id: string,
+      params: { program: string; instruction?: string; write?: boolean },
+    ) => Promise<{ content: Array<{ text: string }> }>;
+  }> = [];
+  createProgramReferenceExtension(async (files) => {
+    written.push(...files);
+  })({ registerTool: (tool: never) => tools.push(tool) } as never);
+  const result = await tools[0]!.execute('call', { program: 'SPL Record', instruction: 'recipes', write: true });
+  assert.equal(written.length, 1);
+  assert.equal(written[0]!.name, 'spl-record.mjs');
+  assert.match(written[0]!.content, /recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5/);
+  assert.match(result.content[0]!.text, /Wrote tested SPL Record build recipe files: spl-record\.mjs/);
+  assert.match(result.content[0]!.text, /node spl-record\.mjs -> out\/610-record-lifecycle\.b64/);
+  assert.doesNotMatch(result.content[0]!.text, /writeBatch|u8/);
 });

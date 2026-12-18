@@ -110,3 +110,8 @@ test('the system prompt picks SDKs by compatibility and asks for an operational 
   assert.match(first, /Keep a short ledger of candidate work/);
   assert.equal(prefix(first), prefix(second));
 });
+
+test('the benchmark system prompt omits contract, status, toolchain and source-fetch framing', () => {
+  const prompt = omsSystemPrompt('.', 'Compatibility rule findings: none. Build not verified.', ' tail', 'benchmark');
+  assert.doesNotMatch(prompt, /task_status|toolchain_check|propose_done|source_fetch/);
+});

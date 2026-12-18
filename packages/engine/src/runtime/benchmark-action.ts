@@ -517,7 +517,7 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
         name: program.name,
         program: program.id,
         instructionCount: referenceListedInstructionCount(program),
-        installedClient: false,
+        installedClient: (scoreboard.installedClients ?? []).some((client) => client.address === program.id),
       })),
     ...(scoreboard.installedClients ?? [])
       .filter(
@@ -535,8 +535,8 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
       })),
   ].sort(
     (a, b) =>
+      b.instructionCount - a.instructionCount ||
       Number(b.installedClient) - Number(a.installedClient) ||
-      a.instructionCount - b.instructionCount ||
       a.name.localeCompare(b.name),
   );
 }
@@ -544,16 +544,9 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
 const untriedEntryText = (opportunity: UntriedOpportunity) => `${opportunity.name} (${opportunity.instructionCount})`;
 
 function untriedOpportunityLine(scoreboard: BenchmarkScoreboard): string {
-  const opportunities = untriedOpportunities(scoreboard);
+  const opportunities = untriedOpportunities(scoreboard).slice(0, 5);
   if (!opportunities.length) return 'untried: none';
-  const largest = opportunities
-    .filter((opportunity) => !opportunity.installedClient)
-    .sort((a, b) => b.instructionCount - a.instructionCount)
-    .slice(0, 4);
-  const shown = new Set(largest);
-  // opportunities is already ordered installed clients first, then by ascending instruction count.
-  const smallest = opportunities.filter((opportunity) => !shown.has(opportunity)).slice(0, 5);
-  return `untried: largest ${largest.map(untriedEntryText).join(', ')}${smallest.length ? `; cheap riders ${smallest.map(untriedEntryText).join(', ')}` : ''}`;
+  return `untried: high-yield ${opportunities.map(untriedEntryText).join(', ')}`;
 }
 
 /** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */

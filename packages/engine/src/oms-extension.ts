@@ -38,6 +38,8 @@ export interface OmsExtensionOptions {
     'repetition' | 'maxEditBytes' | 'approveHostCommands' | 'benchmarkProgress' | 'benchmarkStatus'
   >;
   now?: () => number;
+  /** Benchmark runs end by budget rather than contract proposal, so the proposal tool is pressure and schema noise there. */
+  omitProposeDone?: boolean;
   /** Extra extensions composed after the core ones. */
   extra?: readonly ExtensionFactory[];
 }
@@ -86,11 +88,15 @@ export function createOmsExtensions(options: OmsExtensionOptions): OmsExtensions
       cwd: options.cwd,
       ...options.guards,
     }),
-    createProposeDoneExtension({
-      proposer: options.proposer,
-      getActiveItemId: () => activeItemId(options.proposer),
-      endRunOnProposal: options.endRunOnProposal,
-    }),
+    ...(options.omitProposeDone
+      ? []
+      : [
+          createProposeDoneExtension({
+            proposer: options.proposer,
+            getActiveItemId: () => activeItemId(options.proposer),
+            endRunOnProposal: options.endRunOnProposal,
+          }),
+        ]),
     createTraceExtension({ writer: options.trace, redact, redactModelView: true }),
     ...(options.extra ?? []),
     settle,

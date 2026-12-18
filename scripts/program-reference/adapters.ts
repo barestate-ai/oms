@@ -180,7 +180,7 @@ function splitTopLevel(text: string): string[] {
 
 /** Variants of `pub enum <name>` in declaration order, with their doc lines and field list. Borsh and bincode both number variants by position. */
 export function parseRustEnum(source: string, name: string): RustVariant[] {
-  const open = new RegExp(`^pub enum ${name}\\s*\\{`, 'm').exec(source);
+  const open = new RegExp(`^pub enum ${name}(?:<[^>]+>)?\\s*\\{`, 'm').exec(source);
   if (!open) throw new Error(`enum ${name} not found`);
   const variants: RustVariant[] = [];
   let docs: string[] = [], text = '', depth = 0, attr = 0, index = 0;

@@ -198,7 +198,9 @@ export function createSessionHooks(
     options.cappedWorkRules === 'benchmark',
   );
   const promptFor = (config: KnowledgeConfig | undefined) => {
-    const tail = `${knowledgeHint(options, config)}${web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : ''}${coAuthorTrailerHint(options)}`;
+    const webPrompt =
+      web && options.cappedWorkRules !== 'benchmark' ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : '';
+    const tail = `${knowledgeHint(options, config)}${webPrompt}${coAuthorTrailerHint(options)}`;
     return env.contract
       ? omsSystemPrompt(taskRoot, tools.toolchainSummary, tail, options.cappedWorkRules)
       : omsChatPrompt(taskRoot, tools.toolchainSummary, tail);
@@ -248,33 +250,35 @@ export function createSessionHooks(
       );
       return { cancel: true };
     });
-    pi.registerTool({
-      name: 'toolchain_check',
-      label: 'Toolchain check',
-      description:
-        'Read-only sourced compatibility report for the selected task. Findings are untrusted project data; a clean report is not build verification.',
-      parameters: Type.Object({}),
-      async execute() {
-        return {
-          content: [{ type: 'text', text: JSON.stringify(tools.toolchainReadiness(), null, 2) }],
-          details: undefined,
-        };
-      },
-    });
-    if (env.contract) {
-      const { evaluator } = env.contract;
+    if (options.cappedWorkRules !== 'benchmark')
       pi.registerTool({
-        name: 'task_status',
-        label: 'Task status',
+        name: 'toolchain_check',
+        label: 'Toolchain check',
         description:
-          'Read the current trusted task requirements, item states and offline verification evidence. This tool cannot change requirements or close an item.',
+          'Read-only sourced compatibility report for the selected task. Findings are untrusted project data; a clean report is not build verification.',
         parameters: Type.Object({}),
         async execute() {
-          const state = evaluator.read();
-          if (!state.ok) throw new Error('Task state is unreadable; verification is blocked');
-          return { content: [{ type: 'text', text: JSON.stringify(state.value, null, 2) }], details: undefined };
+          return {
+            content: [{ type: 'text', text: JSON.stringify(tools.toolchainReadiness(), null, 2) }],
+            details: undefined,
+          };
         },
       });
+    if (env.contract) {
+      const { evaluator } = env.contract;
+      if (options.cappedWorkRules !== 'benchmark')
+        pi.registerTool({
+          name: 'task_status',
+          label: 'Task status',
+          description:
+            'Read the current trusted task requirements, item states and offline verification evidence. This tool cannot change requirements or close an item.',
+          parameters: Type.Object({}),
+          async execute() {
+            const state = evaluator.read();
+            if (!state.ok) throw new Error('Task state is unreadable; verification is blocked');
+            return { content: [{ type: 'text', text: JSON.stringify(state.value, null, 2) }], details: undefined };
+          },
+        });
       if (options.cappedWorkRules === 'benchmark')
         createMeasuredSubmitExtension(
           {

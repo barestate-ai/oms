@@ -118,6 +118,8 @@ const TOOLS = [
 ] as const;
 
 export const KNOWLEDGE_TOOL_NAMES: string[] = TOOLS.map((tool) => tool.name);
+/** Benchmark runs keep only the reactive lookups observed in use; program_reference covers static instruction layouts. */
+export const BENCHMARK_KNOWLEDGE_TOOL_NAMES = ['search_docs', 'read_doc', 'decode_error'];
 
 export function knowledgeTopic(input: unknown): string {
   const args = (input ?? {}) as Record<string, unknown>;
@@ -624,10 +626,13 @@ class KnowledgeLimitError extends Error {}
 
 /** Registers the knowledge tools. Absent configuration means absent tools; with a function source the session
  * lists the tools only while it returns a config, and a call that finds none fails with a neutral message. */
-export function createKnowledgeExtension(source: KnowledgeSource | undefined): ExtensionFactory | undefined {
+export function createKnowledgeExtension(
+  source: KnowledgeSource | undefined,
+  toolNames: readonly string[] = KNOWLEDGE_TOOL_NAMES,
+): ExtensionFactory | undefined {
   if (!source || (typeof source !== 'function' && !source.token)) return undefined;
   return (pi) => {
-    for (const tool of TOOLS) {
+    for (const tool of TOOLS.filter(({ name }) => toolNames.includes(name))) {
       pi.registerTool({
         ...tool,
         async execute(_id, params, signal) {
@@ -657,6 +662,7 @@ export function createKnowledgeVisibility(
   source: KnowledgeSource,
   promptFor: (config: KnowledgeConfig | undefined) => string,
   shown: () => boolean,
+  toolNames: readonly string[] = KNOWLEDGE_TOOL_NAMES,
 ): ExtensionFactory {
   let promptShows: boolean | undefined;
   return (pi) => {
@@ -664,11 +670,10 @@ export function createKnowledgeVisibility(
       const config = resolveKnowledge(source);
       // The live loadout is edited, not systemPromptOptions: pi ignores an edit that leaves the list the same length as the base one.
       const active = pi.getActiveTools();
-      const listed = KNOWLEDGE_TOOL_NAMES.every((name) => active.includes(name));
-      if (config && !listed)
-        pi.setActiveTools([...active, ...KNOWLEDGE_TOOL_NAMES.filter((name) => !active.includes(name))]);
-      if (!config && active.some((name) => KNOWLEDGE_TOOL_NAMES.includes(name)))
-        pi.setActiveTools(active.filter((name) => !KNOWLEDGE_TOOL_NAMES.includes(name)));
+      const listed = toolNames.every((name) => active.includes(name));
+      if (config && !listed) pi.setActiveTools([...active, ...toolNames.filter((name) => !active.includes(name))]);
+      if (!config && active.some((name) => toolNames.includes(name)))
+        pi.setActiveTools(active.filter((name) => !toolNames.includes(name)));
       promptShows ??= shown();
       if ((config !== undefined) === promptShows) return undefined;
       promptShows = config !== undefined;

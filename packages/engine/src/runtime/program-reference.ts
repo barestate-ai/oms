@@ -24,6 +24,68 @@ export function programReference(): ProgramReferenceData {
   return loaded;
 }
 
+interface ProgramReferenceRecipeData {
+  schema: 'oms.program-reference-recipes/1';
+  recipes: Array<{ name: string; programs: string[]; files: string[]; emits?: Record<string, string[]> }>;
+}
+
+let loadedRecipes: ProgramReferenceRecipeData | undefined;
+export function programReferenceRecipes(): ProgramReferenceRecipeData {
+  loadedRecipes ??= JSON.parse(
+    readFileSync(new URL('./program-reference-recipes.json', import.meta.url), 'utf8'),
+  ) as ProgramReferenceRecipeData;
+  return loadedRecipes;
+}
+
+function recipesForProgram(programId: string) {
+  return programReferenceRecipes().recipes.filter((recipe) => recipe.programs.includes(programId));
+}
+
+function recipeText(recipe: ProgramReferenceRecipeData['recipes'][number]): string {
+  return recipe.files
+    .map((file) => {
+      const source = readFileSync(new URL(`./program-recipes/${file}`, import.meta.url), 'utf8');
+      return `----- ${file} -----\n${source.trimEnd()}\n----- end ${file} -----`;
+    })
+    .join('\n\n');
+}
+
+function recipesAnswer(program: ReferenceProgram): string {
+  const recipes = recipesForProgram(program.id);
+  if (!recipes.length) return `${program.name} has no tested build recipe in the bundled reference.`;
+  return cap(
+    `Tested build scripts for ${program.name}. Save each file into the workspace exactly as shown, inspect it, then run it with node in the workspace. The scripts read WALLET.json, leave the wallet signature empty for the harness, sign only script-generated accounts locally, and write base64 transactions under out/. Pass the builder command as measured_submit_tx buildCommand and the emitted files as transactionFiles in dependency order; when a header says a transaction is time-dependent, submit it in a later measured call.\n\n${recipes.map(recipeText).join('\n\n')}`,
+  );
+}
+
+interface ProgramRecipeFile {
+  name: string;
+  content: string;
+}
+
+function recipeFilesFor(program: ReferenceProgram): ProgramRecipeFile[] {
+  const files = new Map<string, string>();
+  for (const recipe of recipesForProgram(program.id))
+    for (const name of recipe.files)
+      files.set(name, readFileSync(new URL(`./program-recipes/${name}`, import.meta.url), 'utf8'));
+  return [...files.entries()].map(([name, content]) => ({ name, content }));
+}
+
+function recipeMatch(programQuery: string): { program: ReferenceProgram; files: ProgramRecipeFile[] } | undefined {
+  const best = findProgram(programQuery)[0];
+  if (!best || best.score < CLOSE) return undefined;
+  const files = recipeFilesFor(best.item);
+  return files.length ? { program: best.item, files } : undefined;
+}
+
+function recipeBuildLines(program: ReferenceProgram): string[] {
+  const lines = new Map<string, string>();
+  for (const recipe of recipesForProgram(program.id))
+    for (const [builder, outputs] of Object.entries(recipe.emits ?? {}))
+      lines.set(builder, `- node ${builder} -> ${outputs.join(', ')}`);
+  return [...lines.values()];
+}
+
 // ---------------------------------------------------------------- index
 
 const STYLE_TAG: Record<DiscriminatorStyle, string> = {
@@ -306,6 +368,7 @@ const programHeader = (program: ReferenceProgram): string =>
   `${program.name} ${program.id}\n${program.purpose}${program.deploymentNote ? `\nDeployment: ${program.deploymentNote}` : ''}\nInstruction tag: ${{ u8: '1-byte instruction tag (Token-2022 extensions add a sub-tag byte)', u32: '4-byte little-endian instruction index', anchor8: '8-byte Anchor discriminator', count: 'none; the data starts with a count', none: 'none' }[program.style]}.` +
   `${program.count ? `\nInput dimension: no discriminator; the leading field (${program.count.lead}) varies, bounded by transaction size, and each distinct value is a distinct instruction prefix.\nData layout (${program.count.lead}): ${program.count.layout}.` : ''}` +
   `${program.clients?.length ? `\nOfficial TypeScript client (npm): ${program.clients.join(', ')}. Use it when the project already depends on it.` : ''}` +
+  `${recipesForProgram(program.id).length ? `\nTested build scripts: available; ask for instruction "recipes".` : ''}` +
   `\nSource: ${program.source.url} (${program.source.version}), licence ${program.source.licence}${program.factsOnly ? '; facts only (names, order and discriminators; no argument types or account flags)' : ''}.` +
   `${sourceLine(program)}${program.rank ? `\nRanking: ${program.rank}.` : ''}`;
 
@@ -397,6 +460,7 @@ export function lookupProgramReference(program: string, instruction?: string): s
     );
   }
   if (instruction.trim() === ALL_INSTRUCTIONS) return allInstructions(target, note);
+  if (instruction.trim().toLowerCase() === 'recipes') return recipesAnswer(target);
   const matches = rank(instruction, target.instructions, instructionNames);
   const top = matches[0];
   if (!top || top.score < CLOSE)
@@ -409,25 +473,59 @@ export function lookupProgramReference(program: string, instruction?: string): s
   return cap(`${describeInstruction(target, top.item)}${note}${alternatives}`);
 }
 
-export const programReferenceExtension: ExtensionFactory = (pi) => {
-  pi.registerTool({
-    name: PROGRAM_REFERENCE_TOOL,
-    label: 'Solana program reference',
-    description:
-      'Offline reference for Solana programs: given a program name or id (partial names, any case), list its instructions with discriminators; given an instruction too, return the discriminator bytes in hex, the accounts in order with signer and writable flags, and the argument types; instruction "*" returns every instruction of the program in one call, one line each (use it instead of one call per instruction). Also names the program\'s official npm TypeScript client, and for programs with no instruction tag (signature precompiles, Config) the data layout. Covers native and SPL programs and widely used applications; the system prompt lists them.',
-    parameters: Type.Object({
-      program: Type.String(),
-      instruction: Type.Optional(
-        Type.String({
-          description: `An instruction name, or "${ALL_INSTRUCTIONS}" for all of the program's instructions`,
-        }),
-      ),
-    }),
-    async execute(_id, params) {
-      return {
-        content: [{ type: 'text', text: lookupProgramReference(params.program, params.instruction) }],
-        details: undefined,
-      };
-    },
-  });
-};
+export function createProgramReferenceExtension(
+  writeRecipes?: (files: ProgramRecipeFile[]) => Promise<void>,
+): ExtensionFactory {
+  return (pi) => {
+    pi.registerTool({
+      name: PROGRAM_REFERENCE_TOOL,
+      label: 'Solana program reference',
+      description:
+        'Offline reference for Solana programs: given a program name or id (partial names, any case), list its instructions with discriminators; given an instruction too, return the discriminator bytes in hex, the accounts in order with signer and writable flags, and the argument types; instruction "*" returns every instruction of the program in one call, one line each (use it instead of one call per instruction), and instruction "recipes" returns tested build scripts when one exists. Also names the program\'s official npm TypeScript client, and for programs with no instruction tag (signature precompiles, Config) the data layout. Covers native and SPL programs and widely used applications; the system prompt lists them.',
+      parameters: Type.Object({
+        program: Type.String(),
+        instruction: Type.Optional(
+          Type.String({
+            description: `An instruction name, "${ALL_INSTRUCTIONS}" for all of the program's instructions, or "recipes" for tested build scripts`,
+          }),
+        ),
+        ...(writeRecipes
+          ? {
+              write: Type.Optional(
+                Type.Boolean({
+                  description:
+                    'With instruction "recipes", write the tested recipe files into the workspace instead of returning their source',
+                }),
+              ),
+            }
+          : {}),
+      }),
+      async execute(_id, params) {
+        if (params.write === true && writeRecipes) {
+          if (params.instruction?.trim().toLowerCase() !== 'recipes')
+            throw new Error('write=true requires instruction "recipes"');
+          const match = recipeMatch(params.program);
+          if (!match) throw new Error(`No tested build recipe matches "${params.program}"`);
+          await writeRecipes(match.files);
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Wrote tested ${match.program.name} build recipe files: ${match.files.map((file) => file.name).join(', ')}. They are tested scripts; do not copy or modify them. Run each builder with node in the workspace, passing it as measured_submit_tx buildCommand and the listed output files as transactionFiles in dependency order:
+${recipeBuildLines(match.program).join('\n')}
+Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
+              },
+            ],
+            details: undefined,
+          };
+        }
+        return {
+          content: [{ type: 'text', text: lookupProgramReference(params.program, params.instruction) }],
+          details: undefined,
+        };
+      },
+    });
+  };
+}
+
+export const programReferenceExtension: ExtensionFactory = createProgramReferenceExtension();

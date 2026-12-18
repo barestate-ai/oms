@@ -75,9 +75,12 @@ export const MAX_NO_PROGRESS_TURNS = 3;
 export const HEADLESS_INSTRUCTION =
   'Complete the active trusted task item: implement the change and call propose_done only when its done criteria are already satisfied. Do not use propose_done as a progress check; only offline verifier evidence can close it. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys.';
 
-/** Timed benchmark runs end at the wall-clock deadline, not at propose_done; every ended turn costs a model round trip. */
+export const BENCHMARK_START_INSTRUCTION =
+  'Work the task objective directly until its wall-clock deadline. When the trusted task harness provides a signerless wallet or submission wrapper and states that the environment signs for that wallet, using that wrapper is required harness interaction, not use of user key material; never read or request private keys.';
+
+/** Timed benchmark runs end at the wall-clock deadline; every ended turn costs a model round trip. */
 export const BENCHMARK_KEEP_WORKING =
-  'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary, and do not call propose_done before the deadline.';
+  'This is a timed benchmark run that ends at its wall-clock deadline. Keep working through tool calls the whole time: do not end your turn with a status summary.';
 
 type BenchmarkProgress = NonNullable<HarnessSessionOptions['benchmarkProgress']>;
 
@@ -95,7 +98,7 @@ export function benchmarkContinuationInstruction(progress?: BenchmarkProgress, n
   const baselineSeconds = progress?.secondsLeft ?? 1800;
   const readMs = progress?.budgetReadMs ?? progress?.startedMs ?? nowMs;
   const seconds = Math.max(0, Math.floor(baselineSeconds - (nowMs - readMs) / 1000));
-  return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. The completion test only marks the end of the run and is never a reason to submit; a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends. Continue with tool calls; do not end your turn with a status summary.`;
+  return `Benchmark continuation: ${submissions} submissions and ${seconds} seconds are left. Continue with tool calls; do not end your turn with a status summary.`;
 }
 
 function continuationInstruction(options: HarnessSessionOptions, nowMs: number): string {
@@ -104,15 +107,36 @@ function continuationInstruction(options: HarnessSessionOptions, nowMs: number):
     : HEADLESS_INSTRUCTION;
 }
 
-/** The model's whole starting context: what task_status and TASK.md would return, so it needs neither call to begin. */
-export function buildFirstTurn(parts: { status?: unknown; brief: string; primer?: string }): string {
+/** The model's whole starting context. Benchmark mode uses a plain objective instead of contract/proposal framing. */
+export function buildFirstTurn(parts: {
+  status?: unknown;
+  brief: string;
+  primer?: string;
+  benchmark?: boolean;
+}): string {
+  if (!parts.benchmark)
+    return [
+      HEADLESS_INSTRUCTION,
+      ...(parts.status === undefined
+        ? []
+        : [`task_status (trusted, already read; no need to call it first):\n${JSON.stringify(parts.status, null, 2)}`]),
+      ...(parts.brief ? [`TASK.md (already read; no need to open it):\n${parts.brief}`] : []),
+      ...(parts.primer ? [parts.primer] : []),
+    ].join('\n\n');
+  const items =
+    typeof parts.status === 'object' &&
+    parts.status !== null &&
+    Array.isArray((parts.status as { items?: unknown }).items)
+      ? (parts.status as { items: unknown[] }).items
+          .map((item) => (typeof item === 'object' && item !== null ? (item as { title?: unknown }).title : undefined))
+          .filter((title): title is string => typeof title === 'string' && title.length > 0)
+      : [];
   return [
-    HEADLESS_INSTRUCTION,
-    ...(parts.status === undefined
-      ? []
-      : [`task_status (trusted, already read; no need to call it first):\n${JSON.stringify(parts.status, null, 2)}`]),
+    BENCHMARK_START_INSTRUCTION,
+    ...(items.length ? [`Task objective:\n${items.map((title) => `- ${title}`).join('\n')}`] : []),
     ...(parts.brief ? [`TASK.md (already read; no need to open it):\n${parts.brief}`] : []),
     ...(parts.primer ? [parts.primer] : []),
+    BENCHMARK_KEEP_WORKING,
   ].join('\n\n');
 }
 
@@ -175,7 +199,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
       const briefText = existsSync(brief) ? readFileSync(brief, 'utf8') : '';
       let primerText: string | undefined;
       const knowledgeConfig = current.knowledge.config();
-      if (knowledgeConfig && options.knowledgeInject !== false) {
+      if (knowledgeConfig && options.knowledgeInject !== false && options.cappedWorkRules !== 'benchmark') {
         const taskText = [...(state.ok ? state.value.items.map((item) => item.title) : []), briefText].join('\n');
         const primer = await knowledgePrimer(knowledgeConfig, options.task.codeRoot, taskText);
         if (primer.text) {
@@ -185,8 +209,12 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         }
         knowledgeBuilt = primer.built;
       }
-      firstTurn = buildFirstTurn({ status: state.ok ? state.value : undefined, brief: briefText, primer: primerText });
-      if (options.cappedWorkRules === 'benchmark') firstTurn = `${firstTurn}\n\n${BENCHMARK_KEEP_WORKING}`;
+      firstTurn = buildFirstTurn({
+        status: state.ok ? state.value : undefined,
+        brief: briefText,
+        primer: primerText,
+        benchmark: options.cappedWorkRules === 'benchmark',
+      });
       // Readiness must compare the allowance against what dispatch will actually reserve —
       // the converted transcript (its leading system message included) plus the pending
       // instruction — not the catalog window, or a run stops early while a real request fits.

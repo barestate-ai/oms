@@ -1,0 +1,94 @@
+{
+  "schema": "oms.program-reference-recipes/1",
+  "recipes": [
+    {
+      "name": "system-durable-nonce",
+      "programs": ["11111111111111111111111111111111"],
+      "files": ["system-nonce-setup.mjs", "system-nonce-use.mjs"],
+      "emits": {
+        "system-nonce-setup.mjs": ["out/010-system-nonce-compute.b64", "out/020-system-seeds.b64"],
+        "system-nonce-use.mjs": ["out/850-system-nonce-use.b64"]
+      }
+    },
+    {
+      "name": "spl-token-lifecycle",
+      "programs": ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"],
+      "files": ["spl-token-lifecycle.mjs"],
+      "emits": {
+        "spl-token-lifecycle.mjs": [
+          "out/110-spl-token-mints.b64",
+          "out/120-spl-token-accounts.b64",
+          "out/130-spl-token-operations.b64"
+        ]
+      }
+    },
+    {
+      "name": "token-2022-lifecycle-and-mint-extensions",
+      "programs": ["TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"],
+      "files": ["token-2022-base-lifecycle.mjs", "token-2022-mint-extensions.mjs"],
+      "emits": {
+        "token-2022-base-lifecycle.mjs": [
+          "out/210-token-2022-base-mints.b64",
+          "out/220-token-2022-base-accounts.b64",
+          "out/230-token-2022-base-operations.b64",
+          "out/240-token-2022-base-account-extensions.b64"
+        ],
+        "token-2022-mint-extensions.mjs": [
+          "out/310-token-2022-extensions-core.b64",
+          "out/320-token-2022-extensions-isolated-a.b64"
+        ]
+      }
+    },
+    {
+      "name": "address-lookup-table-lifecycle",
+      "programs": ["AddressLookupTab1e1111111111111111111111111"],
+      "files": ["address-lookup-table-setup.mjs", "address-lookup-table-close.mjs"],
+      "emits": {
+        "address-lookup-table-setup.mjs": ["out/410-alt-create-extend-deactivate.b64", "out/420-alt-freeze.b64"],
+        "address-lookup-table-close.mjs": ["out/990-alt-close.b64"]
+      }
+    },
+    {
+      "name": "vote-account-lifecycle",
+      "programs": ["Vote111111111111111111111111111111111111111"],
+      "files": ["vote-stake.mjs"],
+      "emits": {
+        "vote-stake.mjs": [
+          "out/510-vote-lifecycle.b64",
+          "out/520-stake-delegate.b64",
+          "out/530-stake-inactive-forms.b64",
+          "out/540-stake-checked-seed.b64"
+        ]
+      }
+    },
+    {
+      "name": "stake-account-lifecycle",
+      "programs": ["Stake11111111111111111111111111111111111111"],
+      "files": ["vote-stake.mjs"],
+      "emits": {
+        "vote-stake.mjs": [
+          "out/510-vote-lifecycle.b64",
+          "out/520-stake-delegate.b64",
+          "out/530-stake-inactive-forms.b64",
+          "out/540-stake-checked-seed.b64"
+        ]
+      }
+    },
+    {
+      "name": "spl-record-lifecycle",
+      "programs": ["recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5"],
+      "files": ["spl-record.mjs"],
+      "emits": {
+        "spl-record.mjs": ["out/610-record-lifecycle.b64"]
+      }
+    },
+    {
+      "name": "associated-token-account-lifecycle",
+      "programs": ["ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"],
+      "files": ["associated-token.mjs"],
+      "emits": {
+        "associated-token.mjs": ["out/710-ata-create-recover.b64"]
+      }
+    }
+  ]
+}
