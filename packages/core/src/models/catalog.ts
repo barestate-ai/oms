@@ -1,4 +1,4 @@
-export const MODEL_POLICY_VERSION = '2026-12-16.1';
+export const MODEL_POLICY_VERSION = '2026-11-07.1';
 
 export type WorkerKey =
   | 'sol'
@@ -14,10 +14,7 @@ export type WorkerKey =
   | 'grok'
   | 'grok-build'
   | 'muse-spark'
-  | 'muse-wonder'
-  | 'muse-ember-free'
-  | 'deepseek-flash-free'
-  | 'mimo-flash-free';
+  | 'muse-wonder';
 export type MimoProvider = 'xiaomi' | 'xiaomi-token-plan-cn' | 'xiaomi-token-plan-sgp' | 'xiaomi-token-plan-ams';
 export type CatalogProvider = 'openai' | 'anthropic' | 'opencode' | MimoProvider;
 
@@ -149,7 +146,7 @@ function opencode(key: WorkerKey, modelId: string, window: number, output: numbe
     key,
     modelId,
     provider: 'opencode',
-    api: key.startsWith('deepseek') || key.endsWith('flash-free') ? 'openai-completions' : 'openai-responses',
+    api: key.startsWith('deepseek') ? 'openai-completions' : 'openai-responses',
     baseUrl: 'https://opencode.ai/inference/openai/v1',
     publishedContextWindow: window,
     effectiveContextWindow: window,
@@ -216,24 +213,6 @@ export const MODEL_CATALOG: Readonly<Record<WorkerKey, WorkerSpec>> = freeze({
     input: 4,
     output: 20,
     cacheRead: 0.2,
-    cacheWrite: null,
-  }),
-  'muse-ember-free': opencode('muse-ember-free', 'muse-ember-1.1-free', 1_048_576, 270_000, {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: null,
-  }),
-  'deepseek-flash-free': opencode('deepseek-flash-free', 'deepseek-v4.1-flash-free', 200_000, 32_000, {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: null,
-  }),
-  'mimo-flash-free': opencode('mimo-flash-free', 'mimo-v2.6-flash-free', 200_000, 32_000, {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
     cacheWrite: null,
   }),
 });

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MODEL_CATALOG, MODEL_POLICY_VERSION, MIMO_BINDINGS, resolveMimoWorker } from '../src/models/catalog.ts';
 
-test('dated immutable catalog binds exact worker models, rates and conservative windows', () => {
-  assert.equal(MODEL_POLICY_VERSION, '2026-12-16.1');
+test('dated immutable catalog binds exact paid models, rates and conservative windows', () => {
+  assert.equal(MODEL_POLICY_VERSION, '2026-11-07.1');
   const expected = {
     sol: ['openai', 'gpt-6.1-sol', 2, 10, 0.1, 2.5],
     terra: ['openai', 'gpt-6.1-terra', 1, 5, 0.05, 1.25],
@@ -19,9 +19,6 @@ test('dated immutable catalog binds exact worker models, rates and conservative 
     'grok-build': ['opencode', 'grok-build-0.1', 1, 2, 0.2, null],
     'muse-spark': ['opencode', 'muse-spark-1.3', 1.25, 4.25, 0.15, null],
     'muse-wonder': ['opencode', 'muse-wonder-1.0', 4, 20, 0.2, null],
-    'muse-ember-free': ['opencode', 'muse-ember-1.1-free', 0, 0, 0, null],
-    'deepseek-flash-free': ['opencode', 'deepseek-v4.1-flash-free', 0, 0, 0, null],
-    'mimo-flash-free': ['opencode', 'mimo-v2.6-flash-free', 0, 0, 0, null],
   };
   assert.deepEqual(Object.keys(MODEL_CATALOG).sort(), Object.keys(expected).sort());
   for (const worker of Object.values(MODEL_CATALOG)) {
@@ -46,12 +43,7 @@ test('dated immutable catalog binds exact worker models, rates and conservative 
     }
     if (worker.provider === 'opencode') {
       assert.equal(worker.baseUrl, 'https://opencode.ai/inference/openai/v1');
-      assert.equal(
-        worker.api,
-        worker.key.startsWith('deepseek') || worker.key.endsWith('flash-free')
-          ? 'openai-completions'
-          : 'openai-responses',
-      );
+      assert.equal(worker.api, worker.key.startsWith('deepseek') ? 'openai-completions' : 'openai-responses');
       assert.equal(worker.cachePolicy.write, 'unsupported');
     }
   }

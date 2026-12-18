@@ -67,22 +67,17 @@ export interface SessionModel {
   checkAuthFile(): void;
 }
 
-function rejectFreeControlModel(
-  model: Parameters<typeof isTinkerInklingFreeRoute>[0] & { cost: { input: number; output: number } },
-): void {
+function rejectFreeInklingControlModel(model: Parameters<typeof isTinkerInklingFreeRoute>[0]): void {
   if (isTinkerInklingFreeRoute(model)) {
     throw new Error(
       'Managed inference requires a priced API control model; the free Tinker Inkling route is unsupported',
     );
   }
-  if (model.cost.input === 0 || model.cost.output === 0) {
-    throw new Error('Managed inference requires a priced API control model; free provider routes are unsupported');
-  }
 }
 
 function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0] | undefined): void {
   if (!model) return;
-  rejectFreeControlModel(model);
+  rejectFreeInklingControlModel(model);
   if (isClaudeCodeModel(model) || isDevinLocalModel(model) || model.api === 'openai-codex-responses') {
     throw new Error(
       'Managed inference requires a priced API control model; subscription-native Claude Code, Devin Local, and Codex selections are unsupported',
@@ -314,7 +309,7 @@ export async function createSessionModel(
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
   });
   session.agent.streamFunction = (model, context, streamOptions) => {
-    if (options.modelProxy) rejectFreeControlModel(model);
+    if (options.modelProxy) rejectFreeInklingControlModel(model);
     const signal = life.executionController
       ? AbortSignal.any([life.executionController.signal, ...(streamOptions?.signal ? [streamOptions.signal] : [])])
       : streamOptions?.signal;

@@ -89,18 +89,6 @@ test(
 
     const chat = await f.start({ modelProxy });
     assert.throws(() => chat.session.agent.streamFunction(model, normalizeContext({ messages: [] })), refused);
-    const freeZen = {
-      ...f.options.model!,
-      provider: 'opencode',
-      id: 'muse-ember-1.1-free',
-      api: 'openai-responses',
-      baseUrl: 'https://opencode.ai/inference/openai/v1',
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    } as NonNullable<typeof f.options.model>;
-    assert.throws(
-      () => chat.session.agent.streamFunction(freeZen, normalizeContext({ messages: [] })),
-      /free provider routes are unsupported/,
-    );
     assert.equal(chat.budget.reservations().length, 0);
   },
 );

@@ -25,11 +25,8 @@ function definition(spec: WorkerSpec, original: Model<Api>): ProviderModelConfig
     name: spec.key === 'terra' ? 'GPT-6.1 Terra' : original.name,
     api: spec.api,
     baseUrl: spec.baseUrl,
-    contextWindow:
-      original.id === spec.modelId
-        ? Math.min(original.contextWindow, spec.effectiveContextWindow)
-        : spec.effectiveContextWindow,
-    maxTokens: original.id === spec.modelId ? Math.min(original.maxTokens, spec.maxOutputTokens) : spec.maxOutputTokens,
+    contextWindow: Math.min(original.contextWindow, spec.effectiveContextWindow),
+    maxTokens: Math.min(original.maxTokens, spec.maxOutputTokens),
     cost: {
       ...canonicalRates(spec.cost),
       ...(spec.cost.tiers
@@ -83,14 +80,6 @@ export function registerOmsCatalog(runtime: ModelRuntime): void {
       overlays.set(spec.provider, overlay);
     }
     let original = runtime.getPhysicalModel(spec.provider, spec.modelId);
-    if (!original && spec.key === 'muse-ember-free') {
-      // pi-ai can lag the hosted Zen catalog. Muse Ember 1.1 Free uses the same Responses transport
-      // shape as the other Muse models; the curated spec supplies its exact id, limits and zero price.
-      for (const sourceId of ['muse-ember-1.0', 'muse-wonder-1.0', 'muse-spark-1.3']) {
-        original = runtime.getPhysicalModel(spec.provider, sourceId);
-        if (original) break;
-      }
-    }
     if (!original && spec.key === 'terra') {
       const sol = runtime.getPhysicalModel('openai', 'gpt-6.1-sol');
       if (!sol) continue;

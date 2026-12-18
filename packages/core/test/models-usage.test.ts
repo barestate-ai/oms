@@ -31,38 +31,6 @@ test('documented Xiaomi free writes settle only at the pinned model/provider/end
   assert.equal(normalizePiUsage(model, { ...usage, cacheWrite1h: 1 }), null);
 });
 
-test('documented zero-price Zen workers have known zero reservations and settle reported usage', () => {
-  const free = MODEL_CATALOG['muse-ember-free'];
-  const freeModel: Model<Api> = {
-    ...model,
-    id: free.modelId,
-    provider: free.provider,
-    api: free.api,
-    baseUrl: free.baseUrl,
-    contextWindow: free.effectiveContextWindow,
-    maxTokens: free.maxOutputTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  };
-  const freeUsage: Usage = {
-    input: 10,
-    output: 5,
-    cacheRead: 3,
-    cacheWrite: 0,
-    totalTokens: 18,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-  assert.deepEqual(normalizePiUsage(freeModel, freeUsage), { tokens: 18, spendMicroUsd: 0 });
-  assert.equal(
-    normalizePiUsage(freeModel, { ...freeUsage, cost: { ...freeUsage.cost, total: 0.000001 } })?.spendMicroUsd,
-    1,
-  );
-  assert.deepEqual(modelReservationBound(freeModel, 128), {
-    tokens: free.effectiveContextWindow + 128,
-    spendMicroUsd: 0,
-  });
-  assert.equal(modelReservationBound({ ...freeModel, provider: 'untrusted-free' }, 128), null);
-});
-
 test('trusted exact managed totals override control-shell estimates without breaking token partitioning', () => {
   const exact = { ...usage } as Usage & { exactTokens: number; exactSpendMicroUsd: number };
   exact.exactTokens = 20;
