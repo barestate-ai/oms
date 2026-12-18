@@ -7,13 +7,13 @@ import { omsChatPrompt } from '../src/runtime/system-prompt.ts';
 // Any change here, including whitespace, must be a deliberate decision: re-measure, then update these hashes.
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
   chat_plain: {
-    bytes: 23307,
-    sha256: '22b46b4975d7ce9b6dc16ede72609e42949e0355ab3e9ab52b7718786214cd05',
+    bytes: 23456,
+    sha256: 'da315e7119a0d80f867cc968430249f42e8c3b3b1d30585e96ee891e5ac69077',
     text: () => omsChatPrompt('/work', 'ok'),
   },
   chat_tail: {
-    bytes: 23334,
-    sha256: 'ebe420db0630a93f8688735b46b18067279bd30bbd80bd358a472df48fa8bac1',
+    bytes: 23483,
+    sha256: '74484fd1ecbfefa365820d1e15fc2400470bf6b4aa4ccaf798fa601c6ca69845',
     text: () => omsChatPrompt('/home/dev/app', 'toolchain: anchor 0.32.1', '\nTAIL'),
   },
 };

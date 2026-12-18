@@ -148,22 +148,29 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.match(text, /stable lowercase label/);
   assert.match(text, /list node_modules and each scope unfiltered/);
   assert.match(text, /helper module for wallet, blockhash, signing, simulation and file output/);
-  assert.match(text, /write a complete short script importing it with a heredoc and run node in the same shell command/);
+  assert.match(
+    text,
+    /write a complete short script importing it with a heredoc and run node in the same shell command/,
+  );
   assert.match(text, /write each signed base64 transaction to its own file/);
-  assert.match(text, /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/);
+  assert.match(
+    text,
+    /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/,
+  );
   assert.match(text, /one call builds and submits; a failing build submits nothing/);
   assert.match(text, /Each tool call costs a model round trip: combine related lookups/);
   assert.match(text, /chain a program's lifecycle by creating and initializing fresh accounts/);
   assert.match(text, /Prefer one big transaction of many new instructions over several small ones/);
   assert.match(text, /rewriting a one-off builder per transaction/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
-  assert.match(text, /before spending turns on any program's hard remaining instructions/);
-  assert.match(text, /a touched program's missing base instructions/);
-  assert.match(text, /the simple first instructions of every untouched program/);
+  assert.match(text, /before hard tails/);
+  assert.match(text, /a touched high-count program's missing base instructions/);
+  assert.doesNotMatch(text, /the simple first instructions of every untouched program/);
   assert.match(text, /missing listed first bytes per program/);
   assert.match(text, /plain variants of already scored instructions in sibling programs/);
   assert.match(text, /less than a third of the time is left/);
-  assert.match(text, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
+  assert.match(text, /stop sending single-instruction transactions/);
+  assert.doesNotMatch(text, /At each third of the run, reread the ledger and give any candidate family not yet tried/);
   assert.doesNotMatch(text, /Move on only when a program is blocked by authority or a missing prerequisite/);
   assert.match(text, /Prefer @solana\/web3\.js plus @solana\/spl-token helpers/);
   assert.match(text, /Kit-to-web3\.js conversion/);

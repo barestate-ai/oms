@@ -13,8 +13,8 @@ import { BENCH_CAPPED_WORK, STANDARD_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE } 
 const config = { endpoint: 'https://example.invalid/mcp', token: 't' };
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
   solana_deployment_knowledge: {
-    bytes: 2218,
-    sha256: '8fcd38a66eb1e61755dcfbf03a99fdfbe3b670cc83942e65fb477bed6471f503',
+    bytes: 2425,
+    sha256: '31aebd58b409de6946a62ea62787c1cdfae54aaeba335dfb3e0ca0e06db247ca',
     text: () => SOLANA_DEPLOYMENT_KNOWLEDGE,
   },
   standard_capped_work: {
@@ -23,23 +23,23 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => STANDARD_CAPPED_WORK,
   },
   bench_capped_work: {
-    bytes: 4297,
-    sha256: 'bb344e7b33234fd7e1821eed647ccd808713770d880a4f030fd692b23ed1b547',
+    bytes: 4006,
+    sha256: '2907aa640dac0bea68ad786ad4e055961bf3fbf855d1e50bc1195f9046291c50',
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {
-    bytes: 25333,
-    sha256: 'e653e02363de2f546e06f17a78639ed3efdf6028952e3601a7a006a6f423d0e2',
+    bytes: 25482,
+    sha256: '76490b0d49f112651f1ca1b8b5623add39eb9bd11be34ca3cb0a29ff6a6d41b8',
     text: () => omsSystemPrompt('/work', 'ok'),
   },
   system_bench: {
-    bytes: 25095,
-    sha256: '835644cef1d55a1d9064cb7cf368520385caf109804e2d15c40c333c56847848',
+    bytes: 24705,
+    sha256: 'd48c52cae7fa6823d67d6382e3c66aafd068f6f49dbaa22b09070e9eb6a5fad6',
     text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
   },
   system_tail: {
-    bytes: 25360,
-    sha256: '162fbd1e4b2f67cb6b772249ba3dd0be4029b4df4e9d383410e15272f6a116ae',
+    bytes: 25509,
+    sha256: '231bb0be2d398061d5c1f2678714ee065a5ab0fa6289b76dbc07f0c5f6ea34a9',
     text: () => omsSystemPrompt('/repo/task', 'toolchain: anchor 0.32.1', '\nTAIL'),
   },
   hint_on: {
@@ -78,8 +78,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => OMS_REFERENCE_PREFIX,
   },
   program_index: {
-    bytes: 17045,
-    sha256: 'c7f165ec4cf08311ef158e574c3a01e1b8fa453144669fe678dbd0e84446e478',
+    bytes: 17194,
+    sha256: 'dda01b0fcb574db475af449c405ababe331d0d56bf187ded8e3a8d3d431a5641',
     text: () => programReferenceIndex(),
   },
 };
