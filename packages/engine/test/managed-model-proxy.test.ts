@@ -110,6 +110,7 @@ test('managed model proxy uses the gateway session, route and phased dispatch pr
   assert.equal(calls[2]?.body.state.request, 'Migrate the tests.');
   assert.equal(calls[2]?.body.policyVersion, 'test-policy');
   assert.equal(calls[2]?.body.profile, 'oms-auto');
+  assert.equal(calls[2]?.body.outputCap, 512);
   assert.deepEqual(
     calls.slice(3).map((call) => [call.body.role, call.body.modelKey, call.body.attempt]),
     [

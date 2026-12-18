@@ -530,6 +530,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       const current = await managedSession(signal, discovery.policyVersion);
       const logicalTurnId = randomUUID();
       const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
+      const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       const route = (await request(
         '/api/managed/routes',
         {
@@ -540,6 +541,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           profile: discovery.profile as 'oms-pro' | 'oms-flash' | 'oms-auto',
           state: { request: text(latestUser) || 'Continue the current task.' },
           policyVersion: discovery.policyVersion,
+          outputCap,
         },
         signal,
       )) as {
@@ -551,7 +553,6 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
       let attempt = 1;
       let workerContext = context;
-      const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       if (route.decision.plannerKey !== 'none') {
         const planner = await dispatch(
           {
