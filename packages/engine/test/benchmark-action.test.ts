@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -57,9 +57,9 @@ const BASELINE_UNTRIED_LINE =
   'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)';
 
 const isClientDiscoveryCall = (argv: readonly string[]) =>
-  argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('node_modules/@solana-program') === true;
+  argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('function scanRoots') === true;
 const isClientDiscoveryCommand = (call: string) =>
-  call.startsWith('/bin/sh -c timeout 10s node -e') && call.includes('node_modules/@solana-program');
+  call.startsWith('/bin/sh -c timeout 10s node -e') && call.includes('function scanRoots');
 const withoutClientDiscovery = (calls: readonly string[][]) => calls.filter((argv) => !isClientDiscoveryCall(argv));
 
 const VALID_PAIR_TRANSACTION =
@@ -268,6 +268,99 @@ test('installed client discovery parsing accepts machine lines and ignores malfo
       { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
       { name: 'token-2022', address: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', instructionCount: 103 },
     ],
+  );
+});
+
+test('workspace-wide discovery finds third-party SDK addresses, IDLs, and instruction builders', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'oms-client-discovery-'));
+  const write = (pkg: string, file: string, text: string) => {
+    const path = join(base, 'node_modules', pkg, file);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, text);
+  };
+  const typedProgram = encodeBase58Test(Buffer.alloc(32, 31));
+  const idlProgram = encodeBase58Test(Buffer.alloc(32, 32));
+  const legacyProgram = encodeBase58Test(Buffer.alloc(32, 33));
+  const authAccount = encodeBase58Test(Buffer.alloc(32, 34));
+  write('@acme-dex/amm-client', 'package.json', JSON.stringify({ name: '@acme-dex/amm-client' }));
+  write(
+    '@acme-dex/amm-client',
+    'dist/index.d.ts',
+    `declare const ammClientProgramAddress: Address<"${typedProgram}">;
+declare function getSwapInstruction(input: string): string;
+`,
+  );
+  write('@acme-indexer/idl-client', 'package.json', JSON.stringify({ name: '@acme-indexer/idl-client' }));
+  write(
+    '@acme-indexer/idl-client',
+    'dist/program.idl.json',
+    JSON.stringify({ address: idlProgram, instructions: [{ name: 'create' }, { name: 'update' }] }),
+  );
+  write('legacy-amm', 'package.json', JSON.stringify({ name: 'legacy-amm' }));
+  write(
+    'legacy-amm',
+    'lib/programId.d.ts',
+    'declare const LEGACY_PROGRAM_ID: PublicKey;\ndeclare const LEGACY_AUTH: PublicKey;\n',
+  );
+  write(
+    'legacy-amm',
+    'lib/programId.js',
+    `var a=new PublicKey("${legacyProgram}"),b=new PublicKey("${authAccount}");
+`,
+  );
+  write(
+    'legacy-amm',
+    'lib/instruction.d.ts',
+    'declare function makeLegacySwapInstruction(programId: PublicKey): string;\n',
+  );
+  const linkedProgram = encodeBase58Test(Buffer.alloc(32, 35));
+  const linkedTarget = join(base, 'outside-packages', 'linked-amm');
+  mkdirSync(join(linkedTarget, 'dist'), { recursive: true });
+  writeFileSync(
+    join(linkedTarget, 'dist/index.d.ts'),
+    `declare const LINKED_PROGRAM_ADDRESS: Address<"${linkedProgram}">;\ndeclare function getLinkedInstruction(input: string): string;\n`,
+  );
+  symlinkSync(linkedTarget, join(base, 'node_modules', 'linked-amm'), 'dir');
+
+  let discoveryStdout = '';
+  const tool = await directMeasuredTool({
+    progress: { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() },
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [`${SYSTEM_PROGRAM}:0`]))),
+    run: async (command) => {
+      const { stdout } = await promisify(execFile)('/bin/sh', ['-c', command], {
+        cwd: base,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      discoveryStdout = stdout;
+      return sandboxResult(stdout);
+    },
+  });
+  await tool.execute('first', { transaction: 'AA==', family: 'system' });
+  assert.deepEqual(parseInstalledProgramClients(discoveryStdout), [
+    { name: '@acme-dex/amm-client', address: typedProgram, instructionCount: 1 },
+    { name: '@acme-indexer/idl-client', address: idlProgram, instructionCount: 2 },
+    { name: 'legacy-amm', address: legacyProgram, instructionCount: 1 },
+    { name: 'linked-amm', address: linkedProgram, instructionCount: 1 },
+  ]);
+  assert.equal(discoveryStdout.includes(authAccount), false, 'non-program auth accounts are not clients');
+});
+
+test('installed application clients surface their high-yield reference programs as untried opportunities', () => {
+  const board = createBenchmarkScoreboard();
+  coverAllNativePrograms(board);
+  board.installedClients = [
+    { name: '@meteora-ag/dlmm', address: 'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo', instructionCount: 1 },
+    { name: '@orca-so/whirlpools-client', address: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', instructionCount: 1 },
+    {
+      name: '@raydium-io/raydium-sdk-v2',
+      address: 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK',
+      instructionCount: 1,
+    },
+  ];
+  assert.equal(
+    untriedLine(benchmarkScoreboardText(board)),
+    'untried: high-yield Meteora DLMM (76), Orca Whirlpools (66), Raydium CLMM (34), Raydium Launchpad (25), Raydium AMM v4 (19)',
   );
 });
 
@@ -1045,9 +1138,7 @@ test('measured_submit_tx discovers installed clients once and lists untouched hi
   await tool.execute('third', { transaction: 'Ag==', family: 'system' });
   assert.equal(commands.length, 1);
   assert.match(commands[0]!, /^timeout 10s node -e /);
-  assert.match(commands[0]!, /node_modules\/@solana-program/);
-  assert.match(commands[0]!, /dist\/types\/generated\/programs/);
-  assert.match(commands[0]!, /dist\/types\/generated\/instructions/);
+  assert.match(commands[0]!, /function scanRoots/);
   assert.equal(
     untriedLine(first.content[0].text),
     'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)',

@@ -113,12 +113,124 @@ const MEMO_PROGRAM_IDS = new Set([
   'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
 ]);
 
-const INSTALLED_PROGRAM_CLIENT_DISCOVERY_COMMAND = `timeout 10s node -e 'const fs=require("fs"),path=require("path");const root="node_modules/@solana-program";const addressMatch=(text,name)=>{const wanted=name.replace(/-/g,"_").toUpperCase()+"_PROGRAM_ADDRESS";const matches=[];for(const match of text.matchAll(/export declare const ([A-Z0-9_]+)_PROGRAM_ADDRESS: Address<"([1-9A-HJ-NP-Za-km-z]{32,44})">/g))matches.push({constant:match[1]+"_PROGRAM_ADDRESS",address:match[2]});return (matches.find((match)=>match.constant===wanted) ?? (matches.length===1?matches[0]:undefined))?.address};try{for(const name of fs.readdirSync(root).sort()){try{const dir=path.join(root,name);if(!fs.statSync(dir).isDirectory())continue;const programsDir=path.join(dir,"dist/types/generated/programs");const text=fs.readdirSync(programsDir).filter((file)=>file.endsWith(".d.ts")&&file!=="index.d.ts").sort().map((file)=>fs.readFileSync(path.join(programsDir,file),"utf8")).join("");const address=addressMatch(text,name);if(!address)continue;const instructionsDir=path.join(dir,"dist/types/generated/instructions");let count=0;try{count=fs.readdirSync(instructionsDir).filter((file)=>file.endsWith(".d.ts")&&file!=="index.d.ts").length}catch{}console.log(name+" "+address+" "+count)}catch{}}}catch{}'`;
+const INSTALLED_PROGRAM_CLIENT_DISCOVERY_SCRIPT = String.raw`const fs=require('fs'),path=require('path');
+const root='node_modules';
+const addr='[1-9A-HJ-NP-Za-km-z]{32,44}';
+const addrOnly=new RegExp('^'+addr+'$');
+const directType=new RegExp('(?:export\\s+)?declare\\s+const\\s+[A-Za-z0-9_$]*(?:PROGRAM_ADDRESS|PROGRAM_ID|PROGRAM)[A-Za-z0-9_$]*[^;\\n]{0,180}?Address<["\'\`]('+addr+')["\'\`]>','gi');
+const runtimeProgram=new RegExp('(?:var|let|const)\\s+[A-Za-z0-9_$]*PROGRAM[A-Za-z0-9_$]*\\s*=\\s*(?:[A-Za-z0-9_$.]+\\()?\\s*["\'\`]('+addr+')["\'\`]\\s*\\)?','gi');
+const idlAddress=new RegExp('["\']address["\']\\s*:\\s*["\'\`]('+addr+')["\'\`]','g');
+const publicKey=new RegExp('new\\s+(?:[A-Za-z0-9_$]+\\.)*PublicKey\\(\\s*["\'\`]('+addr+')["\'\`]\\s*\\)','g');
+const maxFileBytes=1500000;
+function isAddress(x){return addrOnly.test(x)}
+function scanRoots(){
+ const out=[];
+ if(!fs.existsSync(root))return out;
+ for(const ent of fs.readdirSync(root,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+  if(!isDirectoryEntry(path.join(root,ent.name),ent)||ent.name==='.bin')continue;
+  if(ent.name.startsWith('@')){
+   const scope=path.join(root,ent.name);
+   for(const child of fs.readdirSync(scope,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name)))
+    if(isDirectoryEntry(path.join(scope,child.name),child))out.push({name:ent.name+'/'+child.name,dir:path.join(scope,child.name)});
+  }else out.push({name:ent.name,dir:path.join(root,ent.name)});
+ }
+ return out;
+}
+function walk(dir,files,depth=0){
+ if(depth>8||files.length>700)return;
+ let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true})}catch{return}
+ for(const ent of entries){
+  const p=path.join(dir,ent.name);
+  if(isDirectoryEntry(p,ent)){
+   if(ent.name!=='node_modules'&&!ent.name.startsWith('.git'))walk(p,files,depth+1);
+  }else if(/\.(?:d\.ts|json|js|mjs|cjs)$/.test(ent.name)&&!ent.name.endsWith('.map'))files.push(p);
+ }
+}
+function readText(file){
+ try{const st=fs.statSync(file);if(st.size>maxFileBytes)return '';return fs.readFileSync(file,'utf8')}catch{return ''}
+}
+function isDirectoryEntry(file,ent){
+ if(ent.isDirectory())return true;
+ if(!ent.isSymbolicLink())return false;
+ try{return fs.statSync(file).isDirectory()}catch{return false}
+}
+function add(map,pkg,address,count,source){
+ if(!isAddress(address))return;
+ const key=pkg+" "+address;
+ const old=map.get(key);
+ map.set(key,{name:pkg,address,instructionCount:Math.max(old?.instructionCount??0,count),source:Math.max(old?.source??0,source)});
+}
+const results=new Map();
+for(const pkg of scanRoots()){
+ const files=[];walk(pkg.dir,files);
+ let packageInstructionCount=0;
+ const found=new Map();
+ const put=(address,count,source)=>{if(isAddress(address)){const k=address;const old=found.get(k);found.set(k,{instructionCount:Math.max(old?.instructionCount??0,count),source:Math.max(old?.source??0,source)})}};
+ const builderNames=new Set();
+ const declaredPublicKeys=new Map();
+ const runtimePublicKeys=new Map();
+ for(const file of files){
+  const text=readText(file);if(!text)continue;
+  const rel=path.relative(pkg.dir,file).replace(/\\/g,'/');
+  if(/\.json$/.test(file)&&(/idl/i.test(file)||text.slice(0,4000).includes('"instructions"'))){
+   try{
+    const idl=JSON.parse(text);
+    if(isAddress(idl?.address)&&Array.isArray(idl?.instructions))put(idl.address,idl.instructions.length,5);
+   }catch{}
+  }
+  let m;
+  directType.lastIndex=0;while((m=directType.exec(text)))put(m[1],0,5);
+  runtimeProgram.lastIndex=0;while((m=runtimeProgram.exec(text)))put(m[1],0,4);
+  idlAddress.lastIndex=0;const idlMatch=idlAddress.exec(text.slice(0,20000));
+  if(idlMatch&&/["']instructions["']\s*:/.test(text.slice(0,30000))){
+   const discriminators=(text.match(/["']discriminator["']\s*:\s*\[/g)||[]).length;
+   put(idlMatch[1],discriminators,5);
+  }
+  if(/\.d\.ts$/.test(file)){
+   const names=[...text.matchAll(/declare\s+const\s+([A-Za-z0-9_$]+)\s*:\s*PublicKey/g)].map(x=>x[1]);
+   if(names.length)declaredPublicKeys.set(path.basename(file).replace(/\.d\.ts$/,''),names);
+  }else if(/\.(?:js|mjs|cjs)$/.test(file)){
+   const values=[...text.matchAll(publicKey)].map(x=>x[1]);
+   if(values.length)runtimePublicKeys.set(path.basename(file).replace(/\.(?:js|mjs|cjs)$/,''),values);
+  }
+  if(/generated\/instructions\/[^/]+\.d\.ts$/.test(rel)&&!rel.endsWith('/index.d.ts'))packageInstructionCount++;
+  if(/\.d\.ts$/.test(file)){
+   for(const b of text.matchAll(/(?:declare\s+function|static)\s+([A-Za-z0-9_$]*(?:Instruction|Instructions))\s*\(/g))builderNames.add(b[1]);
+   for(const b of text.matchAll(/declare\s+function\s+((?:get|make|create)[A-Za-z0-9_$]*(?:Instruction|InstructionAsync|Instructions))\s*\(/g))builderNames.add(b[1]);
+   const enumMatch=text.match(/declare\s+enum\s+\w*Instruction\s*\{([\s\S]*?)\n\}/);
+   if(enumMatch)packageInstructionCount=Math.max(packageInstructionCount,(enumMatch[1].match(/=/g)||[]).length);
+  }
+ }
+ for(const [base,names] of declaredPublicKeys){
+  const values=runtimePublicKeys.get(base)??[];
+  if(values.length<names.length)continue;
+  names.forEach((name,index)=>{
+   if(/^DEV(?:NET)?_/i.test(name)||/(?:^|_)(?:AUTH|FEE|CONFIG|PLATFORM|MODEL|ROUTER|UTIL|ADMIN|PUBKEY)(?:_|$)/i.test(name))return;
+   if(!/(?:PROGRAM|PROGRAM_ID|PROGRAM_ADDRESS|AMM|CLMM|CPMM)/i.test(name))return;
+   put(values[index],0,4);
+  });
+ }
+ const generatedCount=packageInstructionCount;
+ const builderCount=builderNames.size;
+ for(const [address,entry] of found){
+  const count=Math.max(entry.instructionCount,generatedCount,builderCount);
+  if(entry.source>=2)add(results,pkg.name,address,count,entry.source);
+ }
+}
+for(const x of [...results.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.address.localeCompare(b.address)))console.log(x.name+" "+x.address+" "+x.instructionCount);
+`;
+
+const shellQuote = (text: string) => `'${text.replace(/'/g, `'"'"'`)}'`;
+
+const INSTALLED_PROGRAM_CLIENT_DISCOVERY_COMMAND = `timeout 10s node -e ${shellQuote(
+  INSTALLED_PROGRAM_CLIENT_DISCOVERY_SCRIPT,
+)}`;
 
 export function parseInstalledProgramClients(output: string): InstalledProgramClient[] {
   const clients: InstalledProgramClient[] = [];
   for (const line of output.split(/\r?\n/)) {
-    const match = /^([a-z0-9][a-z0-9._-]{0,63}) ([1-9A-HJ-NP-Za-km-z]{32,44}) ([0-9]+)$/.exec(line);
+    const match =
+      /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]{0,63}) ([1-9A-HJ-NP-Za-km-z]{32,44}) ([0-9]+)$/.exec(line);
     if (!match) continue;
     const instructionCount = Number(match[3]);
     if (!Number.isSafeInteger(instructionCount)) continue;
@@ -499,10 +611,9 @@ function touchedPrograms(scoreboard: BenchmarkScoreboard): Set<string> {
 
 function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportunity[] {
   const programs = touchedPrograms(scoreboard);
-  const installedPackages = new Set(
-    (scoreboard.installedClients ?? []).map((client) => `@solana-program/${client.name}`),
-  );
+  const installedPackages = new Set((scoreboard.installedClients ?? []).map((client) => client.name));
   const recipePrograms = new Set(programReferenceRecipes().recipes.flatMap((recipe) => recipe.programs));
+  const referencedClientPackages = new Set(programReference().programs.flatMap((program) => program.clients ?? []));
   // A program with a bundled tested recipe, an installed client, or no listed external client is buildable here.
   const buildable = (programId: string, clients: readonly string[] | undefined) =>
     recipePrograms.has(programId) ||
@@ -511,23 +622,25 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
     clients.some((client) => installedPackages.has(client));
   return [
     ...programReference()
-      .programs.filter(
-        (program) =>
-          program.category === 'native' &&
-          !MEMO_PROGRAM_IDS.has(program.id) &&
-          !programs.has(program.id) &&
-          buildable(program.id, program.clients),
-      )
+      .programs.filter((program) => {
+        if (MEMO_PROGRAM_IDS.has(program.id) || programs.has(program.id)) return false;
+        if (program.category === 'native') return buildable(program.id, program.clients);
+        if (program.category !== 'application') return false;
+        const installed =
+          installedPackages.size > 0 && (program.clients ?? []).some((client) => installedPackages.has(client));
+        return recipePrograms.has(program.id) || installed;
+      })
       .map((program) => ({
         name: program.name,
         program: program.id,
         instructionCount: referenceListedInstructionCount(program),
-        installedClient: (scoreboard.installedClients ?? []).some((client) => client.address === program.id),
+        installedClient: (program.clients ?? []).some((client) => installedPackages.has(client)),
       })),
     ...(scoreboard.installedClients ?? [])
       .filter(
         (client) =>
           client.name !== 'memo' &&
+          !referencedClientPackages.has(client.name) &&
           !MEMO_PROGRAM_IDS.has(client.address) &&
           !isReferencedProgramId(client.address) &&
           !programs.has(client.address),
