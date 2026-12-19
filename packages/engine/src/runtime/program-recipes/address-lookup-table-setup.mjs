@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {
   Transaction,
   PublicKey,
+  Keypair,
   AddressLookupTableProgram,
   SystemProgram,
   ComputeBudgetProgram,
@@ -19,9 +20,10 @@ const rpc = async (method, params = []) => {
   if (j.error) throw new Error(j.error.message);
   return j.result;
 };
-async function finish(tx, name) {
+async function finish(tx, signers, name) {
   tx.feePayer = wallet;
   tx.recentBlockhash = (await rpc('getLatestBlockhash', [{ commitment: 'processed' }])).value.blockhash;
+  if (signers.length) tx.partialSign(...signers);
   fs.mkdirSync('out', { recursive: true });
   fs.writeFileSync(
     `out/${name}.b64`,
@@ -47,24 +49,25 @@ fs.writeFileSync('state/address-lookup-table.json', JSON.stringify({ recentSlot 
     }),
   );
   tx.add(AddressLookupTableProgram.deactivateLookupTable({ authority: wallet, lookupTable: table }));
-  await finish(tx, '410-alt-create-extend-deactivate');
+  await finish(tx, [], '410-alt-create-extend-deactivate');
 }
 {
+  const freezeAuth = Keypair.generate();
   const tx = new Transaction();
   const [create, table] = AddressLookupTableProgram.createLookupTable({
-    authority: wallet,
+    authority: freezeAuth.publicKey,
     payer: wallet,
-    recentSlot: recentSlot + 1,
+    recentSlot,
   });
   tx.add(create);
   tx.add(
     AddressLookupTableProgram.extendLookupTable({
-      authority: wallet,
+      authority: freezeAuth.publicKey,
       payer: wallet,
       lookupTable: table,
       addresses: seedAddresses,
     }),
   );
-  tx.add(AddressLookupTableProgram.freezeLookupTable({ authority: wallet, lookupTable: table }));
-  await finish(tx, '420-alt-freeze');
+  tx.add(AddressLookupTableProgram.freezeLookupTable({ authority: freezeAuth.publicKey, lookupTable: table }));
+  await finish(tx, [freezeAuth], '420-alt-freeze');
 }

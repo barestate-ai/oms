@@ -35,7 +35,9 @@
         ],
         "token-2022-mint-extensions.mjs": [
           "out/310-token-2022-extensions-core.b64",
-          "out/320-token-2022-extensions-isolated-a.b64"
+          "out/320-token-2022-extensions-isolated-a.b64",
+          "out/325-token-2022-extensions-confidential.b64",
+          "out/330-token-2022-metadata-groups.b64"
         ]
       }
     },
@@ -88,6 +90,47 @@
       "files": ["associated-token.mjs"],
       "emits": {
         "associated-token.mjs": ["out/710-ata-create-recover.b64"]
+      }
+    },
+    {
+      "name": "native-core-loaders-config-precompiles",
+      "programs": [
+        "BPFLoaderUpgradeab1e11111111111111111111111",
+        "Config1111111111111111111111111111111111111",
+        "Ed25519SigVerify111111111111111111111111111",
+        "KeccakSecp256k11111111111111111111111111111"
+      ],
+      "files": ["native-core.mjs"],
+      "emits": {
+        "native-core.mjs": ["out/750-native-core.b64"]
+      }
+    },
+    {
+      "name": "spl-name-service-lifecycle",
+      "programs": ["namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX"],
+      "files": ["spl-name-service.mjs"],
+      "emits": {
+        "spl-name-service.mjs": ["out/760-spl-name-service.b64"]
+      }
+    },
+    {
+      "name": "spl-governance-lifecycle",
+      "programs": ["GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw"],
+      "files": ["spl-governance.mjs"],
+      "emits": {
+        "spl-governance.mjs": [
+          "out/770-gov-realm-setup.b64",
+          "out/771-gov-proposal-lifecycle.b64",
+          "out/772-gov-cancel-withdraw.b64"
+        ]
+      }
+    },
+    {
+      "name": "spl-stake-pool-lifecycle",
+      "programs": ["SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy"],
+      "files": ["spl-stake-pool.mjs"],
+      "emits": {
+        "spl-stake-pool.mjs": ["out/780-stake-pool-create.b64", "out/781-stake-pool-ops.b64"]
       }
     }
   ]

@@ -607,12 +607,19 @@ test('tested core-program lifecycle recipes are discoverable and carry the bench
     ['Stake', ['vote-stake.mjs']],
     ['SPL Record', ['spl-record.mjs']],
     ['Associated Token Account', ['associated-token.mjs']],
+    ['BPF Loader Upgradeable', ['native-core.mjs']],
+    ['Config', ['native-core.mjs']],
+    ['Ed25519 Precompile', ['native-core.mjs']],
+    ['Secp256k1 Precompile', ['native-core.mjs']],
+    ['Name Service', ['spl-name-service.mjs']],
+    ['Governance', ['spl-governance.mjs']],
+    ['Stake Pool', ['spl-stake-pool.mjs']],
   ];
   for (const [name, files] of expected) {
     assert.match(lookupProgramReference(name), /Tested build scripts: available; ask for instruction "recipes"/, name);
     const text = lookupProgramReference(name, 'recipes');
     assert.match(text, /read WALLET\.json, leave the wallet signature empty for the harness/, name);
-    assert.doesNotMatch(text, /\[truncated\]/, name);
+    assert.doesNotMatch(text, /truncated/i, name);
     for (const file of files) assert.ok(text.includes(`----- ${file} -----`), `${name}: ${file}`);
   }
   const splRecord = lookupProgramReference('SPL Record', 'write');

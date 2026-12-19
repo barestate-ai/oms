@@ -65,7 +65,7 @@ const vote = Keypair.generate();
       fromPubkey: wallet,
       votePubkey: vote.publicKey,
       lamports: 50_000_000,
-      voteInit: new VoteInit(wallet, wallet, wallet, 0),
+      voteInit: new VoteInit(wallet, wallet, wallet, 1),
     }).instructions,
   );
   tx.add(
@@ -91,11 +91,63 @@ const vote = Keypair.generate();
       nodePubkey: wallet,
     }).instructions,
   );
+  // Decreasing commission (1 -> 0) succeeds in any half of an epoch; increasing fails in the second half.
   tx.add(
     ix(
       VoteProgram.programId,
       [meta(vote.publicKey, false, true), meta(wallet, true, false)],
-      Buffer.concat([u32(5), Buffer.from([1])]),
+      Buffer.concat([u32(5), Buffer.from([0])]),
+    ),
+  );
+  // authorize_checked (7): [vote(w), clock, currentAuth(s), newAuth(s)]
+  tx.add(
+    ix(
+      VoteProgram.programId,
+      [meta(vote.publicKey, false, true), meta(SYSVAR_CLOCK_PUBKEY), meta(wallet, true), meta(wallet, true)],
+      Buffer.concat([u32(7), u32(0)]),
+    ),
+  );
+  // authorize_with_seed (10) + authorize_checked_with_seed (11) use Withdrawer (1), which can change multiple times per epoch.
+  const voteSeed = 'vote-auth';
+  const voteSeedAuth = await PublicKey.createWithSeed(wallet, voteSeed, SystemProgram.programId);
+  const voteSeedBytes = Buffer.from(voteSeed);
+  const voteSeedLen = Buffer.alloc(8);
+  voteSeedLen.writeBigUInt64LE(BigInt(voteSeedBytes.length));
+  tx.add(
+    ...VoteProgram.authorize({
+      votePubkey: vote.publicKey,
+      authorizedPubkey: wallet,
+      newAuthorizedPubkey: voteSeedAuth,
+      voteAuthorizationType: VoteAuthorizationLayout.Withdrawer,
+    }).instructions,
+  );
+  tx.add(
+    ix(
+      VoteProgram.programId,
+      [meta(vote.publicKey, false, true), meta(SYSVAR_CLOCK_PUBKEY), meta(wallet, true)],
+      Buffer.concat([
+        u32(10),
+        u32(1),
+        SystemProgram.programId.toBuffer(),
+        voteSeedLen,
+        voteSeedBytes,
+        wallet.toBuffer(),
+      ]),
+    ),
+  );
+  tx.add(
+    ...VoteProgram.authorize({
+      votePubkey: vote.publicKey,
+      authorizedPubkey: wallet,
+      newAuthorizedPubkey: voteSeedAuth,
+      voteAuthorizationType: VoteAuthorizationLayout.Withdrawer,
+    }).instructions,
+  );
+  tx.add(
+    ix(
+      VoteProgram.programId,
+      [meta(vote.publicKey, false, true), meta(SYSVAR_CLOCK_PUBKEY), meta(wallet, true), meta(wallet, true)],
+      Buffer.concat([u32(11), u32(1), SystemProgram.programId.toBuffer(), voteSeedLen, voteSeedBytes]),
     ),
   );
   await finish(tx, [vote], '510-vote-lifecycle');
@@ -207,5 +259,26 @@ const vote = Keypair.generate();
       Buffer.concat([u32(10), u32(0)]),
     ),
   );
+  // authorizeCheckedWithSeed (11): re-authorize seeded stake's Withdrawer authority using seed
+  const seedBytes = Buffer.from(seed);
+  const seedLen = Buffer.alloc(8);
+  seedLen.writeBigUInt64LE(BigInt(seedBytes.length));
+  tx.add(
+    ix(
+      StakeProgram.programId,
+      [meta(seeded.publicKey, false, true), meta(wallet, true), meta(SYSVAR_CLOCK_PUBKEY), meta(wallet, true)],
+      Buffer.concat([u32(11), u32(1), seedLen, seedBytes, SystemProgram.programId.toBuffer()]),
+    ),
+  );
+  // setLockupChecked (12): [stake(w), custodian(s)] with None timestamp, None epoch
+  tx.add(
+    ix(
+      StakeProgram.programId,
+      [meta(checked.publicKey, false, true), meta(wallet, true)],
+      Buffer.from('0c0000000000', 'hex'),
+    ),
+  );
+  // getMinimumDelegation (13): accountless
+  tx.add(ix(StakeProgram.programId, [], u32(13)));
   await finish(tx, [seeded, checked], '540-stake-checked-seed');
 }
