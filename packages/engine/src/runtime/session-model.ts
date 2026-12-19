@@ -9,7 +9,7 @@ import {
   type ExtensionFactory,
   type SettingsManager,
 } from '@earendil-works/pi-coding-agent';
-import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { AgentTurnDecision, StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { assertPrivate, isMissing } from '../workspace/storage.ts';
 import { registerOmsCatalog, registerOmsManagedAuth } from './catalog.ts';
@@ -30,7 +30,7 @@ import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionHooks } from './session-hooks.ts';
 import type { SessionLifecycle } from './session-lifecycle.ts';
 import type { SessionTools } from './session-tools.ts';
-import type { CommonSessionOptions } from './session-types.ts';
+import type { BenchmarkProgressState, CommonSessionOptions } from './session-types.ts';
 import { createHarnessSettings } from './settings-controls.ts';
 import { RAW_OUTPUT_TOOL } from './solana-diagnosis.ts';
 import { withToolExecutionModes } from './tool-execution.ts';
@@ -88,6 +88,26 @@ function validateManagedShellModel(model: Parameters<typeof isClaudeCodeModel>[0
       'Managed inference requires a priced API control model; subscription-native Claude Code, Devin Local, and Codex selections are unsupported',
     );
   }
+}
+
+type FinishTurn = NonNullable<AgentSession['agent']['finishTurn']>;
+
+/**
+ * The pi turn boundary is the one place every agentic continuation passes through, including mixed tool batches.
+ * Once the measured benchmark budget is spent, end the run there instead of admitting another provider request.
+ */
+export function withBenchmarkSubmissionCap(
+  finishTurn: FinishTurn | undefined,
+  benchmarkProgress: BenchmarkProgressState | undefined,
+): FinishTurn | undefined {
+  if (!benchmarkProgress) return finishTurn;
+  return async (turn, signal): Promise<AgentTurnDecision | undefined> => {
+    const decision = (await finishTurn?.(turn, signal)) as AgentTurnDecision | undefined;
+    if (typeof benchmarkProgress.submissionsLeft === 'number' && benchmarkProgress.submissionsLeft <= 0) {
+      return { action: 'end' };
+    }
+    return decision;
+  };
 }
 
 type ModelUsageCredential = () => { origin: string; token: string } | undefined;
@@ -241,6 +261,9 @@ export async function createSessionModel(
     ],
   });
   const { session } = created;
+  if (options.cappedWorkRules === 'benchmark') {
+    session.agent.finishTurn = withBenchmarkSubmissionCap(session.agent.finishTurn, options.benchmarkProgress);
+  }
   if (session.model?.provider === CLAUDE_CODE_PROVIDER) {
     const configured = claudeCodeEffort();
     const saved = settingsManager.getModelThinkingLevel(session.model.provider, session.model.id);

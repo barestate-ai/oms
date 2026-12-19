@@ -27,7 +27,7 @@ import {
   VALIDATE_TRANSACTION_WIRE_SCRIPT,
   createSessionHooks,
 } from '../src/runtime/session-hooks.ts';
-import { sessionToolNames } from '../src/runtime/session-model.ts';
+import { sessionToolNames, withBenchmarkSubmissionCap } from '../src/runtime/session-model.ts';
 import type { RuntimeEnvironment } from '../src/runtime/session-environment.ts';
 import type { SessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import type { SessionTools } from '../src/runtime/session-tools.ts';
@@ -2078,4 +2078,19 @@ test('measured_submit_tx terminates the agent turn when the measured submission 
   assert.equal(replyJson(second.content[0].text).reason, 'benchmark-submission-cap');
   assert.equal(replyJson(second.content[0].text).budgetConsumed, false);
   assert.equal(submitCalls, 1, 'no unmeasured submit after the scoring budget is spent');
+});
+
+test('the benchmark finish-turn boundary ends mixed tool batches when submissions are exhausted', async () => {
+  const progress: BenchmarkProgressState = { submissionsLeft: 1, secondsLeft: 1800, budgetReadMs: Date.now() };
+  let baseCalls = 0;
+  const finishTurn = withBenchmarkSubmissionCap(async () => {
+    baseCalls += 1;
+    return { action: 'continue' as const };
+  }, progress);
+  assert.ok(finishTurn);
+  const turn = {} as never;
+  assert.equal((await finishTurn(turn))?.action, 'continue');
+  progress.submissionsLeft = 0;
+  assert.equal((await finishTurn(turn))?.action, 'end');
+  assert.equal(baseCalls, 2, 'the pi boundary still runs before the cap decision');
 });
