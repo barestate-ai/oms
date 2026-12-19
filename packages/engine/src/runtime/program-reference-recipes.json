@@ -139,7 +139,10 @@
       "files": ["orca-whirlpool-setup.mjs", "orca-whirlpool-close.mjs"],
       "emits": {
         "orca-whirlpool-setup.mjs": ["out/790-orca-whirlpool-swap.b64", "out/791-orca-whirlpool-position.b64"],
-        "orca-whirlpool-close.mjs": ["out/792-orca-whirlpool-remove-liquidity.b64", "out/793-orca-whirlpool-close-position.b64"]
+        "orca-whirlpool-close.mjs": [
+          "out/792-orca-whirlpool-remove-liquidity.b64",
+          "out/793-orca-whirlpool-close-position.b64"
+        ]
       }
     },
     {
@@ -156,7 +159,7 @@
       "programs": ["CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"],
       "files": ["raydium-cpmm-swaps.mjs"],
       "emits": {
-        "raydium-cpmm-swaps.mjs": ["out/810-raydium-cpmm-swap-base-input.b64", "out/811-raydium-cpmm-swap-base-output.b64"]
+        "raydium-cpmm-swaps.mjs": ["out/810-raydium-cpmm-swaps.b64"]
       }
     }
   ]

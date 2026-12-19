@@ -50,11 +50,25 @@ function recipeText(recipe: ProgramReferenceRecipeData['recipes'][number]): stri
     .join('\n\n');
 }
 
+function recipeProgramsList(query?: string): string {
+  const withRecipes = programReference().programs.filter((program) => recipesForProgram(program.id).length > 0);
+  const ordered = query
+    ? rank(query, withRecipes, (program) => [program.name]).map((entry) => entry.item)
+    : withRecipes;
+  return ordered.map((program) => program.name).join(', ');
+}
+
+function programDeploymentContext(program: ReferenceProgram): string {
+  return `${program.purpose}${program.deploymentNote ? `\nDeployment: ${program.deploymentNote}` : ''}`;
+}
+
 function recipesAnswer(program: ReferenceProgram): string {
   const recipes = recipesForProgram(program.id);
-  if (!recipes.length) return `${program.name} has no tested build recipe in the bundled reference.`;
+  if (!recipes.length) {
+    return `${program.name} (${program.id}) has no tested build recipe in the bundled reference.\n${programDeploymentContext(program)}\nPrograms with tested recipes: ${recipeProgramsList(program.name)}.`;
+  }
   return cap(
-    `Tested build scripts for ${program.name}. Save each file into the workspace exactly as shown, inspect it, then run it with node in the workspace. The scripts read WALLET.json, leave the wallet signature empty for the harness, sign only script-generated accounts locally, and write base64 transactions under out/. Pass the builder command as measured_submit_tx buildCommand and the emitted files as transactionFiles in dependency order; when a header says a transaction is time-dependent, submit it in a later measured call.\n\n${recipes.map(recipeText).join('\n\n')}`,
+    `Tested build scripts for ${program.name}.\n${programDeploymentContext(program)}\nVerified starting points: run unchanged when yield/submission fits your budget, or pack into denser transactions and sibling deployments. Scripts read WALLET.json, leave the wallet signature empty for the harness, sign script-generated accounts locally, and write out/*.b64 for measured_submit_tx.\n\n${recipes.map(recipeText).join('\n\n')}`,
   );
 }
 
@@ -503,15 +517,29 @@ export function createProgramReferenceExtension(
       async execute(_id, params) {
         if (writeRecipes && params.write !== false && params.instruction?.trim().toLowerCase() === 'recipes') {
           const match = recipeMatch(params.program);
-          if (!match) throw new Error(`No tested build recipe matches "${params.program}"`);
+          if (!match) {
+            const best = findProgram(params.program)[0];
+            const context = best && best.score >= CLOSE ? `\n${programDeploymentContext(best.item)}` : '';
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `No tested build recipe matches "${params.program}".${context}\nPrograms with tested recipes: ${recipeProgramsList(params.program)}.`,
+                },
+              ],
+              details: undefined,
+            };
+          }
           await writeRecipes(match.files);
           return {
             content: [
               {
                 type: 'text',
-                text: `Wrote tested ${match.program.name} build recipe files: ${match.files.map((file) => file.name).join(', ')}. They are tested scripts; do not copy or modify them. Run each builder with node in the workspace, passing it as measured_submit_tx buildCommand and the listed output files as transactionFiles in dependency order:
+                text: `Wrote tested ${match.program.name} (${match.program.id}) build recipe files: ${match.files.map((file) => file.name).join(', ')}.
+${programDeploymentContext(match.program)}
+Builders and emitted files:
 ${recipeBuildLines(match.program).join('\n')}
-Run every listed builder once before hand-writing more. For another program family, request that family's own recipes instead of adapting these files. Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
+These are verified starting points. Run a builder unchanged when its expected new pairs per submission fits your budget, or combine its instructions into denser packed transactions and parameterize it for sibling deployments of the same program. Avoid spending a capped submission on a 1–5 pair standalone recipe when you can pack those instructions together or spend the slot on a denser (~15–20+ pairs/tx) transaction or sibling deployment. Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
               },
             ],
             details: undefined,
@@ -526,7 +554,7 @@ Run every listed builder once before hand-writing more. For another program fami
           content: [
             {
               type: 'text',
-              text: `${recipe ? `Tested build recipes are available for ${recipe.program.name}. Before writing or adapting builder code manually, call program_reference with instruction "recipes" for that program, then run every written builder unchanged.\n\n` : ''}${text}`,
+              text: `${recipe ? `Tested build recipes are available for ${recipe.program.name} via program_reference with instruction "recipes". Use them as verified starting points: run directly when their per-submission yield fits your budget, or pack their instructions into denser transactions and sibling deployments.\n\n` : ''}${text}`,
             },
           ],
           details: undefined,

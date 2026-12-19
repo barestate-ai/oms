@@ -645,14 +645,25 @@ test('recipe lookup materializes exact tested files by default without copying t
   assert.equal(written.length, 1);
   assert.equal(written[0]!.name, 'spl-record.mjs');
   assert.match(written[0]!.content, /recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5/);
-  assert.match(result.content[0]!.text, /Wrote tested SPL Record build recipe files: spl-record\.mjs/);
+  assert.match(
+    result.content[0]!.text,
+    /Wrote tested SPL Record \(recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5\) build recipe files: spl-record\.mjs/,
+  );
   assert.match(result.content[0]!.text, /node spl-record\.mjs -> out\/610-record-lifecycle\.b64/);
-  assert.match(result.content[0]!.text, /Run every listed builder once before hand-writing more/);
-  assert.match(result.content[0]!.text, /another program family, request that family's own recipes/);
+  assert.match(result.content[0]!.text, /verified starting points/i);
+  assert.match(result.content[0]!.text, /sibling deployments/i);
   assert.doesNotMatch(result.content[0]!.text, /writeBatch|u8/);
 
+  const gov = await tools[0]!.execute('call', { program: 'Governance', instruction: 'recipes' });
+  assert.match(gov.content[0]!.text, /public Realms registry/);
+  assert.match(gov.content[0]!.text, /deployments run different versions/);
+
+  const miss = await tools[0]!.execute('call', { program: 'raydium clmm', instruction: 'recipes' });
+  assert.match(miss.content[0]!.text, /No tested build recipe matches "raydium clmm"/);
+  assert.match(miss.content[0]!.text, /Programs with tested recipes:.*Raydium CPMM/);
+
   const source = await tools[0]!.execute('call', { program: 'SPL Record', instruction: 'recipes', write: false });
-  assert.equal(written.length, 1);
+  assert.equal(written.length, 2);
   assert.match(source.content[0]!.text, /----- spl-record\.mjs -----/);
 });
 
@@ -667,7 +678,7 @@ test('benchmark recipe-capable reference lookups point back to write recipes bef
   const result = await tools[0]!.execute('call', { program: 'SPL Token', instruction: '*' });
   assert.match(
     result.content[0]!.text,
-    /^Tested build recipes are available for SPL Token\. Before writing or adapting builder code manually, call program_reference with instruction "recipes"/,
+    /^Tested build recipes are available for SPL Token via program_reference with instruction "recipes"/,
   );
-  assert.match(result.content[0]!.text, /run every written builder unchanged/);
+  assert.match(result.content[0]!.text, /pack their instructions into denser transactions/);
 });

@@ -1,4 +1,4 @@
-// Tested DeFi lifecycle recipe. Run `node raydium-cpmm-swaps.mjs`, then submit the emitted base-input and exact-output CPMM swaps in order.
+// Tested DeFi lifecycle recipe. Run `node raydium-cpmm-swaps.mjs`, then submit the emitted single packed base-input + exact-output CPMM swap transaction.
 // Bench contract: WALLET.json supplies the fee-payer public key, the wallet signature is left empty for the environment, and script-generated accounts are signed here.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -49,11 +49,6 @@ const inputQuote = Raydium.CurveCalculator.swapBaseInput(
   config.fundFeeRate,
   creatorFeeOnInput,
 );
-{
-  const built = await swapBaseInput(inputAmount, inputQuote.outputAmount.mul(new BN(80)).div(new BN(100)));
-  await finish(built.tx, [built.signer], '810-raydium-cpmm-swap-base-input');
-}
-
 const desiredOutput = new BN(1_000);
 const outputQuote = Raydium.CurveCalculator.swapBaseOutput(
   desiredOutput,
@@ -66,64 +61,50 @@ const outputQuote = Raydium.CurveCalculator.swapBaseOutput(
   creatorFeeOnInput,
 );
 const maxOutputInput = outputQuote.inputAmount.mul(new BN(130)).div(new BN(100));
-{
-  const built = await swapBaseOutput(desiredOutput, maxOutputInput);
-  await finish(built.tx, [built.signer], '811-raydium-cpmm-swap-base-output');
-}
+const totalWrapped = inputAmount.add(maxOutputInput);
 
-async function swapBaseInput(amountIn, minAmountOut) {
-  const wrapped = await wrappedSolAccount(amountIn);
-  const tx = new Transaction().add(
-    ...wrapped.instructions,
-    Raydium.makeSwapCpmmBaseInInstruction(
-      Raydium.CREATE_CPMM_POOL_PROGRAM,
-      wallet,
-      authority,
-      pool.configId,
-      poolId,
-      wrapped.account,
-      usdcAta,
-      pool.vaultA,
-      pool.vaultB,
-      TOKEN_PROGRAM_ID,
-      TOKEN_PROGRAM_ID,
-      NATIVE_MINT,
-      usdc,
-      pool.observationId,
-      amountIn,
-      minAmountOut,
-    ),
-    createCloseAccountInstruction(wrapped.account, wallet, wallet, [], TOKEN_PROGRAM_ID),
-  );
-  return { tx, signer: wrapped.signer };
-}
-
-async function swapBaseOutput(amountOut, maxInput) {
-  const wrapped = await wrappedSolAccount(maxInput);
-  const tx = new Transaction().add(
-    ...wrapped.instructions,
-    Raydium.makeSwapCpmmBaseOutInstruction(
-      Raydium.CREATE_CPMM_POOL_PROGRAM,
-      wallet,
-      authority,
-      pool.configId,
-      poolId,
-      wrapped.account,
-      usdcAta,
-      pool.vaultA,
-      pool.vaultB,
-      TOKEN_PROGRAM_ID,
-      TOKEN_PROGRAM_ID,
-      NATIVE_MINT,
-      usdc,
-      pool.observationId,
-      maxInput,
-      amountOut,
-    ),
-    createCloseAccountInstruction(wrapped.account, wallet, wallet, [], TOKEN_PROGRAM_ID),
-  );
-  return { tx, signer: wrapped.signer };
-}
+const wrapped = await wrappedSolAccount(totalWrapped);
+const tx = new Transaction().add(
+  ...wrapped.instructions,
+  Raydium.makeSwapCpmmBaseInInstruction(
+    Raydium.CREATE_CPMM_POOL_PROGRAM,
+    wallet,
+    authority,
+    pool.configId,
+    poolId,
+    wrapped.account,
+    usdcAta,
+    pool.vaultA,
+    pool.vaultB,
+    TOKEN_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
+    NATIVE_MINT,
+    usdc,
+    pool.observationId,
+    inputAmount,
+    inputQuote.outputAmount.mul(new BN(80)).div(new BN(100)),
+  ),
+  Raydium.makeSwapCpmmBaseOutInstruction(
+    Raydium.CREATE_CPMM_POOL_PROGRAM,
+    wallet,
+    authority,
+    pool.configId,
+    poolId,
+    wrapped.account,
+    usdcAta,
+    pool.vaultA,
+    pool.vaultB,
+    TOKEN_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
+    NATIVE_MINT,
+    usdc,
+    pool.observationId,
+    maxOutputInput,
+    desiredOutput,
+  ),
+  createCloseAccountInstruction(wrapped.account, wallet, wallet, [], TOKEN_PROGRAM_ID),
+);
+await finish(tx, [wrapped.signer], '810-raydium-cpmm-swaps');
 
 async function wrappedSolAccount(amount) {
   const account = Keypair.generate();

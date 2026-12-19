@@ -1,4 +1,4 @@
-// Tested core-program lifecycle recipe. Usage: save this file, run `node spl-governance.mjs`, then submit the emitted out/*.b64 files with measured_submit_tx (use buildCommand for the run and transactionFiles in dependency order).
+// Tested core-program lifecycle recipe. Usage: `node spl-governance.mjs [programId] [outPrefix]` (defaults to canonical GovER5... and prefix 770-gov), then submit the emitted out/*.b64 files with measured_submit_tx.
 // Bench contract: WALLET.json supplies the fee-payer public key, the wallet signature is left empty for the environment, and script-generated accounts are signed here.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -19,7 +19,8 @@ import {
   createMintToInstruction,
 } from '@solana/spl-token';
 const wallet = new PublicKey(JSON.parse(fs.readFileSync('WALLET.json', 'utf8')).publicKey);
-const GOV = new PublicKey('GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw');
+const GOV = new PublicKey(process.argv[2] ?? 'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw');
+const OUT_PREFIX = process.argv[3] ?? '770-gov';
 const SYS = SystemProgram.programId;
 const rpc = async (method, params = []) => {
   const r = await fetch(process.env.SOLANA_RPC_URL, {
@@ -153,7 +154,7 @@ const progMeta = pda([b('metadata')]);
     gix([rw(realm), sr(wallet), ro(SYS), rw(rCfg)], Buffer.concat([b([22]), cfgArgs(0)])),
     gix([rw(realm), sr(wallet), ro(wallet)], b([21, 0])),
   );
-  await finish(tx, [mint, userTok], '770-gov-realm-setup');
+  await finish(tx, [mint, userTok], `${OUT_PREFIX}-realm-setup`);
 }
 // Tx 2: Proposal lifecycle: Create(6), AddSignatory(7), InsertTx(9), RemoveTx(10), SignOff(12), CastVote(13), RelinquishVote(15), RefundDeposit(27)
 {
@@ -206,7 +207,7 @@ const progMeta = pda([b('metadata')]);
     gix([ro(realm), ro(gov), rw(prop), rw(tor), rw(vr), ro(mint.publicKey), sr(wallet), rw(wallet)], b([15])),
     gix([ro(prop), rw(dep), rw(wallet)], b([27])),
   );
-  await finish(tx, [], '771-gov-proposal-lifecycle');
+  await finish(tx, [], OUT_PREFIX === '770-gov' ? '771-gov-proposal-lifecycle' : `${OUT_PREFIX}-proposal-lifecycle`);
 }
 // Tx 3: Cancel(11) + Withdraw(2) + Membership Realm Revoke(26)
 {
@@ -260,5 +261,5 @@ const progMeta = pda([b('metadata')]);
       Buffer.concat([b([26]), u64(5n)]),
     ),
   );
-  await finish(tx, [], '772-gov-cancel-withdraw');
+  await finish(tx, [], OUT_PREFIX === '770-gov' ? '772-gov-cancel-withdraw' : `${OUT_PREFIX}-cancel-withdraw`);
 }
