@@ -177,7 +177,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
     const runtime = await ModelRuntime.create({
       authPath,
       modelsPath: null,
-      allowModelNetwork: false,
+      allowModelNetwork: true,
       refreshOnCreate: false,
     });
     if (!o.args.includes('--task') || !o.args[o.args.indexOf('--task') + 1]) throw new Error('Cell runs need --task');

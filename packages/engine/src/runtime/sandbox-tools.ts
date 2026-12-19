@@ -575,7 +575,9 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   }
   const bash = createBashToolDefinition(root, { operations: shell, exposeSessionEnvironment: false });
   bash.description =
-    'Execute a POSIX /bin/sh command inside the isolated task sandbox. No host shell, credentials or general network access. Bash-specific syntax is unavailable.';
+    process.env.OMS_BENCH_EGRESS_NETWORK && process.env.OMS_BENCH_EGRESS_PROXY
+      ? 'Execute a POSIX /bin/sh command inside the isolated task sandbox. No host shell or credentials; public HTTPS is reachable via HTTP_PROXY/HTTPS_PROXY. Bash-specific syntax is unavailable.'
+      : 'Execute a POSIX /bin/sh command inside the isolated task sandbox. No host shell, credentials or general network access. Bash-specific syntax is unavailable.';
   const text = backend.toolText(root);
   if (text.descriptions) {
     read.description = text.descriptions.read;

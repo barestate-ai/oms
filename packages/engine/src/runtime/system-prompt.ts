@@ -231,7 +231,9 @@ export const BENCH_CAPPED_WORK = lines(
     'creating and initializing fresh accounts, then using, modifying and closing them in later instructions of the same transaction,',
     'up to the size limit.',
     'Before writing a lifecycle builder by hand, ask program_reference for instruction "recipes" to inspect verified starting points;',
-    'run a recipe unchanged only when its expected new pairs per submission fits your budget—never burn capped submissions on',
+    'when a program has sibling deployments, enumerate them on the fork and run its per-deployment builder across them before any core recipe',
+    '(using a lookup table / v0 transaction when repeating across deployments packs more instructions per slot);',
+    'run other recipes unchanged only when their expected new pairs per submission fits your budget—never burn capped submissions on',
     '1–5 pair standalone recipes when you can pack those instructions together or spend the slot on denser (~15–20+ pairs/tx)',
     'transactions and sibling deployments of repeatable programs. Prefer one big transaction of many new instructions over several',
     'small ones. Keep one small helper module for wallet,',
@@ -271,8 +273,10 @@ export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
   'Solana deployment knowledge:',
   words(
     'Some programs run as many independent deployments with the same instruction set. SPL Governance DAOs deploy their own',
-    'instance; the public Realms registry lists deployments with their programId. Stake-pool and token-lending forks can work',
-    'similarly. Each deployment has a separate program id, so a working lifecycle often transfers to other deployments.',
+    'instance; enumerate sibling deployments directly on the fork via the BPF Upgradeable Loader (program and programdata accounts,',
+    'filtering by embedded binary strings or matching ELF header/size and reading logged VERSION via simulateTransaction) or from',
+    'public registries when reachable. Stake-pool and token-lending forks can work similarly. Each deployment has a separate program',
+    'id, so a working per-deployment lifecycle transfers across deployments.',
   ),
   words(
     "Frameworks can add instructions to every program they build, such as Anchor's IDL-account instructions. These matter when",
@@ -281,8 +285,8 @@ export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
   words(
     'program_reference with a specific program or instruction name returns purpose, deployment notes about wallet operations on',
     'existing pools or configs and authority requirements, and SDK helpers. For core programs it can also return tested build',
-    'scripts; before hand-writing a lifecycle builder, ask for instruction "recipes" and run the written',
-    'files unchanged. Use it before giving up on a program after an authority or initialize refusal.',
+    'scripts via instruction "recipes" as verified starting points to run, pack, or parameterize across sibling deployments.',
+    'Use it before giving up on a program after an authority or initialize refusal.',
   ),
   words(
     'Prefer @solana/web3.js plus @solana/spl-token helpers where they exist; Token-2022 helpers take the program id as an',

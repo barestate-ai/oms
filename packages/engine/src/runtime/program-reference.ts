@@ -68,7 +68,7 @@ function recipesAnswer(program: ReferenceProgram): string {
     return `${program.name} (${program.id}) has no tested build recipe in the bundled reference.\n${programDeploymentContext(program)}\nPrograms with tested recipes: ${recipeProgramsList(program.name)}.`;
   }
   return cap(
-    `Tested build scripts for ${program.name}.\n${programDeploymentContext(program)}\nVerified starting points: run unchanged when yield/submission fits your budget, or pack into denser transactions and sibling deployments. Scripts read WALLET.json, leave the wallet signature empty for the harness, sign script-generated accounts locally, and write out/*.b64 for measured_submit_tx.\n\n${recipes.map(recipeText).join('\n\n')}`,
+    `Tested build scripts for ${program.name}.\n${programDeploymentContext(program)}\nVerified starting points: when a program has sibling deployments, enumerate them on the fork and run its per-deployment builder across them before any core recipe; otherwise run a builder unchanged only when yield/submission fits your budget, or pack into denser transactions. Scripts read WALLET.json, leave the wallet signature empty for the harness, sign script-generated accounts locally, and write out/*.b64 for measured_submit_tx.\n\n${recipes.map(recipeText).join('\n\n')}`,
   );
 }
 
@@ -539,7 +539,7 @@ export function createProgramReferenceExtension(
 ${programDeploymentContext(match.program)}
 Builders and emitted files:
 ${recipeBuildLines(match.program).join('\n')}
-These are verified starting points. Run a builder unchanged when its expected new pairs per submission fits your budget, or combine its instructions into denser packed transactions and parameterize it for sibling deployments of the same program. Avoid spending a capped submission on a 1–5 pair standalone recipe when you can pack those instructions together or spend the slot on a denser (~15–20+ pairs/tx) transaction or sibling deployment. Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
+These are verified starting points. When a program has sibling deployments, enumerate them on the fork and run its per-deployment builder across them before any core recipe (with a shared lookup table / v0 tx when repeating across many deployments). Otherwise run a builder unchanged when its expected new pairs per submission fits your budget, or combine its instructions into denser packed transactions. Avoid spending a capped submission on a 1–5 pair standalone recipe when you can pack those instructions together or spend the slot on a denser (~15–20+ pairs/tx) transaction or sibling deployment. Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
               },
             ],
             details: undefined,

@@ -198,8 +198,7 @@ export function createSessionHooks(
     options.cappedWorkRules === 'benchmark',
   );
   const promptFor = (config: KnowledgeConfig | undefined) => {
-    const webPrompt =
-      web && options.cappedWorkRules !== 'benchmark' ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : '';
+    const webPrompt = web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : '';
     const tail = `${knowledgeHint(options, config)}${webPrompt}${coAuthorTrailerHint(options)}`;
     return env.contract
       ? omsSystemPrompt(taskRoot, tools.toolchainSummary, tail, options.cappedWorkRules)

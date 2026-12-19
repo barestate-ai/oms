@@ -346,7 +346,12 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
       ],
     }),
     notice: () => undefined,
-    toolText: () => ({ guideline: 'Host paths and credentials are unavailable.' }),
+    toolText: () => ({
+      guideline:
+        process.env.OMS_BENCH_EGRESS_NETWORK && process.env.OMS_BENCH_EGRESS_PROXY
+          ? 'Host paths and credentials are unavailable. Public HTTPS is reachable via HTTP_PROXY/HTTPS_PROXY.'
+          : 'Host paths and credentials are unavailable.',
+    }),
 
     runOptions: (spec, { launch: _launch, ...run }) => ({ ...toolRun(spec), ...run }),
     installOptions: (spec, { launch: _launch, ...run }) => ({
@@ -356,7 +361,15 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
       installAllowlist: DEPENDENCY_ALLOWLIST,
       env: { HOME: '/tmp', TMPDIR: '/tmp', CARGO_HOME: '/work/.oms-cargo' },
     }),
-    openSession: (spec, signal) => createSandboxSession({ ...toolRun(spec), signal }),
+    openSession: (spec, signal) => {
+      const network = process.env.OMS_BENCH_EGRESS_NETWORK;
+      const proxyUrl = process.env.OMS_BENCH_EGRESS_PROXY;
+      return createSandboxSession({
+        ...toolRun(spec),
+        ...(network && proxyUrl ? { publicEgress: { network, proxyUrl } } : {}),
+        signal,
+      });
+    },
     recoverResources: (taskName, assertOwner) => recoverTaskExecutionResources(taskName, assertOwner),
 
     requireImages: () => {

@@ -146,7 +146,8 @@ test('known tags come back from the lookup tool', () => {
 test('single-instruction lookups retain the program purpose and governance deployment discovery facts', () => {
   const text = lookupProgramReference('Governance', 'createRealm');
   assert.ok(text.includes(`\n${program('Governance').purpose}\n`));
-  assert.match(text, /public Realms registry \(governance-ui public\/realms\/mainnet-beta.json, field programId\)/);
+  assert.match(text, /BPF Upgradeable Loader/);
+  assert.match(text, /logged VERSION/);
 });
 
 test('single-instruction lookups include the SDK-verified Orca and Meteora deployment notes', () => {
@@ -655,8 +656,9 @@ test('recipe lookup materializes exact tested files by default without copying t
   assert.doesNotMatch(result.content[0]!.text, /writeBatch|u8/);
 
   const gov = await tools[0]!.execute('call', { program: 'Governance', instruction: 'recipes' });
-  assert.match(gov.content[0]!.text, /public Realms registry/);
+  assert.match(gov.content[0]!.text, /BPF Upgradeable Loader/);
   assert.match(gov.content[0]!.text, /deployments run different versions/);
+  assert.match(gov.content[0]!.text, /before any core recipe/i);
 
   const miss = await tools[0]!.execute('call', { program: 'raydium clmm', instruction: 'recipes' });
   assert.match(miss.content[0]!.text, /No tested build recipe matches "raydium clmm"/);

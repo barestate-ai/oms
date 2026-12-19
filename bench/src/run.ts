@@ -348,6 +348,9 @@ async function runOms(
   chmodSync(wrapper, 0o755);
   process.env.OMS_BENCH_AGENT_IMAGE = imageId;
   process.env.OMS_BENCH_DEPENDENCIES = DEPS;
+  ensureOnlineNetwork();
+  process.env.OMS_BENCH_EGRESS_NETWORK = ONLINE_NETWORK.name;
+  process.env.OMS_BENCH_EGRESS_PROXY = EGRESS;
   const stateRoot = join(runDir, 'state');
   const workspace = openWorkspace(repo, { stateRoot, initialize: { ignore: 'exclude' } });
   const task = createTask(workspace, {

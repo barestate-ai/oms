@@ -13,8 +13,8 @@ import { BENCH_CAPPED_WORK, STANDARD_CAPPED_WORK, SOLANA_DEPLOYMENT_KNOWLEDGE } 
 const config = { endpoint: 'https://example.invalid/mcp', token: 't' };
 const locked: Record<string, { bytes: number; sha256: string; text: () => string }> = {
   solana_deployment_knowledge: {
-    bytes: 2385,
-    sha256: '270f80a9e99a9218b211144f4ef8455a8c37765c70981c2b7098b16bcbe7c0d5',
+    bytes: 2604,
+    sha256: '8736bfd04ea7147f79b3ed02c92188512808108a3f98cc525616f67d84e79df7',
     text: () => SOLANA_DEPLOYMENT_KNOWLEDGE,
   },
   standard_capped_work: {
@@ -23,8 +23,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => STANDARD_CAPPED_WORK,
   },
   bench_capped_work: {
-    bytes: 4454,
-    sha256: '33a15d87045f249839db1befa9de938d442231a327cbd2303d473a70b6b6376d',
+    bytes: 4706,
+    sha256: '805c9305f48e5c77798bd987f4cb5726ae066b58d6a68307562b67d68f1eaa7c',
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {

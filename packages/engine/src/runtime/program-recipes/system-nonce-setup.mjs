@@ -1,4 +1,4 @@
-// Tested core-program lifecycle recipe, setup stage. Usage: save this file, run `node system-nonce-setup.mjs`, then submit the emitted out/*.b64 files with measured_submit_tx (use buildCommand for the run and transactionFiles in dependency order). After the nonce initialization transaction has landed, run system-nonce-use.mjs as a later measured submission.
+// Tested core-program lifecycle recipe, setup stage (packed 1 tx). Usage: save this file, run `node system-nonce-setup.mjs`, then submit `out/010-system-setup.b64` with measured_submit_tx. After it lands, run system-nonce-use.mjs as a later measured submission.
 // Bench contract: WALLET.json supplies the fee-payer public key, the wallet signature is left empty for the environment, and script-generated accounts are signed here.
 import fs from 'node:fs';
 import {
@@ -43,8 +43,8 @@ async function finish(tx, signers, name) {
   console.log(name, tx.instructions.length, 'instructions', Buffer.byteLength(b64), 'b64 bytes');
 }
 const owner = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const tx = new Transaction();
 // Compute-budget forms are accountless, so ride the setup transaction.
-const setup = new Transaction();
 for (const [tag, val, n] of [
   [1, 32768, 5],
   [2, 500000, 5],
@@ -55,10 +55,10 @@ for (const [tag, val, n] of [
   d[0] = tag;
   if (tag === 3) d.writeBigUInt64LE(BigInt(val), 1);
   else d.writeUInt32LE(val, 1);
-  setup.add(ix(ComputeBudgetProgram.programId, [], d));
+  tx.add(ix(ComputeBudgetProgram.programId, [], d));
 }
 const nonce = Keypair.generate();
-setup.add(
+tx.add(
   ...SystemProgram.createNonceAccount({
     fromPubkey: wallet,
     noncePubkey: nonce.publicKey,
@@ -66,29 +66,18 @@ setup.add(
     lamports: 2_000_000,
   }).instructions,
 );
-// nonce advance is a separate later transaction: a nonce cannot advance in its initialization slot
-
 const loose = Keypair.generate();
-setup.add(
-  SystemProgram.createAccount({
-    fromPubkey: wallet,
-    newAccountPubkey: loose.publicKey,
-    lamports: 1_000_000,
-    space: 0,
-    programId: SystemProgram.programId,
-  }),
+tx.add(
+  SystemProgram.transfer({ fromPubkey: wallet, toPubkey: loose.publicKey, lamports: 1_000_000 }),
+  ix(SystemProgram.programId, [meta(loose.publicKey, true, true)], Buffer.concat([u32(8), u64(8)])),
+  SystemProgram.assign({ accountPubkey: loose.publicKey, programId: owner }),
+  SystemProgram.transfer({ fromPubkey: wallet, toPubkey: wallet, lamports: 1 }),
 );
-setup.add(SystemProgram.assign({ accountPubkey: loose.publicKey, programId: owner }));
-setup.add(SystemProgram.transfer({ fromPubkey: wallet, toPubkey: wallet, lamports: 1 }));
-fs.mkdirSync('state', { recursive: true });
-fs.writeFileSync('state/system-nonce.json', JSON.stringify({ nonce: nonce.publicKey.toBase58() }) + '\n');
-await finish(setup, [nonce, loose], '010-system-nonce-compute');
-// Seed-derived account lifecycle: createWithSeed, allocateWithSeed, assignWithSeed, transferWithSeed.
-const seedTx = new Transaction();
+// Seed-derived account lifecycle packed into the same tx.
 const base = wallet;
-const createSeed = 'oms-create-seed';
+const createSeed = 'oms-cs';
 const createAddr = await PublicKey.createWithSeed(base, createSeed, SystemProgram.programId);
-seedTx.add(
+tx.add(
   SystemProgram.createAccountWithSeed({
     fromPubkey: wallet,
     newAccountPubkey: createAddr,
@@ -99,35 +88,31 @@ seedTx.add(
     programId: SystemProgram.programId,
   }),
 );
-const allocSeed = 'oms-alloc-seed';
+const allocSeed = 'oms-as';
 const allocAddr = await PublicKey.createWithSeed(base, allocSeed, owner);
-seedTx.add(SystemProgram.transfer({ fromPubkey: wallet, toPubkey: allocAddr, lamports: 1_000_000 }));
-seedTx.add(
+tx.add(
+  SystemProgram.transfer({ fromPubkey: wallet, toPubkey: allocAddr, lamports: 1_000_000 }),
   ix(
     SystemProgram.programId,
     [meta(allocAddr, false, true), meta(base, true, false)],
     Buffer.concat([u32(9), base.toBuffer(), str(allocSeed), u64(8), owner.toBuffer()]),
   ),
-);
-seedTx.add(
   ix(
     SystemProgram.programId,
     [meta(allocAddr, false, true), meta(base, true, false)],
     Buffer.concat([u32(10), base.toBuffer(), str(allocSeed), owner.toBuffer()]),
   ),
 );
-const sendSeed = 'oms-send-seed';
+const sendSeed = 'oms-ss';
 const sendAddr = await PublicKey.createWithSeed(base, sendSeed, SystemProgram.programId);
-seedTx.add(SystemProgram.transfer({ fromPubkey: wallet, toPubkey: sendAddr, lamports: 1_000_000 }));
-seedTx.add(
+tx.add(
+  SystemProgram.transfer({ fromPubkey: wallet, toPubkey: sendAddr, lamports: 1_000_000 }),
   ix(
     SystemProgram.programId,
     [meta(sendAddr, false, true), meta(base, true, false), meta(wallet, false, true)],
     Buffer.concat([u32(11), u64(1), str(sendSeed), SystemProgram.programId.toBuffer()]),
   ),
 );
-// Plain allocate on a prefunded keypair account.
-const plain = Keypair.generate();
-seedTx.add(SystemProgram.transfer({ fromPubkey: wallet, toPubkey: plain.publicKey, lamports: 1_000_000 }));
-seedTx.add(ix(SystemProgram.programId, [meta(plain.publicKey, true, true)], Buffer.concat([u32(8), u64(8)])));
-await finish(seedTx, [plain], '020-system-seeds');
+fs.mkdirSync('state', { recursive: true });
+fs.writeFileSync('state/system-nonce.json', JSON.stringify({ nonce: nonce.publicKey.toBase58() }) + '\n');
+await finish(tx, [nonce, loose], '010-system-setup');

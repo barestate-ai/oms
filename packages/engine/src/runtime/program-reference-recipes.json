@@ -6,7 +6,7 @@
       "programs": ["11111111111111111111111111111111"],
       "files": ["system-nonce-setup.mjs", "system-nonce-use.mjs"],
       "emits": {
-        "system-nonce-setup.mjs": ["out/010-system-nonce-compute.b64", "out/020-system-seeds.b64"],
+        "system-nonce-setup.mjs": ["out/010-system-setup.b64"],
         "system-nonce-use.mjs": ["out/850-system-nonce-use.b64"]
       }
     },
@@ -15,11 +15,7 @@
       "programs": ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"],
       "files": ["spl-token-lifecycle.mjs"],
       "emits": {
-        "spl-token-lifecycle.mjs": [
-          "out/110-spl-token-mints.b64",
-          "out/120-spl-token-accounts.b64",
-          "out/130-spl-token-operations.b64"
-        ]
+        "spl-token-lifecycle.mjs": ["out/110-spl-token-setup.b64", "out/120-spl-token-operations.b64"]
       }
     },
     {
@@ -28,16 +24,13 @@
       "files": ["token-2022-base-lifecycle.mjs", "token-2022-mint-extensions.mjs"],
       "emits": {
         "token-2022-base-lifecycle.mjs": [
-          "out/210-token-2022-base-mints.b64",
-          "out/220-token-2022-base-accounts.b64",
-          "out/230-token-2022-base-operations.b64",
-          "out/240-token-2022-base-account-extensions.b64"
+          "out/210-token-2022-base-setup.b64",
+          "out/220-token-2022-base-operations.b64"
         ],
         "token-2022-mint-extensions.mjs": [
-          "out/310-token-2022-extensions-core.b64",
-          "out/320-token-2022-extensions-isolated-a.b64",
-          "out/325-token-2022-extensions-confidential.b64",
-          "out/330-token-2022-metadata-groups.b64"
+          "out/310-token-2022-extensions-a.b64",
+          "out/320-token-2022-extensions-b.b64",
+          "out/330-token-2022-extensions-c.b64"
         ]
       }
     },
@@ -55,12 +48,7 @@
       "programs": ["Vote111111111111111111111111111111111111111"],
       "files": ["vote-stake.mjs"],
       "emits": {
-        "vote-stake.mjs": [
-          "out/510-vote-lifecycle.b64",
-          "out/520-stake-delegate.b64",
-          "out/530-stake-inactive-forms.b64",
-          "out/540-stake-checked-seed.b64"
-        ]
+        "vote-stake.mjs": ["out/510-vote-stake-delegate.b64", "out/520-stake-forms.b64"]
       }
     },
     {
@@ -68,12 +56,7 @@
       "programs": ["Stake11111111111111111111111111111111111111"],
       "files": ["vote-stake.mjs"],
       "emits": {
-        "vote-stake.mjs": [
-          "out/510-vote-lifecycle.b64",
-          "out/520-stake-delegate.b64",
-          "out/530-stake-inactive-forms.b64",
-          "out/540-stake-checked-seed.b64"
-        ]
+        "vote-stake.mjs": ["out/510-vote-stake-delegate.b64", "out/520-stake-forms.b64"]
       }
     },
     {
@@ -118,11 +101,7 @@
       "programs": ["GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw"],
       "files": ["spl-governance.mjs"],
       "emits": {
-        "spl-governance.mjs": [
-          "out/770-gov-realm-setup.b64",
-          "out/771-gov-proposal-lifecycle.b64",
-          "out/772-gov-cancel-withdraw.b64"
-        ]
+        "spl-governance.mjs": ["out/770-gov.b64"]
       }
     },
     {

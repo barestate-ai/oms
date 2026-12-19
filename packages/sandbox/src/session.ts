@@ -37,6 +37,8 @@ export interface SandboxSessionOptions {
   surfnet: { port: number; targetHost?: string; targetPort?: number };
   cwd?: string;
   env?: Record<string, string>;
+  /** Optional public HTTPS egress network + proxy attached alongside the internal Surfnet relay network. */
+  publicEgress?: { network: string; proxyUrl: string; noProxy?: string };
   limits?: Limits;
   stdoutLimitBytes?: number;
   stderrLimitBytes?: number;
@@ -128,8 +130,20 @@ export function createSandboxSession(o: SandboxSessionOptions, docker: DockerCli
   };
 
   const create = async (signal: AbortSignal): Promise<Live> => {
+    const noProxy = o.publicEgress?.noProxy ?? '127.0.0.1,localhost,host.docker.internal';
+    const sessionEnv = o.publicEgress
+      ? {
+          ...o.env,
+          HTTP_PROXY: o.publicEgress.proxyUrl,
+          HTTPS_PROXY: o.publicEgress.proxyUrl,
+          http_proxy: o.publicEgress.proxyUrl,
+          https_proxy: o.publicEgress.proxyUrl,
+          NO_PROXY: noProxy,
+          no_proxy: noProxy,
+        }
+      : o.env;
     const environment = await openEnvironment(
-      { ...exclusion, image: o.image, forwarderImage: o.forwarderImage, env: o.env, surfnet: o.surfnet },
+      { ...exclusion, image: o.image, forwarderImage: o.forwarderImage, env: sessionEnv, surfnet: o.surfnet },
       docker,
       signal,
     );
@@ -155,6 +169,7 @@ export function createSandboxSession(o: SandboxSessionOptions, docker: DockerCli
       validateBindSources(o.mounts);
       attempted = true;
       const id = (await docker.out(args)).trim();
+      if (o.publicEgress) await docker.out(['network', 'connect', o.publicEgress.network, id]);
       await docker.out(['start', id]);
       const idle = (await docker.out(['exec', id, '/bin/sh', '-c', FIND_IDLE])).trim();
       return { environment, name, id, idle };
