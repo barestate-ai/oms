@@ -856,6 +856,9 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             ],
             details: undefined,
             isError,
+            ...(typeof scoreboard.submissionsLeft === 'number' && scoreboard.submissionsLeft <= 0
+              ? { terminate: true }
+              : {}),
           };
         };
         if (
@@ -1273,6 +1276,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         for (const [index, source] of sources.entries()) {
           const wallSecondsLeft = batch ? effectiveSecondsLeft(scoreboard, Date.now()) : undefined;
           const wallExhausted = wallSecondsLeft !== undefined && wallSecondsLeft <= 0;
+          const submissionCapExhausted =
+            typeof scoreboard.submissionsLeft === 'number' && scoreboard.submissionsLeft <= 0;
           const processed = wallExhausted
             ? {
                 reply: {
@@ -1285,9 +1290,21 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 },
                 isError: true,
               }
-            : await processOne(source);
+            : submissionCapExhausted
+              ? {
+                  reply: {
+                    executed: false,
+                    reason: 'benchmark-submission-cap',
+                    budgetConsumed: false,
+                    family: source.family,
+                    error:
+                      'the measured submission budget is exhausted; this transaction was not simulated or submitted',
+                  },
+                  isError: true,
+                }
+              : await processOne(source);
           noteMeasuredAttempt(
-            wallExhausted ? source.family : (currentAttemptProgram ?? source.family),
+            wallExhausted || submissionCapExhausted ? source.family : (currentAttemptProgram ?? source.family),
             processed.reply,
             countedFailurePrograms,
             failedAttemptPrograms,

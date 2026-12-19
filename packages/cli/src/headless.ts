@@ -245,6 +245,16 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
           reason = 'usage-unknown';
           break;
         }
+        if (
+          options.cappedWorkRules === 'benchmark' &&
+          typeof options.benchmarkProgress?.submissionsLeft === 'number' &&
+          options.benchmarkProgress.submissionsLeft <= 0
+        ) {
+          status = 'capped';
+          cap = 'submissions';
+          reason = 'capped:submissions';
+          break;
+        }
         const model = current.session.model;
         if (!model) {
           reason = 'model-unavailable';

@@ -2058,3 +2058,24 @@ test('a System Assign or Allocate on the fee payer is flagged, other targets are
   assert.equal(extractTransactionPairs(transferFromPayer)?.feePayerHazard, undefined);
   assert.equal(extractTransactionPairs(assignOther)?.feePayerHazard, undefined);
 });
+
+test('measured_submit_tx terminates the agent turn when the measured submission budget reaches zero', async () => {
+  const progress: BenchmarkProgressState = { submissionsLeft: 1, secondsLeft: 1800, budgetReadMs: Date.now() };
+  let submitCalls = 0;
+  const tool = await directMeasuredTool({
+    progress,
+    simulate: simulationOk,
+    submit: async () => {
+      submitCalls += 1;
+      return sandboxResult(JSON.stringify(submitResult(1, 0, 1700, [`${SYSTEM_PROGRAM}:0`])));
+    },
+  });
+  const first = await tool.execute('first', { transaction: 'AA==', family: 'system' });
+  assert.equal(first.terminate, true);
+  assert.equal(progress.submissionsLeft, 0);
+  const second = await tool.execute('second', { transaction: 'AQ==', family: 'system' });
+  assert.equal(second.terminate, true);
+  assert.equal(replyJson(second.content[0].text).reason, 'benchmark-submission-cap');
+  assert.equal(replyJson(second.content[0].text).budgetConsumed, false);
+  assert.equal(submitCalls, 1, 'no unmeasured submit after the scoring budget is spent');
+});

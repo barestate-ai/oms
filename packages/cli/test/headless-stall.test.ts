@@ -200,3 +200,69 @@ for (const [scenario, want] of Object.entries(expected)) {
     }
   });
 }
+
+test('a benchmark run hard-stops when the measured submission budget reaches zero', { timeout: 180_000 }, async (t) => {
+  if (await skipUnavailable(t, { surfpool: binary })) return;
+  const f = await createHarnessFixture({
+    ...defaultHarnessEnvironment(binary, 'host'),
+    ...(process.env.OMS_BENCH_DEPENDENCIES ? {} : { dependencies: undefined }),
+  });
+  const jsonOut = join(f.base, 'record.json');
+  const now = Date.now();
+  const benchmarkProgress = { submissionsLeft: 1, secondsLeft: 1800, budgetReadMs: now };
+  try {
+    f.faux.setResponses([
+      () => {
+        benchmarkProgress.submissionsLeft = 0;
+        return narrate();
+      },
+      narrate(),
+    ]);
+    const exitCode = await runHarnessCommand(
+      'run',
+      [
+        '--headless',
+        '--sandbox',
+        'host',
+        '--host-approval',
+        'allow',
+        '--workspace',
+        f.repo,
+        '--state-root',
+        join(f.base, 'state'),
+        '--task',
+        f.task.id,
+        '--provider',
+        f.model.provider,
+        '--model',
+        f.model.id,
+        '--minutes',
+        '40',
+        '--spend-usd',
+        '4',
+        '--output-tokens',
+        '128',
+        '--surfpool-binary',
+        binary,
+        '--json-out',
+        jsonOut,
+      ],
+      {
+        modelRuntime: f.modelRuntime,
+        clock: () => now,
+        cappedWorkRules: 'benchmark',
+        benchmarkProgress,
+      },
+    );
+    const record = parseRunRecord(JSON.parse(readFileSync(jsonOut, 'utf8')));
+    assert.equal(record.status, 'capped');
+    assert.equal(record.reason, 'capped:submissions');
+    assert.equal(record.cap, 'submissions');
+    assert.equal(exitCode, 2);
+    assert.equal(f.faux.state.callCount, 1, 'no unmeasured continuation after the scoring budget is spent');
+    assert.equal(record.dispatches.length, 1);
+    assert.equal(record.accounting, 'known');
+  } finally {
+    rmSync(f.base, { recursive: true, force: true });
+  }
+});

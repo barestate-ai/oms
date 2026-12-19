@@ -34,7 +34,13 @@ export const RunRecordSchema = Type.Object(
       Type.Literal('invalid'),
     ]),
     reason: nullable(text),
-    cap: Type.Union([Type.Literal('usd'), Type.Literal('wall'), Type.Literal('tokens'), Type.Null()]),
+    cap: Type.Union([
+      Type.Literal('usd'),
+      Type.Literal('wall'),
+      Type.Literal('tokens'),
+      Type.Literal('submissions'),
+      Type.Null(),
+    ]),
     items: Type.Array(
       Type.Object(
         {
