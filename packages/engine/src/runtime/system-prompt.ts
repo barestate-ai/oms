@@ -366,12 +366,8 @@ export function omsSystemPrompt(
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',
       "check the node's health, wait briefly, re-simulate and continue.",
-      ...(cappedWorkRules === 'benchmark'
-        ? []
-        : [
-            'When a program has no installed client and source_fetch is available, fetch its source with source_fetch and read its',
-            'instruction and state definitions locally with grep and cat, not page by page through the web.',
-          ]),
+      'When a program has no installed client and source_fetch is available, fetch its source with source_fetch and read its',
+      'instruction and state definitions locally with grep and cat, not page by page through the web.',
       'On a fork of a live cluster, existing protocol state (configs, pools, mints, registries) is real and usable:',
       "when an admin or initialize instruction fails, find the live deployment (the client SDK's deployment constants, or",
       'getProgramAccounts with a data-size or discriminator filter) and use the operations your wallet can authorize.',

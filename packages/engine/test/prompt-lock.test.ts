@@ -33,8 +33,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => omsSystemPrompt('/work', 'ok'),
   },
   system_bench: {
-    bytes: 24705,
-    sha256: 'd48c52cae7fa6823d67d6382e3c66aafd068f6f49dbaa22b09070e9eb6a5fad6',
+    bytes: 24918,
+    sha256: 'fb509d0995f2efe904ac550177960785964912dcde5e3c6a12832513339ed1ac',
     text: () => omsSystemPrompt('/work', 'ok', '', 'benchmark'),
   },
   system_tail: {

@@ -214,7 +214,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const { backend } = options;
   const root = backend.commandRoot(options.mounts.projectMount.hostPath);
   const logs = new CommandLogs();
-  const defaultTimeout = options.timeoutMs ?? (options.buildProfile ? BUILD_TIMEOUT_MS : 60_000);
+  const defaultTimeout = options.timeoutMs ?? (options.buildProfile ? BUILD_TIMEOUT_MS : 120_000);
   const toolSignal = new AsyncLocalStorage<AbortSignal | undefined>();
   const toolCallId = new AsyncLocalStorage<string | undefined>();
   const lifetime = new AbortController();
@@ -663,7 +663,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       pi.registerTool(withCancellation(write));
       pi.registerTool(withCancellation(bash));
       if (!options.benchmarkPace) pi.registerTool(withCancellation(depsFetch));
-      if (!options.benchmarkPace && options.outputMode === 'head-tail') pi.registerTool(withCancellation(readLog));
+      if (options.outputMode === 'head-tail') pi.registerTool(withCancellation(readLog));
       pi.on('user_bash', () => ({ operations: shell }));
     },
     execute,

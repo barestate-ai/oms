@@ -199,7 +199,7 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
       const briefText = existsSync(brief) ? readFileSync(brief, 'utf8') : '';
       let primerText: string | undefined;
       const knowledgeConfig = current.knowledge.config();
-      if (knowledgeConfig && options.knowledgeInject !== false && options.cappedWorkRules !== 'benchmark') {
+      if (knowledgeConfig && options.knowledgeInject !== false) {
         const taskText = [...(state.ok ? state.value.items.map((item) => item.title) : []), briefText].join('\n');
         const primer = await knowledgePrimer(knowledgeConfig, options.task.codeRoot, taskText);
         if (primer.text) {

@@ -118,8 +118,8 @@ const TOOLS = [
 ] as const;
 
 export const KNOWLEDGE_TOOL_NAMES: string[] = TOOLS.map((tool) => tool.name);
-/** Benchmark runs keep only the reactive lookups observed in use; program_reference covers static instruction layouts. */
-export const BENCHMARK_KNOWLEDGE_TOOL_NAMES = ['search_docs', 'read_doc', 'decode_error'];
+/** Benchmark runs expose the full knowledge tool set so the model has full parity with standard sessions. */
+export const BENCHMARK_KNOWLEDGE_TOOL_NAMES = [...KNOWLEDGE_TOOL_NAMES];
 
 export function knowledgeTopic(input: unknown): string {
   const args = (input ?? {}) as Record<string, unknown>;

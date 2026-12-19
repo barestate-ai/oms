@@ -621,7 +621,7 @@ test(
 );
 
 test(
-  'web_fetch reads at most 12 pages per user request; the 13th is refused without a fetch, and the next request starts fresh',
+  'web_fetch reads at most 32 pages per user request; the 33rd is refused without a fetch, and the next request starts fresh',
   { timeout: 60_000 },
   async () => {
     const f = await createHarnessFixture({
@@ -644,7 +644,6 @@ test(
         }),
       );
     try {
-      // Fourteen model calls each carry the built-in program index (about 4,700 tokens); the fixture's 100,000-token cap would end the session first.
       harness = await createHarnessSession({
         ...f.options,
         caps: { ...f.options.caps, tokens: 1_000_000 },
@@ -657,16 +656,16 @@ test(
           lookup: async () => [{ address: '93.184.215.14', family: 4 }],
         },
       });
-      f.faux.setResponses([...fetches(13), fauxAssistantMessage('Done.')]);
-      await harness.session.prompt('Read thirteen pages.');
-      assert.equal(fetched, 12, 'the 13th call never reaches the network');
+      f.faux.setResponses([...fetches(33), fauxAssistantMessage('Done.')]);
+      await harness.session.prompt('Read thirty-three pages.');
+      assert.equal(fetched, 32, 'the 33rd call never reaches the network');
       assert.match(
         JSON.stringify(harness.session.messages.at(-2)),
-        /web_fetch budget for this request is used \(12 pages\) and the limit does not reset until the next user message.*installed packages.*program reference or search/,
+        /web_fetch budget for this request is used \(32 pages\) and the limit does not reset until the next user message.*installed packages.*program reference or search/,
       );
       f.faux.setResponses([...fetches(1), fauxAssistantMessage('Done.')]);
       await harness.session.prompt('One more page.');
-      assert.equal(fetched, 13, 'a new user request gets a new budget');
+      assert.equal(fetched, 33, 'a new user request gets a new budget');
     } finally {
       await harness?.close();
       rmSync(f.base, { recursive: true, force: true });

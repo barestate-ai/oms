@@ -610,13 +610,14 @@ test('a failed search_docs is recorded on both primer paths', async () => {
   }
 });
 
-test('benchmark knowledge registration keeps only the reactive tools', () => {
+test('benchmark knowledge registration exposes the full knowledge tool set', () => {
   const tools: Array<{ name: string }> = [];
   createKnowledgeExtension({ endpoint: 'http://x', token: 'token' }, BENCHMARK_KNOWLEDGE_TOOL_NAMES)!({
     registerTool: (tool: { name: string }) => tools.push(tool),
   } as never);
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['search_docs', 'read_doc', 'decode_error'],
+    BENCHMARK_KNOWLEDGE_TOOL_NAMES,
   );
+  assert.ok(tools.length >= 9);
 });

@@ -31,6 +31,8 @@ export interface BuildRunArgsOptions {
   addHosts?: Array<{ host: string; ip: string }>;
   labels?: Record<string, string>;
   limits?: Limits;
+  /** Override the container /tmp tmpfs spec (default '/tmp'). */
+  tmpfsTmp?: string;
   /** Long-lived containers need a reaper for orphans; per-command containers die with their one process. */
   init?: boolean;
   /** Per-command containers remove themselves; a session container is removed by its owner, so a racing `docker rm` never meets auto-removal. */
@@ -66,7 +68,7 @@ export function buildRunArgs(o: BuildRunArgsOptions): string[] {
     '--user',
     user,
     '--tmpfs',
-    '/tmp',
+    o.tmpfsTmp ?? '/tmp',
     '--pids-limit',
     String(limits.pidsLimit),
     '--memory',

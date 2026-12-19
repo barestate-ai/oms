@@ -40,6 +40,8 @@ export interface SandboxSessionOptions {
   /** Optional public HTTPS egress network + proxy attached alongside the internal Surfnet relay network. */
   publicEgress?: { network: string; proxyUrl: string; noProxy?: string };
   limits?: Limits;
+  /** Override the container /tmp tmpfs spec (default '/tmp'). */
+  tmpfsTmp?: string;
   stdoutLimitBytes?: number;
   stderrLimitBytes?: number;
   /** Session lifetime: aborting it closes the session. */
@@ -160,6 +162,7 @@ export function createSandboxSession(o: SandboxSessionOptions, docker: DockerCli
         network: environment.egress.networkName,
         labels: environment.egress.labels,
         limits: o.limits,
+        tmpfsTmp: o.tmpfsTmp,
         init: true,
         autoRemove: false,
         addHosts: [{ host: 'host.docker.internal', ip: environment.egress.forwarderIP }],

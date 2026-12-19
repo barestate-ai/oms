@@ -98,13 +98,13 @@ function readSearchPreferences(path?: string): SearchPreferences {
 export const WEB_RESULT_LIMIT = 16_000;
 const WEB_FETCH_BYTE_LIMIT = 2_000_000;
 const TINYFISH_SEARCH_BYTE_LIMIT = 256_000;
-const WEB_TIMEOUT_MS = 20_000;
+const WEB_TIMEOUT_MS = 30_000;
 const SOURCE_TIMEOUT_MS = 120_000;
 const DEFAULT_RETRY_AFTER_MS = 60_000;
 /** web_fetch pages resent to the model in full; at 16,000 bytes each, 3 keep a session inside the bench's 131,072-byte input cap. */
 const WEB_FETCH_KEPT = 3;
-/** Pages web_fetch returns per user message (refused or failed fetches do not count); headless sends one message per progress step, so there it is per step. Passing bench runs read at most 7; a runaway search read 49 and hit the input cap. */
-const WEB_FETCH_BUDGET = 12;
+/** Pages web_fetch returns per user message (refused or failed fetches do not count); headless sends one message per progress step, so there it is per step. */
+const WEB_FETCH_BUDGET = 32;
 
 /** Large fetched pages stay fully available to shell parsing without filling the model context. */
 function cacheFetchedPage(sourcesDir: string, url: string, text: string): string | undefined {

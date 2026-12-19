@@ -45,7 +45,15 @@ export function sessionToolNames(
   benchmark = false,
 ): string[] {
   if (kind === 'task' && benchmark)
-    return ['read', 'edit', 'write', 'bash', MEASURED_SUBMIT_TOOL, PROGRAM_REFERENCE_TOOL];
+    return [
+      'read',
+      'edit',
+      'write',
+      'bash',
+      MEASURED_SUBMIT_TOOL,
+      PROGRAM_REFERENCE_TOOL,
+      ...(outputMode === 'head-tail' ? ['read_log'] : []),
+    ];
   return [
     'read',
     'edit',

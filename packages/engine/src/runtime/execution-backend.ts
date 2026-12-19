@@ -364,9 +364,16 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
     openSession: (spec, signal) => {
       const network = process.env.OMS_BENCH_EGRESS_NETWORK;
       const proxyUrl = process.env.OMS_BENCH_EGRESS_PROXY;
+      const benchParity = Boolean(network && proxyUrl);
       return createSandboxSession({
         ...toolRun(spec),
-        ...(network && proxyUrl ? { publicEgress: { network, proxyUrl } } : {}),
+        ...(benchParity
+          ? {
+              publicEgress: { network: network!, proxyUrl: proxyUrl! },
+              limits: { memoryMb: 6144, cpus: 3, pidsLimit: 1024 },
+              tmpfsTmp: '/tmp:exec,size=1g',
+            }
+          : {}),
         signal,
       });
     },

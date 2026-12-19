@@ -110,7 +110,7 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     '--surfpool-binary',
     o.surfpoolWrapper,
     ...omsWebArgs(o.cell, env),
-    ...(env.OMS_KNOWLEDGE_TOKEN ? ['--knowledge', '--knowledge-inject'] : []),
+    ...(env.OMS_KNOWLEDGE_TOKEN ? ['--knowledge', '--knowledge-hint', '--knowledge-inject'] : []),
   ];
 }
 
