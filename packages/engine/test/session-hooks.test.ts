@@ -163,6 +163,9 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.match(text, /Prefer one big transaction of many new instructions over several small ones/);
   assert.match(text, /rewriting a one-off builder per transaction/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
+  assert.match(text, /ask program_reference for instruction "recipes" with write=true/);
+  assert.match(text, /run every listed builder unchanged through measured_submit_tx/);
+  assert.match(text, /query each program family\'s own recipes/);
   assert.match(text, /before hard tails/);
   assert.match(text, /a touched high-count program's missing base instructions/);
   assert.doesNotMatch(text, /the simple first instructions of every untouched program/);

@@ -513,14 +513,24 @@ export function createProgramReferenceExtension(
                 type: 'text',
                 text: `Wrote tested ${match.program.name} build recipe files: ${match.files.map((file) => file.name).join(', ')}. They are tested scripts; do not copy or modify them. Run each builder with node in the workspace, passing it as measured_submit_tx buildCommand and the listed output files as transactionFiles in dependency order:
 ${recipeBuildLines(match.program).join('\n')}
-Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
+Run every listed builder once before hand-writing more. For another program family, request that family's own recipes instead of adapting these files. Files ending -use.mjs or -close.mjs are later stages: run them only after the landing/cooldown condition in their header, then submit that output in a later measured call.`,
               },
             ],
             details: undefined,
           };
         }
+        const text = lookupProgramReference(params.program, params.instruction);
+        const recipe =
+          writeRecipes && params.instruction?.trim().toLowerCase() !== 'recipes'
+            ? recipeMatch(params.program)
+            : undefined;
         return {
-          content: [{ type: 'text', text: lookupProgramReference(params.program, params.instruction) }],
+          content: [
+            {
+              type: 'text',
+              text: `${recipe ? `Tested build recipes are available for ${recipe.program.name}. Before writing or adapting builder code manually, call program_reference with instruction "recipes" and write=true for that program, then run every written builder unchanged.\n\n` : ''}${text}`,
+            },
+          ],
           details: undefined,
         };
       },
