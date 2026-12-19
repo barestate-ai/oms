@@ -494,16 +494,14 @@ export function createProgramReferenceExtension(
               write: Type.Optional(
                 Type.Boolean({
                   description:
-                    'With instruction "recipes", write the tested recipe files into the workspace instead of returning their source',
+                    'With instruction "recipes", write the tested recipe files into the workspace; false returns their source instead',
                 }),
               ),
             }
           : {}),
       }),
       async execute(_id, params) {
-        if (params.write === true && writeRecipes) {
-          if (params.instruction?.trim().toLowerCase() !== 'recipes')
-            throw new Error('write=true requires instruction "recipes"');
+        if (writeRecipes && params.write !== false && params.instruction?.trim().toLowerCase() === 'recipes') {
           const match = recipeMatch(params.program);
           if (!match) throw new Error(`No tested build recipe matches "${params.program}"`);
           await writeRecipes(match.files);
@@ -528,7 +526,7 @@ Run every listed builder once before hand-writing more. For another program fami
           content: [
             {
               type: 'text',
-              text: `${recipe ? `Tested build recipes are available for ${recipe.program.name}. Before writing or adapting builder code manually, call program_reference with instruction "recipes" and write=true for that program, then run every written builder unchanged.\n\n` : ''}${text}`,
+              text: `${recipe ? `Tested build recipes are available for ${recipe.program.name}. Before writing or adapting builder code manually, call program_reference with instruction "recipes" for that program, then run every written builder unchanged.\n\n` : ''}${text}`,
             },
           ],
           details: undefined,

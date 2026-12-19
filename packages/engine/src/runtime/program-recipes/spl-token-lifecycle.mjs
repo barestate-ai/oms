@@ -4,15 +4,11 @@ import fs from 'node:fs';
 import { Transaction, TransactionInstruction, PublicKey, Keypair, SystemProgram } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID,
-  TOKEN_2022_PROGRAM_ID,
   NATIVE_MINT,
-  NATIVE_MINT_2022,
   ACCOUNT_SIZE,
   MINT_SIZE,
   MULTISIG_SIZE,
   AuthorityType,
-  ExtensionType,
-  getAccountLen,
   createInitializeMintInstruction,
   createInitializeMint2Instruction,
   createInitializeAccountInstruction,
@@ -36,9 +32,6 @@ import {
   createSyncNativeInstruction,
   createAmountToUiAmountInstruction,
   createUiAmountToAmountInstruction,
-  createReallocateInstruction,
-  createEnableRequiredMemoTransfersInstruction,
-  createEnableCpiGuardInstruction,
 } from '@solana/spl-token';
 const wallet = new PublicKey(JSON.parse(fs.readFileSync('WALLET.json', 'utf8')).publicKey);
 const rpc = async (method, params = []) => {
@@ -72,7 +65,10 @@ const createOwned = (payer, account, space, programId) =>
     space,
     programId,
   });
-async function tokenLifecycle(programId, slug, order) {
+async function tokenLifecycle() {
+  const programId = TOKEN_PROGRAM_ID,
+    slug = 'spl-token',
+    order = '1';
   const decimals = 6,
     mint = Keypair.generate(),
     mint2 = Keypair.generate(),
@@ -98,27 +94,13 @@ async function tokenLifecycle(programId, slug, order) {
   const accounts = new Transaction();
   accounts.add(createOwned(wallet, a, ACCOUNT_SIZE, programId));
   accounts.add(createInitializeAccountInstruction(a.publicKey, mint.publicKey, wallet, programId));
-  accounts.add(
-    createOwned(
-      wallet,
-      b,
-      programId.equals(TOKEN_2022_PROGRAM_ID) ? getAccountLen([ExtensionType.ImmutableOwner]) : ACCOUNT_SIZE,
-      programId,
-    ),
-  );
+  accounts.add(createOwned(wallet, b, ACCOUNT_SIZE, programId));
   accounts.add(createInitializeImmutableOwnerInstruction(b.publicKey, programId));
   accounts.add(createInitializeAccount2Instruction(b.publicKey, mint.publicKey, wallet, programId));
   accounts.add(createOwned(wallet, c, ACCOUNT_SIZE, programId));
   accounts.add(createInitializeAccount3Instruction(c.publicKey, mint.publicKey, wallet, programId));
   accounts.add(createOwned(wallet, native, ACCOUNT_SIZE, programId));
-  accounts.add(
-    createInitializeAccount3Instruction(
-      native.publicKey,
-      programId.equals(TOKEN_2022_PROGRAM_ID) ? NATIVE_MINT_2022 : NATIVE_MINT,
-      wallet,
-      programId,
-    ),
-  );
+  accounts.add(createInitializeAccount3Instruction(native.publicKey, NATIVE_MINT, wallet, programId));
   accounts.add(SystemProgram.transfer({ fromPubkey: wallet, toPubkey: native.publicKey, lamports: 1_000_000 }));
   accounts.add(createSyncNativeInstruction(native.publicKey, programId));
   await finish(accounts, [a, b, c, native], `${order}20-${slug}-accounts`);
@@ -140,21 +122,6 @@ async function tokenLifecycle(programId, slug, order) {
   ops.add(createBurnCheckedInstruction(a.publicKey, mint.publicKey, wallet, 1, decimals, [], programId));
   ops.add(createCloseAccountInstruction(c.publicKey, wallet, wallet, [], programId));
   await finish(ops, [], `${order}30-${slug}-operations`);
-  if (programId.equals(TOKEN_2022_PROGRAM_ID)) {
-    const extensionOps = new Transaction();
-    extensionOps.add(
-      createReallocateInstruction(
-        a.publicKey,
-        wallet,
-        [ExtensionType.MemoTransfer, ExtensionType.CpiGuard],
-        wallet,
-        [],
-        programId,
-      ),
-    );
-    extensionOps.add(createEnableRequiredMemoTransfersInstruction(a.publicKey, wallet, [], programId));
-    extensionOps.add(createEnableCpiGuardInstruction(a.publicKey, wallet, [], programId));
-    await finish(extensionOps, [], `${order}40-${slug}-account-extensions`);
-  }
 }
-await tokenLifecycle(TOKEN_PROGRAM_ID, 'spl-token', '1');
+
+await tokenLifecycle();

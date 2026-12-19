@@ -230,7 +230,7 @@ export const BENCH_CAPPED_WORK = lines(
     "useful instructions per transaction as fit. Instructions in one transaction execute in order: chain a program's lifecycle by",
     'creating and initializing fresh accounts, then using, modifying and closing them in later instructions of the same transaction,',
     'up to the size limit.',
-    'Before writing a lifecycle builder by hand, ask program_reference for instruction "recipes" with write=true; when it',
+    'Before writing a lifecycle builder by hand, ask program_reference for instruction "recipes"; when it',
     "writes tested files, run every listed builder unchanged through measured_submit_tx, and query each program family's own",
     "recipes instead of adapting another family's scripts. Prefer one big transaction of many new instructions over several",
     'small ones. Keep one small helper module for wallet,',
@@ -280,7 +280,7 @@ export const SOLANA_DEPLOYMENT_KNOWLEDGE = lines(
   words(
     'program_reference with a specific program or instruction name returns purpose, deployment notes about wallet operations on',
     'existing pools or configs and authority requirements, and SDK helpers. For core programs it can also return tested build',
-    'scripts; before hand-writing a lifecycle builder, ask for instruction "recipes" with the write option and run the written',
+    'scripts; before hand-writing a lifecycle builder, ask for instruction "recipes" and run the written',
     'files unchanged. Use it before giving up on a program after an authority or initialize refusal.',
   ),
   words(
