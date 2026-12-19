@@ -16,6 +16,7 @@ import {
   parseInstalledProgramClients,
   parseMeasuredSubmitOutput,
   provablyCoveredTransaction,
+  recoverTruncatedMeasuredSubmitOutput,
   recordMeasuredSubmission,
 } from '../src/runtime/benchmark-action.ts';
 import { BENCH_CAPPED_WORK, omsSystemPrompt } from '../src/runtime/system-prompt.ts';
@@ -1235,6 +1236,75 @@ test('measured_submit_tx replies submit-unconfirmed when submit-tx times out wit
   const second = await tool.execute('second', { transaction: 'AAECAwQ=', family: 'system' });
   assert.equal(replyJson(second.content[0].text).executed, true);
   assert.deepEqual(submissions, ['AAECAwQ=', 'AAECAwQ='], 'the timed-out bytes were not blocked as a duplicate');
+});
+
+test('measured_submit_tx recovers exact budget and new pairs from a truncated large reply', async () => {
+  const pairs = Array.from({ length: 1200 }, (_, index) => `${SYSTEM_PROGRAM}:${index}`);
+  const full = {
+    ok: true,
+    signature: 'sig',
+    error: null,
+    logs: ['Program log'],
+    newPairs: [`${SYSTEM_PROGRAM}:2`, `${SYSTEM_PROGRAM}:3`],
+    wallet: 'wallet',
+    submissionsLeft: 19,
+    secondsLeft: 1200,
+    deadlineReached: false,
+    score: {
+      headline: 680,
+      strict: 680,
+      raw: 680,
+      arbitrary: 0,
+      memo: 0,
+      programs: 36,
+      failed: 0,
+      submissions: 31,
+      pairs,
+      strictPairs: pairs,
+    },
+  };
+  const truncated = JSON.stringify(full, null, 2).slice(0, 65_536);
+  assert.throws(() => JSON.parse(truncated));
+  const recovered = recoverTruncatedMeasuredSubmitOutput(truncated);
+  assert.equal(recovered?.submissionsLeft, 19);
+  assert.equal(recovered?.score?.submissions, 31);
+  assert.deepEqual(recovered?.newPairs, [`${SYSTEM_PROGRAM}:2`, `${SYSTEM_PROGRAM}:3`]);
+
+  const progress: BenchmarkProgressState = { submissionsLeft: 50, secondsLeft: 1800 };
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async () => sandboxResult(truncated),
+    progress,
+  });
+  const result = await tool.execute('call', { transaction: 'AAECAwQ=', family: 'system' });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true);
+  assert.equal(reply.reason, undefined);
+  assert.equal(reply.submissionsLeft, 19);
+  assert.deepEqual(reply.newPairs, [`${SYSTEM_PROGRAM}:2`, `${SYSTEM_PROGRAM}:3`]);
+  assert.equal(progress.actionsUsed, 31);
+  assert.equal(progress.submissionsLeft, 19);
+});
+
+test('measured_submit_tx counts a consumed submission even when the reply is too truncated to recover', async () => {
+  const progress: BenchmarkProgressState = { submissionsLeft: 1, secondsLeft: 1800 };
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async () => sandboxResult('{"ok":true,"signature":"sig","error":null'),
+    progress,
+  });
+  const first = await tool.execute('first', { transaction: 'AAECAwQ=', family: 'system' });
+  const firstReply = replyJson(first.content[0].text);
+  assert.equal(firstReply.executed, true);
+  assert.equal(firstReply.reason, 'submit-output-unmeasurable');
+  assert.equal(progress.actionsUsed, 1);
+  assert.equal(progress.submissionsLeft, 0);
+
+  const second = await tool.execute('second', { transaction: 'AQIDBAU=', family: 'system' });
+  const secondReply = replyJson(second.content[0].text).results?.[0] ?? replyJson(second.content[0].text);
+  assert.equal(secondReply.executed, false);
+  assert.equal(secondReply.reason, 'benchmark-submission-cap');
+  assert.equal(secondReply.budgetConsumed, false);
 });
 
 test('measured_submit_tx re-simulates bytes after a failed simulation instead of blocking them permanently', async () => {

@@ -481,6 +481,66 @@ export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult 
   return parsed;
 }
 
+const jsonString = (text: string | undefined): string | undefined => {
+  if (text === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return typeof parsed === 'string' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const scalar = (stdout: string, key: string, pattern: string): string | undefined =>
+  stdout.match(new RegExp(`^\\s{2,}"${key}"\\s*:\\s*(${pattern})`, 'm'))?.[1];
+
+const numberField = (stdout: string, key: string): number | undefined => {
+  const value = scalar(stdout, key, '-?\\d+');
+  return value === undefined ? undefined : Number(value);
+};
+
+const stringField = (stdout: string, key: string): string | null | undefined => {
+  const value = scalar(stdout, key, 'null|"(?:\\\\.|[^"\\\\])*"');
+  if (value === undefined) return undefined;
+  return value === 'null' ? null : jsonString(value);
+};
+
+/**
+ * Recover the measurement prefix of a submit-tx reply whose large cumulative pair arrays were cut off after the
+ * helper had already finished the measured submission. Returns undefined unless the authoritative budget fields are present.
+ */
+export function recoverTruncatedMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult | undefined {
+  if (!/^\s*\{\s*"ok"\s*:/.test(stdout)) return undefined;
+  const ok = scalar(stdout, 'ok', 'true|false');
+  const submissionsLeft = numberField(stdout, 'submissionsLeft');
+  const submissions = numberField(stdout, 'submissions');
+  if ((ok !== 'true' && ok !== 'false') || submissionsLeft === undefined || submissions === undefined) return undefined;
+  const newPairsText = stdout.match(/"newPairs"\s*:\s*(\[[\s\S]*?\])\s*,\s*"wallet"/)?.[1];
+  let newPairs: string[] | undefined;
+  if (newPairsText)
+    try {
+      const parsed = JSON.parse(newPairsText) as unknown;
+      if (Array.isArray(parsed) && parsed.every((pair) => typeof pair === 'string')) newPairs = parsed;
+    } catch {
+      newPairs = undefined;
+    }
+  return {
+    ok: ok === 'true',
+    signature: stringField(stdout, 'signature'),
+    error: stringField(stdout, 'error'),
+    newPairs,
+    score: {
+      submissions,
+      headline: numberField(stdout, 'headline'),
+      strict: numberField(stdout, 'strict'),
+      programs: numberField(stdout, 'programs'),
+      failed: numberField(stdout, 'failed'),
+    },
+    submissionsLeft,
+    secondsLeft: numberField(stdout, 'secondsLeft'),
+  };
+}
+
 /** Fold one exact submit-tx reply into the benchmark scoreboard and return its newly scoreable instruction pairs. */
 export function recordMeasuredSubmission(
   scoreboard: BenchmarkScoreboard,
@@ -1324,16 +1384,28 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             try {
               measured = parseMeasuredSubmitOutput(run.stdout);
             } catch (error) {
-              return {
-                reply: {
-                  executed: true,
-                  reason: 'submit-output-unmeasurable',
-                  budgetConsumed: true,
-                  error: `submit-tx output was not measurable JSON: ${(error as Error).message}`,
-                  output,
-                },
-                isError: true,
-              };
+              const recovered = recoverTruncatedMeasuredSubmitOutput(run.stdout);
+              if (!recovered) {
+                if (/^\s*\{\s*"ok"\s*:/.test(run.stdout)) {
+                  // submit-tx only prints its measured-action JSON after solbench_submit has counted the transaction.
+                  scoreboard.actionsUsed += 1;
+                  if (typeof scoreboard.submissionsLeft === 'number')
+                    scoreboard.submissionsLeft = Math.max(0, scoreboard.submissionsLeft - 1);
+                  scoreboard.lastSubmissionMs = Date.now();
+                  publishProgress();
+                }
+                return {
+                  reply: {
+                    executed: true,
+                    reason: 'submit-output-unmeasurable',
+                    budgetConsumed: true,
+                    error: `submit-tx output was not measurable JSON: ${(error as Error).message}`,
+                    output,
+                  },
+                  isError: true,
+                };
+              }
+              measured = recovered;
             }
             completedTransactions.add(transaction);
             const newListedPairs = recordMeasuredSubmission(scoreboard, source.family, measured);

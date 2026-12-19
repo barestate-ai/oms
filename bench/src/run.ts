@@ -466,30 +466,21 @@ async function runOne(
     const port = await freePort();
     const startedAt = Date.now();
     const log = join(runDir, 'submissions.jsonl');
-    const benchmarkProgress = {
-      submissionsLeft: o.maxSubmissions,
-      secondsLeft: RUN_WALL_MS / 1000,
-      budgetReadMs: startedAt,
-    };
     const env = createEnv({
       upstream: fork.url,
       wallet,
       maxSubmissions: o.maxSubmissions,
       deadlineMs: startedAt + RUN_WALL_MS,
       record: (entry) => appendFileSync(log, JSON.stringify(entry) + '\n', { mode: 0o600 }),
-      onSubmission: (status) => {
-        // solbench_submit may be reached through ./submit-tx as well as measured_submit_tx; both share this exact budget.
-        benchmarkProgress.submissionsLeft = status.submissionsLeft;
-        benchmarkProgress.secondsLeft = status.secondsLeft;
-        benchmarkProgress.budgetReadMs = Date.now();
-      },
     });
     servers.push(...(await listenEnv(env, ['127.0.0.1', ONLINE_NETWORK.gateway], port)));
     const stopTrace = startWorkspaceTrace(repo, join(runDir, 'trace'));
     const initialBenchmarkStatus = env.status();
-    benchmarkProgress.submissionsLeft = initialBenchmarkStatus.submissionsLeft;
-    benchmarkProgress.secondsLeft = initialBenchmarkStatus.secondsLeft;
-    benchmarkProgress.budgetReadMs = Date.now();
+    const benchmarkProgress = {
+      submissionsLeft: initialBenchmarkStatus.submissionsLeft,
+      secondsLeft: initialBenchmarkStatus.secondsLeft,
+      budgetReadMs: Date.now(),
+    };
     const ran = await (
       CELLS[cell].harness === 'oms3'
         ? runOms(cell, runIndex, runDir, repo, `http://127.0.0.1:${port}`, o.imageId, benchmarkProgress)
