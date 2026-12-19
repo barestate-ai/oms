@@ -193,7 +193,7 @@ test('the benchmark scoreboard starts with the highest-yield untried programs, c
 
 test('the benchmark scoreboard orders installed non-reference clients by instruction count', () => {
   const board = createBenchmarkScoreboard();
-  coverCheapestNativePrograms(board);
+  coverAllNativeProgramsExcept(board, ['System', 'Vote', 'Loader v4', 'SPL Record']);
   board.installedClients = [
     { name: 'system', address: SYSTEM_PROGRAM, instructionCount: 14 },
     { name: 'zz-client', address: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbRjT6Kf1u5Z7L', instructionCount: 9 },
@@ -231,15 +231,15 @@ test('the benchmark scoreboard prints no untried opportunities once every native
   assert.equal(untriedLine(benchmarkScoreboardText(board)), 'untried: none');
 });
 
-test('the benchmark scoreboard excludes a reference program whose clients are absent from discovered installed packages', () => {
+test('the benchmark scoreboard excludes a reference program without a bundled recipe whose clients are absent from discovered installed packages', () => {
   const board = createBenchmarkScoreboard();
-  coverAllNativeProgramsExcept(board, ['System', 'Vote', 'Config', 'Stake', 'SPL Record']);
+  coverAllNativeProgramsExcept(board, ['Governance', 'Vote', 'Config', 'SPL Single Pool', 'SPL Record']);
   board.installedClients = [
     { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
   ];
   const line = untriedLine(benchmarkScoreboardText(board));
-  assert.equal(line, 'untried: high-yield Vote (12), SPL Record (5), Config (1)');
-  assert.equal(line?.includes('Stake ('), false);
+  assert.equal(line, 'untried: high-yield Governance (34), Vote (12), SPL Record (5), Config (1)');
+  assert.equal(line?.includes('SPL Single Pool ('), false);
 });
 
 test('the benchmark scoreboard keeps a reference program without listed clients after installed-client discovery', () => {
@@ -1050,7 +1050,7 @@ test('measured_submit_tx discovers installed clients once and lists untouched hi
   assert.match(commands[0]!, /dist\/types\/generated\/instructions/);
   assert.equal(
     untriedLine(first.content[0].text),
-    'untried: high-yield System (14), Vote (12), Loader v4 (6), SPL Record (5), BPF Loader (2)',
+    'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)',
   );
   assert.equal(first.content[0].text.includes('system (14)'), false);
   assert.equal(first.content[0].text.includes('memo (1)'), false);

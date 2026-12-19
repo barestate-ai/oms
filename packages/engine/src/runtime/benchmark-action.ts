@@ -9,6 +9,7 @@ import {
   countByteProgramIds,
   isListedInstructionFirstByte,
   programReference,
+  programReferenceRecipes,
   referenceInstructionFirstByteCount,
   isReferencedProgramId,
 } from './program-reference.ts';
@@ -501,9 +502,13 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
   const installedPackages = new Set(
     (scoreboard.installedClients ?? []).map((client) => `@solana-program/${client.name}`),
   );
-  // A program whose only clients are packages absent from the workspace is not cheaply buildable here.
-  const buildable = (clients: readonly string[] | undefined) =>
-    !clients?.length || !installedPackages.size || clients.some((client) => installedPackages.has(client));
+  const recipePrograms = new Set(programReferenceRecipes().recipes.flatMap((recipe) => recipe.programs));
+  // A program with a bundled tested recipe, an installed client, or no listed external client is buildable here.
+  const buildable = (programId: string, clients: readonly string[] | undefined) =>
+    recipePrograms.has(programId) ||
+    !clients?.length ||
+    !installedPackages.size ||
+    clients.some((client) => installedPackages.has(client));
   return [
     ...programReference()
       .programs.filter(
@@ -511,7 +516,7 @@ function untriedOpportunities(scoreboard: BenchmarkScoreboard): UntriedOpportuni
           program.category === 'native' &&
           !MEMO_PROGRAM_IDS.has(program.id) &&
           !programs.has(program.id) &&
-          buildable(program.clients),
+          buildable(program.id, program.clients),
       )
       .map((program) => ({
         name: program.name,
