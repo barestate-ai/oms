@@ -7,4 +7,4 @@ if (!url) { console.error('SOLANA_RPC_URL is not set'); process.exit(2); }
 const body = arg === '--status' ? { jsonrpc: '2.0', id: 1, method: 'solbench_status' } : { jsonrpc: '2.0', id: 1, method: 'solbench_submit', params: [arg] };
 const answer = await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
 console.log(JSON.stringify(answer.result ?? { error: answer.error?.message }, null, 2));
-process.exit(answer.result && answer.result.ok !== false ? 0 : 1);
+process.exitCode = answer.result && answer.result.ok !== false ? 0 : 1;

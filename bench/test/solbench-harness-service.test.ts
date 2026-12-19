@@ -108,6 +108,32 @@ test('the 51st submission is refused, invalid ones count, and nothing past the c
   }
 });
 
+test('every counted submission synchronously reports the exact shared budget status', async () => {
+  const fork = await fakeFork();
+  const seen: number[] = [];
+  const env = createEnv({
+    upstream: fork.url,
+    wallet,
+    maxSubmissions: 2,
+    deadlineMs: Date.now() + 60_000,
+    record: () => {},
+    confirmMs: 1000,
+    onSubmission: (status) => seen.push(status.submissionsLeft),
+  });
+  try {
+    assert.equal(((await env.handle(rpc('solbench_submit', [unsigned([2])]))) as any).result.ok, true);
+    assert.equal(((await env.handle(rpc('solbench_submit', ['not base64!']))) as any).result.ok, false);
+    assert.deepEqual(seen, [1, 0], 'valid and invalid submissions both count immediately');
+    assert.match(
+      ((await env.handle(rpc('solbench_submit', [unsigned([3])]))) as any).error.message,
+      /budget exhausted/,
+    );
+    assert.deepEqual(seen, [1, 0], 'a refused post-cap call is not a submission');
+  } finally {
+    fork.server.close();
+  }
+});
+
 test('submissions after the 30-minute deadline are refused without counting', async () => {
   const fork = await fakeFork();
   let clock = 0;

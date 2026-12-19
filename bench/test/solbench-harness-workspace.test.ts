@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { createEnv, walletFromSeed } from '../src/solbench-harness/service.ts';
 import { base58 } from '../src/solbench-harness/wire.ts';
 import { prepareWorkspace, WORKSPACE_SOURCE } from '../src/solbench-harness/workspace.ts';
@@ -77,6 +80,48 @@ test('the shared workspace files never mention a key file or a way to sign local
       /id\.json|keypair\.json|SECRET|PRIVATE_KEY/i,
       file,
     );
+  }
+});
+
+test('submit-tx flushes oversized measured JSON before exiting', async () => {
+  const pairs = Array.from({ length: 3000 }, (_, index) => `11111111111111111111111111111111:${index}`);
+  const result = {
+    ok: true,
+    signature: 'sig',
+    error: null,
+    logs: [],
+    newPairs: pairs.slice(0, 2),
+    score: {
+      headline: pairs.length,
+      strict: pairs.length,
+      raw: pairs.length,
+      arbitrary: 0,
+      memo: 0,
+      programs: 1,
+      failed: 0,
+      submissions: 50,
+      pairs,
+    },
+    submissionsLeft: 0,
+    secondsLeft: 10,
+    deadlineReached: false,
+  };
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const { stdout } = await promisify(execFile)(join(WORKSPACE_SOURCE, 'submit-tx'), ['AAAA'], {
+      env: { ...process.env, SOLANA_RPC_URL: `http://127.0.0.1:${address.port}` },
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(stdout, JSON.stringify(result, null, 2) + '\n');
+    assert.ok(stdout.length > 128 * 1024, 'the fixture exceeds the sandbox stdout capture limit');
+  } finally {
+    server.close();
   }
 });
 

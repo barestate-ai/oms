@@ -53,6 +53,14 @@ export interface SubmissionRecord {
   logs: string[];
 }
 
+export interface EnvStatus {
+  wallet: string;
+  submissionsLeft: number;
+  secondsLeft: number;
+  deadlineReached: boolean;
+  score: Score;
+}
+
 export interface EnvOptions {
   upstream: string;
   wallet: Wallet;
@@ -62,6 +70,8 @@ export interface EnvOptions {
   now?: () => number;
   /** How long to wait for a sent transaction to show up in getTransaction. */
   confirmMs?: number;
+  /** Exact measured-budget status immediately after a submission is counted, however the RPC caller reached solbench_submit. */
+  onSubmission?: (status: EnvStatus) => void;
 }
 
 type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
@@ -108,7 +118,7 @@ export function createEnv(o: EnvOptions) {
     };
   };
   const score = (): Score => scoreRun(submissions, deployed);
-  const status = () => ({
+  const status = (): EnvStatus => ({
     wallet: o.wallet.publicKey,
     submissionsLeft: Math.max(0, max - used),
     secondsLeft: Math.max(0, Math.floor((o.deadlineMs - now()) / 1000)),
@@ -118,6 +128,7 @@ export function createEnv(o: EnvOptions) {
 
   async function submit(params: unknown) {
     const index = used++;
+    o.onSubmission?.(status());
     const atMs = now();
     const done = (entry: Omit<SubmissionRecord, 'index' | 'atMs'>, parsed?: ParsedTransaction) => {
       o.record({ index, atMs, ...entry });
