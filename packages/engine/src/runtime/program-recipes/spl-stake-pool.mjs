@@ -1,6 +1,5 @@
 // Tested core-program lifecycle recipe. Usage: save this file, run `node spl-stake-pool.mjs`, then submit the emitted out/*.b64 files with measured_submit_tx (use buildCommand for the run and transactionFiles in dependency order).
 // Bench contract: WALLET.json supplies the fee-payer public key, the wallet signature is left empty for the environment, and script-generated accounts are signed here.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
   Transaction,
@@ -18,7 +17,7 @@ import {
   MINT_SIZE,
   ACCOUNT_SIZE,
   createInitializeMint2Instruction,
-  createInitializeAccount3Instruction,
+  createInitializeAccountInstruction,
 } from '@solana/spl-token';
 const wallet = new PublicKey(JSON.parse(fs.readFileSync('WALLET.json', 'utf8')).publicKey);
 const STAKE_POOL_ID = new PublicKey('SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy');
@@ -54,11 +53,10 @@ async function finish(tx, name) {
   );
   console.log(name, tx.instructions.length, 'instructions');
 }
-const tag = crypto.randomBytes(3).toString('hex');
-const seedAcct = async (suffix, programId) => {
-  const seed = `sp-${tag}-${suffix}`;
-  return { seed, pubkey: await PublicKey.createWithSeed(wallet, seed, programId) };
-};
+const seedAcct = async (seed, programId) => ({
+  seed,
+  pubkey: await PublicKey.createWithSeed(wallet, seed, programId),
+});
 const stakePool = await seedAcct('p', STAKE_POOL_ID);
 const validatorList = await seedAcct('v', STAKE_POOL_ID);
 const reserveStake = await seedAcct('r', StakeProgram.programId);
@@ -68,7 +66,7 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
   [stakePool.pubkey.toBuffer(), Buffer.from('withdraw')],
   STAKE_POOL_ID,
 );
-// Tx 1: Create seeded accounts (0 extra signers) + Initialize(0)
+// Tx 1: Create seeded accounts (0 extra signers) + Stake Pool initialize (0) so Tx 1 itself introduces a new Stake Pool pair
 {
   const reserveRent = await rpc('getMinimumBalanceForRentExemption', [StakeProgram.space]);
   const poolRent = await rpc('getMinimumBalanceForRentExemption', [611]);
@@ -131,13 +129,7 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       programId: TOKEN_PROGRAM_ID,
     }),
   );
-  tx.add(createInitializeAccount3Instruction(managerFee.pubkey, poolMint.pubkey, wallet, TOKEN_PROGRAM_ID));
-  await finish(tx, '780-stake-pool-create');
-}
-// Tx 2: Initialize(0) + Admin + Maintenance + SOL Deposit/Withdraw (11, 12, 13, 15, 6, 7, 8, 5, 14, 25, 16, 26)
-{
-  const tx = new Transaction();
-  // initialize (0): Fee(0/1) x 3, referral_fee=0, max_validators=2
+  tx.add(createInitializeAccountInstruction(managerFee.pubkey, poolMint.pubkey, wallet, TOKEN_PROGRAM_ID));
   const zeroFee = Buffer.concat([u64(1n), u64(0n)]);
   tx.add(
     ix(
@@ -156,7 +148,11 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       Buffer.concat([Buffer.from([0]), zeroFee, zeroFee, zeroFee, Buffer.from([0]), u32(2)]),
     ),
   );
-  // set_manager (11)
+  await finish(tx, '780-stake-pool-create');
+}
+// Tx 2: Admin + Maintenance + SOL Deposit/Withdraw (11, 12, 13, 15, 6, 7, 8, 5, 14, 25, 16, 26)
+{
+  const tx = new Transaction();
   tx.add(
     ix(
       STAKE_POOL_ID,
@@ -164,13 +160,9 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       Buffer.from([11]),
     ),
   );
-  // set_fee (12): FeeType::SolReferral(0) -> variant 0, u8 0
   tx.add(ix(STAKE_POOL_ID, [meta(stakePool.pubkey, false, true), meta(wallet, true)], Buffer.from([12, 0, 0])));
-  // set_staker (13)
   tx.add(ix(STAKE_POOL_ID, [meta(stakePool.pubkey, false, true), meta(wallet, true), meta(wallet)], Buffer.from([13])));
-  // set_funding_authority (15): FundingType::SolDeposit (1) -> None
   tx.add(ix(STAKE_POOL_ID, [meta(stakePool.pubkey, false, true), meta(wallet, true)], Buffer.from([15, 1])));
-  // update_validator_list_balance (6): start_index=0, no_merge=false
   tx.add(
     ix(
       STAKE_POOL_ID,
@@ -186,7 +178,6 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       Buffer.concat([Buffer.from([6]), u32(0), Buffer.from([0])]),
     ),
   );
-  // update_stake_pool_balance (7)
   tx.add(
     ix(
       STAKE_POOL_ID,
@@ -202,9 +193,7 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       Buffer.from([7]),
     ),
   );
-  // cleanup_removed_validator_entries (8)
   tx.add(ix(STAKE_POOL_ID, [meta(stakePool.pubkey), meta(validatorList.pubkey, false, true)], Buffer.from([8])));
-  // set_preferred_validator (5): PreferredValidatorType::Deposit (0), None (0)
   tx.add(
     ix(
       STAKE_POOL_ID,
@@ -212,85 +201,35 @@ const [withdrawAuth] = PublicKey.findProgramAddressSync(
       Buffer.from([5, 0, 0]),
     ),
   );
-  // deposit_sol (14): 10_000_000 lamports
-  tx.add(
-    ix(
-      STAKE_POOL_ID,
-      [
-        meta(stakePool.pubkey, false, true),
-        meta(withdrawAuth),
-        meta(reserveStake.pubkey, false, true),
-        meta(wallet, true, true),
-        meta(managerFee.pubkey, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(poolMint.pubkey, false, true),
-        meta(SystemProgram.programId),
-        meta(TOKEN_PROGRAM_ID),
-      ],
-      Buffer.concat([Buffer.from([14]), u64(10_000_000n)]),
-    ),
-  );
-  // deposit_sol_with_slippage (25): 10_000_000 lamports, min_out=1
-  tx.add(
-    ix(
-      STAKE_POOL_ID,
-      [
-        meta(stakePool.pubkey, false, true),
-        meta(withdrawAuth),
-        meta(reserveStake.pubkey, false, true),
-        meta(wallet, true, true),
-        meta(managerFee.pubkey, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(poolMint.pubkey, false, true),
-        meta(SystemProgram.programId),
-        meta(TOKEN_PROGRAM_ID),
-      ],
-      Buffer.concat([Buffer.from([25]), u64(10_000_000n), u64(1n)]),
-    ),
-  );
-  // withdraw_sol (16): 5_000_000 pool tokens
-  tx.add(
-    ix(
-      STAKE_POOL_ID,
-      [
-        meta(stakePool.pubkey, false, true),
-        meta(withdrawAuth),
-        meta(wallet, true),
-        meta(managerFee.pubkey, false, true),
-        meta(reserveStake.pubkey, false, true),
-        meta(wallet, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(poolMint.pubkey, false, true),
-        meta(SYSVAR_CLOCK_PUBKEY),
-        meta(SYSVAR_STAKE_HISTORY_PUBKEY),
-        meta(StakeProgram.programId),
-        meta(TOKEN_PROGRAM_ID),
-      ],
-      Buffer.concat([Buffer.from([16]), u64(5_000_000n)]),
-    ),
-  );
-  // withdraw_sol_with_slippage (26): 5_000_000 pool tokens, min_out=1
-  tx.add(
-    ix(
-      STAKE_POOL_ID,
-      [
-        meta(stakePool.pubkey, false, true),
-        meta(withdrawAuth),
-        meta(wallet, true),
-        meta(managerFee.pubkey, false, true),
-        meta(reserveStake.pubkey, false, true),
-        meta(wallet, false, true),
-        meta(managerFee.pubkey, false, true),
-        meta(poolMint.pubkey, false, true),
-        meta(SYSVAR_CLOCK_PUBKEY),
-        meta(SYSVAR_STAKE_HISTORY_PUBKEY),
-        meta(StakeProgram.programId),
-        meta(TOKEN_PROGRAM_ID),
-      ],
-      Buffer.concat([Buffer.from([26]), u64(5_000_000n), u64(1n)]),
-    ),
-  );
+  const depKeys = [
+    meta(stakePool.pubkey, false, true),
+    meta(withdrawAuth),
+    meta(reserveStake.pubkey, false, true),
+    meta(wallet, true, true),
+    meta(managerFee.pubkey, false, true),
+    meta(managerFee.pubkey, false, true),
+    meta(managerFee.pubkey, false, true),
+    meta(poolMint.pubkey, false, true),
+    meta(SystemProgram.programId),
+    meta(TOKEN_PROGRAM_ID),
+  ];
+  tx.add(ix(STAKE_POOL_ID, depKeys, Buffer.concat([Buffer.from([14]), u64(10_000_000n)])));
+  tx.add(ix(STAKE_POOL_ID, depKeys, Buffer.concat([Buffer.from([25]), u64(10_000_000n), u64(1n)])));
+  const wdrKeys = [
+    meta(stakePool.pubkey, false, true),
+    meta(withdrawAuth),
+    meta(wallet, true),
+    meta(managerFee.pubkey, false, true),
+    meta(reserveStake.pubkey, false, true),
+    meta(wallet, false, true),
+    meta(managerFee.pubkey, false, true),
+    meta(poolMint.pubkey, false, true),
+    meta(SYSVAR_CLOCK_PUBKEY),
+    meta(SYSVAR_STAKE_HISTORY_PUBKEY),
+    meta(StakeProgram.programId),
+    meta(TOKEN_PROGRAM_ID),
+  ];
+  tx.add(ix(STAKE_POOL_ID, wdrKeys, Buffer.concat([Buffer.from([16]), u64(5_000_000n)])));
+  tx.add(ix(STAKE_POOL_ID, wdrKeys, Buffer.concat([Buffer.from([26]), u64(5_000_000n), u64(1n)])));
   await finish(tx, '781-stake-pool-ops');
 }
