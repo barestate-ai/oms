@@ -666,6 +666,40 @@ test('partial provider error preserves the reservation and hides raw diagnostics
   assert.equal(calls, 1);
 });
 
+test('a Codex cyber-safety refusal before output releases the reservation and admits the next turn', async () => {
+  let calls = 0;
+  const f = fixture(async (selected, _context, options) => {
+    calls++;
+    await dispatchRequest(selected, options);
+    const stream = createAssistantMessageEventStream();
+    stream.push({
+      type: 'error',
+      reason: 'error',
+      error: {
+        ...message(),
+        provider: 'openai-codex',
+        api: 'openai-codex-responses',
+        stopReason: 'error',
+        errorMessage:
+          'Codex error: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.',
+      },
+    });
+    stream.end();
+    return stream;
+  });
+  const codex = { ...model, provider: 'openai-codex', api: 'openai-codex-responses' as const };
+  const first = await consume(f.stream, codex);
+  assert.equal(first.result.stopReason, 'error');
+  assert.equal(
+    first.result.errorMessage,
+    'Codex rejected the request: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.',
+  );
+  assert.equal(f.ledger.snapshot().accounting, 'known');
+  assert.equal(f.ledger.snapshot().used.tokens, 0);
+  await consume(f.stream, codex);
+  assert.equal(calls, 2, 'the next dispatch is admitted instead of stopping on unknown usage');
+});
+
 test('terminal output without usage is uncertain rather than a free success', async () => {
   const f = fixture(async (selected, _context, options) => {
     await dispatchRequest(selected, options);

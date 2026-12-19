@@ -28,6 +28,16 @@ export function isRejectionStatus(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
+/** Codex can return a policy refusal inside an HTTP 200 stream. Before any output, that refusal is like a 4xx rejection: no model answer started. */
+export function isProviderSafetyRejection(cause: string | undefined): boolean {
+  return /content was flagged for possible cybersecurity risk/i.test(cause ?? '');
+}
+
+export function describeProviderSafetyRejection(provider: string, cause: string | undefined): string {
+  const clean = plain(cause).replace(/^.*?error:\s*/i, '');
+  return `${providerName(provider)} rejected the request: ${clean || 'the content was flagged by its safety policy.'}`;
+}
+
 /** A failure that proves nothing about usage, in words that still read as transient so the turn is retried. */
 export function describeTransient(provider: string, cause: string | undefined): string {
   const name = providerName(provider);

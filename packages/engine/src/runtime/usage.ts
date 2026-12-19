@@ -45,7 +45,9 @@ import {
   describeClaudeCodeSignIn,
   describeFailure,
   describeRejection,
+  describeProviderSafetyRejection,
   describeTransient,
+  isProviderSafetyRejection,
   isRejectionStatus,
   scrubProviderCause,
   providerName,
@@ -1009,6 +1011,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
                 );
                 return;
               }
+            }
+            if (!producedOutput && !observedSettled && isProviderSafetyRejection(errorMessage)) {
+              rejection = describeProviderSafetyRejection(model.provider, errorMessage);
+              if (releaseRejected()) return;
             }
             if (!isClaudeCodeModel(model) && event.reason !== 'aborted' && interrupted(errorMessage, !producedOutput))
               return;
