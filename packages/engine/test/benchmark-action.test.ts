@@ -55,7 +55,7 @@ const submitResult = (submissions: number, submissionsLeft: number, secondsLeft:
 
 const untriedLine = (text: string) => text.split('\n').find((line) => line.startsWith('untried: '));
 const BASELINE_UNTRIED_LINE =
-  'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)';
+  'untried: high-yield Token-2022 (100), Meteora DLMM (76), Orca Whirlpools (66), Governance (34), SPL Token (28)';
 
 const isClientDiscoveryCall = (argv: readonly string[]) =>
   argv[0] === '/bin/sh' && argv[1] === '-c' && argv[2]?.includes('function scanRoots') === true;
@@ -131,6 +131,9 @@ const coverCheapestNativePrograms = (board: ReturnType<typeof createBenchmarkSco
     'BPF Loader',
   ]);
 
+const coverTestedApplicationRecipes = (board: ReturnType<typeof createBenchmarkScoreboard>) =>
+  coverReferencePrograms(board, ['Meteora DLMM', 'Orca Whirlpools', 'Raydium CPMM']);
+
 const coverAllNativePrograms = (board: ReturnType<typeof createBenchmarkScoreboard>) => {
   for (const program of programReference().programs)
     if (program.category === 'native') board.coveredPairs.add(`${program.id}:0`);
@@ -188,12 +191,13 @@ test('the benchmark scoreboard starts with the highest-yield untried programs, c
   assert.equal(lines[0], BASELINE_UNTRIED_LINE);
   assert.match(lines[1]!, /^score: headline 0 strict 0; listed instruction pairs 0$/);
   assert.equal(lines[0]?.includes('Memo ('), false);
-  assert.equal(lines[0]?.includes('Stake ('), true, 'the fifth-highest-yield reference program is shown');
-  assert.equal(lines[0]?.includes('Vote ('), false, 'the sixth untried reference program is truncated');
+  assert.equal(lines[0]?.includes('SPL Token ('), true, 'the fifth-highest-yield reference program is shown');
+  assert.equal(lines[0]?.includes('Stake Pool ('), false, 'the sixth untried reference program is truncated');
 });
 
 test('the benchmark scoreboard orders installed non-reference clients by instruction count', () => {
   const board = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(board);
   coverAllNativeProgramsExcept(board, ['System', 'Vote', 'Loader v4', 'SPL Record']);
   board.installedClients = [
     { name: 'system', address: SYSTEM_PROGRAM, instructionCount: 14 },
@@ -210,7 +214,8 @@ test('the benchmark scoreboard orders installed non-reference clients by instruc
 
 test('the benchmark scoreboard drops an untried native program after a scored pair or an empty-data attempt', () => {
   const associatedToken = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
-  const expected = 'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)';
+  const expected =
+    'untried: high-yield Token-2022 (100), Meteora DLMM (76), Orca Whirlpools (66), Governance (34), SPL Token (28)';
   const scoredBoard = createBenchmarkScoreboard();
   coverCheapestNativePrograms(scoredBoard);
   recordMeasuredSubmission(scoredBoard, 'token', { ok: true, newPairs: [`${associatedToken}:0`] });
@@ -228,12 +233,14 @@ test('the benchmark scoreboard drops an untried native program after a scored pa
 
 test('the benchmark scoreboard prints no untried opportunities once every native program is covered', () => {
   const board = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(board);
   coverAllNativePrograms(board);
   assert.equal(untriedLine(benchmarkScoreboardText(board)), 'untried: none');
 });
 
 test('the benchmark scoreboard excludes a reference program without a bundled recipe whose clients are absent from discovered installed packages', () => {
   const board = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(board);
   coverAllNativeProgramsExcept(board, ['Governance', 'Vote', 'Config', 'SPL Single Pool', 'SPL Record']);
   board.installedClients = [
     { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
@@ -245,6 +252,7 @@ test('the benchmark scoreboard excludes a reference program without a bundled re
 
 test('the benchmark scoreboard keeps a reference program without listed clients after installed-client discovery', () => {
   const board = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(board);
   coverAllNativeProgramsExcept(board, ['Vote']);
   board.installedClients = [
     { name: 'record', address: 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5', instructionCount: 5 },
@@ -369,18 +377,21 @@ test('the benchmark scoreboard removes an installed client after its program is 
   const record = 'recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5';
   const client = { name: 'record', address: record, instructionCount: 5 };
   const scoredBoard = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(scoredBoard);
   coverAllNativePrograms(scoredBoard);
   scoredBoard.installedClients = [client];
   recordMeasuredSubmission(scoredBoard, 'record', { ok: true, newPairs: [`${record}:0`] });
   assert.equal(untriedLine(benchmarkScoreboardText(scoredBoard)), 'untried: none');
 
   const coveredBoard = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(coveredBoard);
   coverAllNativePrograms(coveredBoard);
   coveredBoard.installedClients = [client];
   coveredBoard.coveredPairs.add(`${record}:1`);
   assert.equal(untriedLine(benchmarkScoreboardText(coveredBoard)), 'untried: none');
 
   const emptyDataBoard = createBenchmarkScoreboard();
+  coverTestedApplicationRecipes(emptyDataBoard);
   coverAllNativePrograms(emptyDataBoard);
   emptyDataBoard.installedClients = [client];
   emptyDataBoard.attemptedEmptyDataInstructions.set(record, 1);
@@ -1142,7 +1153,7 @@ test('measured_submit_tx discovers installed clients once and lists untouched hi
   assert.match(commands[0]!, /function scanRoots/);
   assert.equal(
     untriedLine(first.content[0].text),
-    'untried: high-yield Token-2022 (100), Governance (34), SPL Token (28), Stake Pool (27), Stake (17)',
+    'untried: high-yield Token-2022 (100), Meteora DLMM (76), Orca Whirlpools (66), Governance (34), SPL Token (28)',
   );
   assert.equal(first.content[0].text.includes('system (14)'), false);
   assert.equal(first.content[0].text.includes('memo (1)'), false);

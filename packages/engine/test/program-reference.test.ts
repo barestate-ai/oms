@@ -597,7 +597,7 @@ test('the bundled governance reference warns that deployments and instruction la
   assert.match(text, /legacy tags can still execute/);
 });
 
-test('tested core-program lifecycle recipes are discoverable and carry the bench signing contract', () => {
+test('tested program lifecycle recipes are discoverable and carry the bench signing contract', () => {
   const expected: Array<[string, string[]]> = [
     ['System', ['system-nonce-setup.mjs', 'system-nonce-use.mjs']],
     ['SPL Token', ['spl-token-lifecycle.mjs']],
@@ -614,6 +614,9 @@ test('tested core-program lifecycle recipes are discoverable and carry the bench
     ['Name Service', ['spl-name-service.mjs']],
     ['Governance', ['spl-governance.mjs']],
     ['Stake Pool', ['spl-stake-pool.mjs']],
+    ['Orca Whirlpools', ['orca-whirlpool-setup.mjs', 'orca-whirlpool-close.mjs']],
+    ['Meteora DLMM', ['meteora-dlmm-setup.mjs', 'meteora-dlmm-close.mjs']],
+    ['Raydium CPMM', ['raydium-cpmm-swaps.mjs']],
   ];
   for (const [name, files] of expected) {
     assert.match(lookupProgramReference(name), /Tested build scripts: available; ask for instruction "recipes"/, name);

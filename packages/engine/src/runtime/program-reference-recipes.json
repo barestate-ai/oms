@@ -132,6 +132,32 @@
       "emits": {
         "spl-stake-pool.mjs": ["out/780-stake-pool-create.b64", "out/781-stake-pool-ops.b64"]
       }
+    },
+    {
+      "name": "orca-whirlpool-lifecycle",
+      "programs": ["whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"],
+      "files": ["orca-whirlpool-setup.mjs", "orca-whirlpool-close.mjs"],
+      "emits": {
+        "orca-whirlpool-setup.mjs": ["out/790-orca-whirlpool-swap.b64", "out/791-orca-whirlpool-position.b64"],
+        "orca-whirlpool-close.mjs": ["out/792-orca-whirlpool-remove-liquidity.b64", "out/793-orca-whirlpool-close-position.b64"]
+      }
+    },
+    {
+      "name": "meteora-dlmm-lifecycle",
+      "programs": ["LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"],
+      "files": ["meteora-dlmm-setup.mjs", "meteora-dlmm-close.mjs"],
+      "emits": {
+        "meteora-dlmm-setup.mjs": ["out/800-meteora-dlmm-swap.b64", "out/801-meteora-dlmm-position.b64"],
+        "meteora-dlmm-close.mjs": ["out/802-meteora-dlmm-close-position.b64"]
+      }
+    },
+    {
+      "name": "raydium-cpmm-swaps",
+      "programs": ["CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"],
+      "files": ["raydium-cpmm-swaps.mjs"],
+      "emits": {
+        "raydium-cpmm-swaps.mjs": ["out/810-raydium-cpmm-swap-base-input.b64", "out/811-raydium-cpmm-swap-base-output.b64"]
+      }
     }
   ]
 }
