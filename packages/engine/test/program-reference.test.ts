@@ -619,7 +619,7 @@ test('tested core-program lifecycle recipes are discoverable and carry the bench
     assert.match(lookupProgramReference(name), /Tested build scripts: available; ask for instruction "recipes"/, name);
     const text = lookupProgramReference(name, 'recipes');
     assert.match(text, /read WALLET\.json, leave the wallet signature empty for the harness/, name);
-    assert.doesNotMatch(text, /\[truncated\]/, name);
+    assert.doesNotMatch(text, /truncated/i, name);
     for (const file of files) assert.ok(text.includes(`----- ${file} -----`), `${name}: ${file}`);
   }
   const splRecord = lookupProgramReference('SPL Record', 'write');

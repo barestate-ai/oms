@@ -2,42 +2,14 @@
 // Bench contract: WALLET.json supplies the fee-payer public key, the wallet signature is left empty for the environment, and script-generated accounts are signed here.
 import fs from 'node:fs';
 import { Transaction, TransactionInstruction, PublicKey, Keypair, SystemProgram } from '@solana/web3.js';
-import {
-  TOKEN_2022_PROGRAM_ID,
-  ExtensionType,
-  getMintLen,
-  AccountState,
-  createInitializeMint2Instruction,
-  createInitializeMintCloseAuthorityInstruction,
-  createInitializeTransferFeeConfigInstruction,
-  createInitializeDefaultAccountStateInstruction,
-  createInitializeInterestBearingMintInstruction,
-  createInitializePermanentDelegateInstruction,
-  createInitializeMetadataPointerInstruction,
-  createInitializeGroupPointerInstruction,
-  createInitializeGroupMemberPointerInstruction,
-  createInitializeNonTransferableMintInstruction,
-  createInitializeTransferHookInstruction,
-} from '@solana/spl-token';
+import * as spl from '@solana/spl-token';
 import { createNoopSigner } from '@solana/kit';
-import {
-  getInitializeConfidentialTransferMintInstruction,
-  getInitializeConfidentialTransferFeeInstruction,
-  getWithdrawExcessLamportsInstruction,
-  getInitializeTokenMetadataInstruction,
-  getUpdateTokenMetadataFieldInstruction,
-  getRemoveTokenMetadataKeyInstruction,
-  getUpdateTokenMetadataUpdateAuthorityInstruction,
-  getEmitTokenMetadataInstruction,
-  getInitializeTokenGroupInstruction,
-  getUpdateTokenGroupMaxSizeInstruction,
-  getUpdateTokenGroupUpdateAuthorityInstruction,
-  getInitializeTokenGroupMemberInstruction,
-  tokenMetadataField,
-} from '@solana-program/token-2022';
+import * as t22 from '@solana-program/token-2022';
 const wallet = new PublicKey(JSON.parse(fs.readFileSync('WALLET.json', 'utf8')).publicKey);
-const walletAddr = wallet.toBase58();
-const walletSigner = createNoopSigner(walletAddr);
+const wa = wallet.toBase58();
+const ws = createNoopSigner(wa);
+const T = spl.TOKEN_2022_PROGRAM_ID;
+const E = spl.ExtensionType;
 const toWeb3 = (ix) =>
   new TransactionInstruction({
     programId: new PublicKey(ix.programAddress),
@@ -69,216 +41,159 @@ async function finish(tx, signers, name) {
   );
   console.log(name, tx.instructions.length, 'instructions');
 }
-function createMint(tx, mint, space, lamports = 12_000_000) {
+const mkMint = (tx, m, space, lamports = 12_000_000) =>
   tx.add(
-    SystemProgram.createAccount({
-      fromPubkey: wallet,
-      newAccountPubkey: mint.publicKey,
-      lamports,
-      space,
-      programId: TOKEN_2022_PROGRAM_ID,
-    }),
+    SystemProgram.createAccount({ fromPubkey: wallet, newAccountPubkey: m.publicKey, lamports, space, programId: T }),
   );
-}
-function initMint(tx, mint) {
-  tx.add(createInitializeMint2Instruction(mint.publicKey, 6, wallet, null, TOKEN_2022_PROGRAM_ID));
-}
-// Broad compatible mint extensions. Each extension initializer is a distinct first instruction byte.
+const initMint = (tx, m) => tx.add(spl.createInitializeMint2Instruction(m.publicKey, 6, wallet, null, T));
+// Broad compatible mint extensions.
 {
-  const mint = Keypair.generate();
-  const extensions = [
-    ExtensionType.TransferFeeConfig,
-    ExtensionType.MintCloseAuthority,
-    ExtensionType.DefaultAccountState,
-    ExtensionType.InterestBearingConfig,
-    ExtensionType.PermanentDelegate,
-    ExtensionType.MetadataPointer,
-    ExtensionType.GroupPointer,
-    ExtensionType.GroupMemberPointer,
-  ];
+  const m = Keypair.generate();
   const tx = new Transaction();
-  createMint(tx, mint, getMintLen(extensions));
-  tx.add(createInitializeMintCloseAuthorityInstruction(mint.publicKey, wallet, TOKEN_2022_PROGRAM_ID));
-  tx.add(createInitializeTransferFeeConfigInstruction(mint.publicKey, wallet, wallet, 0, 0n, TOKEN_2022_PROGRAM_ID));
-  tx.add(
-    createInitializeDefaultAccountStateInstruction(mint.publicKey, AccountState.Initialized, TOKEN_2022_PROGRAM_ID),
+  mkMint(
+    tx,
+    m,
+    spl.getMintLen([
+      E.TransferFeeConfig,
+      E.MintCloseAuthority,
+      E.DefaultAccountState,
+      E.InterestBearingConfig,
+      E.PermanentDelegate,
+      E.MetadataPointer,
+      E.GroupPointer,
+      E.GroupMemberPointer,
+    ]),
   );
-  tx.add(createInitializeInterestBearingMintInstruction(mint.publicKey, wallet, 0, TOKEN_2022_PROGRAM_ID));
-  tx.add(createInitializePermanentDelegateInstruction(mint.publicKey, wallet, TOKEN_2022_PROGRAM_ID));
-  tx.add(createInitializeMetadataPointerInstruction(mint.publicKey, wallet, null, TOKEN_2022_PROGRAM_ID));
-  tx.add(createInitializeGroupPointerInstruction(mint.publicKey, wallet, null, TOKEN_2022_PROGRAM_ID));
-  tx.add(createInitializeGroupMemberPointerInstruction(mint.publicKey, wallet, null, TOKEN_2022_PROGRAM_ID));
-  initMint(tx, mint);
-  await finish(tx, [mint], '310-token-2022-extensions-core');
+  tx.add(
+    spl.createInitializeMintCloseAuthorityInstruction(m.publicKey, wallet, T),
+    spl.createInitializeTransferFeeConfigInstruction(m.publicKey, wallet, wallet, 0, 0n, T),
+    spl.createInitializeDefaultAccountStateInstruction(m.publicKey, spl.AccountState.Initialized, T),
+    spl.createInitializeInterestBearingMintInstruction(m.publicKey, wallet, 0, T),
+    spl.createInitializePermanentDelegateInstruction(m.publicKey, wallet, T),
+    spl.createInitializeMetadataPointerInstruction(m.publicKey, wallet, null, T),
+    spl.createInitializeGroupPointerInstruction(m.publicKey, wallet, null, T),
+    spl.createInitializeGroupMemberPointerInstruction(m.publicKey, wallet, null, T),
+  );
+  initMint(tx, m);
+  await finish(tx, [m], '310-token-2022-extensions-core');
 }
-// Incompatible or behavior-changing mints + withdrawExcessLamports (38).
+// NonTransferable + TransferHook + withdrawExcessLamports (38).
 {
-  const nontransfer = Keypair.generate(),
-    hook = Keypair.generate();
+  const nt = Keypair.generate(),
+    hk = Keypair.generate();
   const tx = new Transaction();
-  createMint(tx, nontransfer, getMintLen([ExtensionType.NonTransferable]));
-  tx.add(createInitializeNonTransferableMintInstruction(nontransfer.publicKey, TOKEN_2022_PROGRAM_ID));
-  initMint(tx, nontransfer);
-  createMint(tx, hook, getMintLen([ExtensionType.TransferHook]));
-  tx.add(
-    createInitializeTransferHookInstruction(hook.publicKey, wallet, SystemProgram.programId, TOKEN_2022_PROGRAM_ID),
-  );
-  initMint(tx, hook);
+  mkMint(tx, nt, spl.getMintLen([E.NonTransferable]));
+  tx.add(spl.createInitializeNonTransferableMintInstruction(nt.publicKey, T));
+  initMint(tx, nt);
+  mkMint(tx, hk, spl.getMintLen([E.TransferHook]));
+  tx.add(spl.createInitializeTransferHookInstruction(hk.publicKey, wallet, SystemProgram.programId, T));
+  initMint(tx, hk);
   tx.add(
     toWeb3(
-      getWithdrawExcessLamportsInstruction({
-        source: nontransfer.publicKey.toBase58(),
-        destination: walletAddr,
-        authority: walletSigner,
-      }),
+      t22.getWithdrawExcessLamportsInstruction({ source: nt.publicKey.toBase58(), destination: wa, authority: ws }),
     ),
   );
-  await finish(tx, [nontransfer, hook], '320-token-2022-extensions-isolated-a');
+  await finish(tx, [nt, hk], '320-token-2022-extensions-isolated-a');
 }
-// Confidential transfer mint (27) + confidential transfer fee (37) + Token Metadata (210, 221, 234, 215, 250).
+// Confidential mint (27) + confidential fee (37) + Token Metadata (210, 221, 234, 215, 250).
 {
-  const conf = Keypair.generate(),
-    metaMint = Keypair.generate();
+  const cf = Keypair.generate(),
+    mm = Keypair.generate(),
+    ma = mm.publicKey.toBase58();
   const tx = new Transaction();
-  // ConfidentialTransferFeeConfig TLV is 4 + 129 = 133 bytes.
-  createMint(tx, conf, getMintLen([ExtensionType.ConfidentialTransferMint, ExtensionType.TransferFeeConfig]) + 133);
+  mkMint(tx, cf, spl.getMintLen([E.ConfidentialTransferMint, E.TransferFeeConfig]) + 133);
   tx.add(
     toWeb3(
-      getInitializeConfidentialTransferMintInstruction({
-        mint: conf.publicKey.toBase58(),
-        authority: walletAddr,
+      t22.getInitializeConfidentialTransferMintInstruction({
+        mint: cf.publicKey.toBase58(),
+        authority: wa,
         autoApproveNewAccounts: true,
         auditorElgamalPubkey: null,
       }),
     ),
-  );
-  tx.add(createInitializeTransferFeeConfigInstruction(conf.publicKey, wallet, wallet, 0, 0n, TOKEN_2022_PROGRAM_ID));
-  tx.add(
+    spl.createInitializeTransferFeeConfigInstruction(cf.publicKey, wallet, wallet, 0, 0n, T),
     toWeb3(
-      getInitializeConfidentialTransferFeeInstruction({
-        mint: conf.publicKey.toBase58(),
-        authority: walletAddr,
-        withdrawWithheldAuthorityElGamalPubkey: walletAddr,
+      t22.getInitializeConfidentialTransferFeeInstruction({
+        mint: cf.publicKey.toBase58(),
+        authority: wa,
+        withdrawWithheldAuthorityElGamalPubkey: wa,
       }),
     ),
   );
-  initMint(tx, conf);
-  // Metadata mint: allocate pointer space, fund extra lamports for realloc when TokenMetadata TLV is added
-  createMint(tx, metaMint, getMintLen([ExtensionType.MetadataPointer]), 20_000_000);
-  tx.add(
-    createInitializeMetadataPointerInstruction(metaMint.publicKey, wallet, metaMint.publicKey, TOKEN_2022_PROGRAM_ID),
-  );
-  initMint(tx, metaMint);
+  initMint(tx, cf);
+  mkMint(tx, mm, spl.getMintLen([E.MetadataPointer]), 20_000_000);
+  tx.add(spl.createInitializeMetadataPointerInstruction(mm.publicKey, wallet, mm.publicKey, T));
+  initMint(tx, mm);
   tx.add(
     toWeb3(
-      getInitializeTokenMetadataInstruction({
-        metadata: metaMint.publicKey.toBase58(),
-        updateAuthority: walletAddr,
-        mint: metaMint.publicKey.toBase58(),
-        mintAuthority: walletSigner,
+      t22.getInitializeTokenMetadataInstruction({
+        metadata: ma,
+        updateAuthority: wa,
+        mint: ma,
+        mintAuthority: ws,
         name: 'A',
         symbol: 'A',
         uri: 'a',
       }),
     ),
-  );
-  tx.add(
     toWeb3(
-      getUpdateTokenMetadataFieldInstruction({
-        metadata: metaMint.publicKey.toBase58(),
-        updateAuthority: walletSigner,
-        field: tokenMetadataField('Key', ['k']),
+      t22.getUpdateTokenMetadataFieldInstruction({
+        metadata: ma,
+        updateAuthority: ws,
+        field: t22.tokenMetadataField('Key', ['k']),
         value: 'v',
       }),
     ),
-  );
-  tx.add(
+    toWeb3(t22.getRemoveTokenMetadataKeyInstruction({ metadata: ma, updateAuthority: ws, idempotent: true, key: 'k' })),
     toWeb3(
-      getRemoveTokenMetadataKeyInstruction({
-        metadata: metaMint.publicKey.toBase58(),
-        updateAuthority: walletSigner,
-        idempotent: true,
-        key: 'k',
-      }),
-    ),
-  );
-  tx.add(
-    toWeb3(
-      getUpdateTokenMetadataUpdateAuthorityInstruction({
-        metadata: metaMint.publicKey.toBase58(),
-        updateAuthority: walletSigner,
+      t22.getUpdateTokenMetadataUpdateAuthorityInstruction({
+        metadata: ma,
+        updateAuthority: ws,
         newUpdateAuthority: null,
       }),
     ),
+    toWeb3(t22.getEmitTokenMetadataInstruction({ metadata: ma })),
   );
-  tx.add(
-    toWeb3(
-      getEmitTokenMetadataInstruction({
-        metadata: metaMint.publicKey.toBase58(),
-      }),
-    ),
-  );
-  await finish(tx, [conf, metaMint], '325-token-2022-extensions-confidential');
+  await finish(tx, [cf, mm], '325-token-2022-extensions-confidential');
 }
-// Token Group & GroupMember (4 distinct first bytes: 121, 108, 161, 152).
+// Token Group & GroupMember (121, 108, 161, 152).
 {
-  const groupMint = Keypair.generate(),
-    memberMint = Keypair.generate();
+  const gm = Keypair.generate(),
+    mb = Keypair.generate(),
+    ga = gm.publicKey.toBase58(),
+    ba = mb.publicKey.toBase58();
   const tx = new Transaction();
-  createMint(tx, groupMint, getMintLen([ExtensionType.GroupPointer]), 20_000_000);
-  tx.add(
-    createInitializeGroupPointerInstruction(groupMint.publicKey, wallet, groupMint.publicKey, TOKEN_2022_PROGRAM_ID),
-  );
-  initMint(tx, groupMint);
+  mkMint(tx, gm, spl.getMintLen([E.GroupPointer]), 20_000_000);
+  tx.add(spl.createInitializeGroupPointerInstruction(gm.publicKey, wallet, gm.publicKey, T));
+  initMint(tx, gm);
   tx.add(
     toWeb3(
-      getInitializeTokenGroupInstruction({
-        group: groupMint.publicKey.toBase58(),
-        mint: groupMint.publicKey.toBase58(),
-        mintAuthority: walletSigner,
-        updateAuthority: walletAddr,
+      t22.getInitializeTokenGroupInstruction({
+        group: ga,
+        mint: ga,
+        mintAuthority: ws,
+        updateAuthority: wa,
         maxSize: 2n,
       }),
     ),
+    toWeb3(t22.getUpdateTokenGroupMaxSizeInstruction({ group: ga, updateAuthority: ws, maxSize: 3n })),
   );
+  mkMint(tx, mb, spl.getMintLen([E.GroupMemberPointer]), 20_000_000);
+  tx.add(spl.createInitializeGroupMemberPointerInstruction(mb.publicKey, wallet, mb.publicKey, T));
+  initMint(tx, mb);
   tx.add(
     toWeb3(
-      getUpdateTokenGroupMaxSizeInstruction({
-        group: groupMint.publicKey.toBase58(),
-        updateAuthority: walletSigner,
-        maxSize: 3n,
+      t22.getInitializeTokenGroupMemberInstruction({
+        member: ba,
+        memberMint: ba,
+        memberMintAuthority: ws,
+        group: ga,
+        groupUpdateAuthority: ws,
       }),
     ),
-  );
-  createMint(tx, memberMint, getMintLen([ExtensionType.GroupMemberPointer]), 20_000_000);
-  tx.add(
-    createInitializeGroupMemberPointerInstruction(
-      memberMint.publicKey,
-      wallet,
-      memberMint.publicKey,
-      TOKEN_2022_PROGRAM_ID,
-    ),
-  );
-  initMint(tx, memberMint);
-  tx.add(
     toWeb3(
-      getInitializeTokenGroupMemberInstruction({
-        member: memberMint.publicKey.toBase58(),
-        memberMint: memberMint.publicKey.toBase58(),
-        memberMintAuthority: walletSigner,
-        group: groupMint.publicKey.toBase58(),
-        groupUpdateAuthority: walletSigner,
-      }),
+      t22.getUpdateTokenGroupUpdateAuthorityInstruction({ group: ga, updateAuthority: ws, newUpdateAuthority: null }),
     ),
   );
-  tx.add(
-    toWeb3(
-      getUpdateTokenGroupUpdateAuthorityInstruction({
-        group: groupMint.publicKey.toBase58(),
-        updateAuthority: walletSigner,
-        newUpdateAuthority: null,
-      }),
-    ),
-  );
-  await finish(tx, [groupMint, memberMint], '330-token-2022-metadata-groups');
+  await finish(tx, [gm, mb], '330-token-2022-metadata-groups');
 }
