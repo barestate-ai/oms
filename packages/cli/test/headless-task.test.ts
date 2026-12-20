@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { createChatSession, type ChatSession } from '@oms/engine';
+import { createChatSession, ManagedCheckpointRecoveryBlockedError, type ChatSession } from '@oms/engine';
 import { createChatFixture } from '../../engine/test-support/chat-fixture.ts';
 import { readHeadlessTaskFile, runHeadlessTask, type HeadlessTaskOptions } from '../src/headless.ts';
 
@@ -339,6 +339,27 @@ test('headless task reports an exhausted cap as CAP_REACHED and exits nonzero', 
   assert.ok(seen.some((event) => event.type === 'state' && (event as any).data.state === 'stopped_at_cap'));
   assert.equal(seen.at(-1)?.type, 'error');
   assert.equal((seen.at(-1) as any).data.code, 'CAP_REACHED');
+});
+
+test('managed checkpoint recovery failure emits a typed structured action without changing legacy fields', async (t) => {
+  const f = await fixture(t);
+  const detail =
+    'The managed gateway reports worker usage as unknown. Start a new task; OMS will not guess or clear it.';
+  f.options.start = async () => {
+    throw new ManagedCheckpointRecoveryBlockedError(detail, 'start-new-task');
+  };
+
+  assert.equal(await runHeadlessTask(f.options), 1);
+  const seen = events(f.lines);
+  const terminal = seen.at(-1) as any;
+  assert.equal(terminal.type, 'error');
+  assert.equal(terminal.data.code, 'OMS_FAILED');
+  assert.equal(terminal.data.retryable, false);
+  assert.equal(terminal.data.kind, 'managed_checkpoint_recovery_blocked');
+  assert.equal(terminal.data.detail, detail);
+  assert.equal(terminal.data.action, 'start-new-task');
+  assert.match(terminal.data.message, /^Saved usage is unresolved; checkpoint recovery is blocked\./);
+  assert.ok(seen.some((event) => event.type === 'state' && (event as any).data.state === 'crashed'));
 });
 
 test('managed inference defaults to a priced OpenAI control model without exposing its token to provider auth', async (t) => {

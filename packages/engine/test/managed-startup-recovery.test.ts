@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { ManagedCheckpointRecoveryBlockedError } from '../src/runtime/managed-reconciliation.ts';
 import { openConversation } from '../src/runtime/session-environment.ts';
 import { createSessionLifecycle } from '../src/runtime/session-lifecycle.ts';
 import { openBudgetJournal } from '../src/runtime/usage.ts';
@@ -211,7 +212,14 @@ test('conversation startup reports legacy unresolved usage with a start-new-task
       root,
       life,
     ),
-    /checkpoint recovery is blocked.*Start a new task; OMS will not guess or clear it/,
+    (error) => {
+      assert.ok(error instanceof ManagedCheckpointRecoveryBlockedError);
+      assert.equal(error.kind, 'managed_checkpoint_recovery_blocked');
+      assert.equal(error.action, 'start-new-task');
+      assert.match(error.detail, /Start a new task; OMS will not guess or clear it/);
+      assert.match(error.message, /checkpoint recovery is blocked/);
+      return true;
+    },
   );
   life.budgetJournal?.close();
 });

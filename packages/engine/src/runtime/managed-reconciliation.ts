@@ -14,6 +14,22 @@ export interface ManagedRecoveryBlock {
   readonly action: ManagedRecoveryAction;
 }
 
+export const MANAGED_CHECKPOINT_RECOVERY_BLOCKED = 'managed_checkpoint_recovery_blocked' as const;
+
+/** Bounded startup refusal whose detail and next action are safe to expose through structured task events. */
+export class ManagedCheckpointRecoveryBlockedError extends Error {
+  readonly kind = MANAGED_CHECKPOINT_RECOVERY_BLOCKED;
+  readonly detail: string;
+  readonly action: ManagedRecoveryAction;
+
+  constructor(detail: string, action: ManagedRecoveryAction) {
+    super(`Saved usage is unresolved; checkpoint recovery is blocked. ${detail}`);
+    this.name = 'ManagedCheckpointRecoveryBlockedError';
+    this.detail = detail;
+    this.action = action;
+  }
+}
+
 export interface ManagedBudgetRecovery {
   readonly confirmed: readonly string[];
   readonly blocked: readonly ManagedRecoveryBlock[];

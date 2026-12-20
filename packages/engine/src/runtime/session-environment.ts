@@ -27,7 +27,11 @@ import { taskRoot, type SessionRoot } from './session-root.ts';
 import { verifierBackendOptions } from './task-definition.ts';
 import { taskContext, type TaskContext } from './task-context.ts';
 import { openBudgetJournal } from './usage.ts';
-import { reconcileManagedBudget, type ManagedBudgetRecovery } from './managed-reconciliation.ts';
+import {
+  ManagedCheckpointRecoveryBlockedError,
+  reconcileManagedBudget,
+  type ManagedBudgetRecovery,
+} from './managed-reconciliation.ts';
 import { hideKnowledgeInSession } from './knowledge-service.ts';
 import { createVerifierBackend } from './verifier-backend.ts';
 
@@ -167,6 +171,8 @@ export async function openConversation(
       : options.modelProxy
         ? 'The managed reconciler could not make the journal safe to admit new work. Restore access, then retry this checkpoint; OMS will not guess or clear usage.'
         : 'Saved usage is pending or unknown and this process has no managed reconciler. Restore the original runtime configuration, then retry this checkpoint; OMS will not guess or clear usage.';
+    if (options.modelProxy)
+      throw new ManagedCheckpointRecoveryBlockedError(detail, block?.action ?? 'restore-gateway-access');
     throw new Error(`Saved usage is unresolved; checkpoint recovery is blocked. ${detail}`);
   }
   if (restoredBudget.activeOperationId) {
