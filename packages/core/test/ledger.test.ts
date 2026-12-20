@@ -234,6 +234,53 @@ test('uncertain outcomes retain reservations across restart and block further ad
   assert.equal(replay.snapshot().used.tokens, 80);
 });
 
+test('authoritative not-dispatched proof reconciles crash uncertainty without erasing observed usage', () => {
+  const { ledger } = fixture();
+  ledger.reserve(reservation);
+  ledger.settle({
+    dispatchId: 'dispatch-1',
+    receiptId: 'uncertain-1',
+    outcome: 'uncertain',
+    tokens: null,
+    spendMicroUsd: null,
+  });
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+  assert.equal(
+    ledger.settle({
+      dispatchId: 'dispatch-1',
+      receiptId: 'proof-1',
+      outcome: 'not_dispatched',
+      tokens: 0,
+      spendMicroUsd: 0,
+    }).ok,
+    true,
+  );
+  assert.equal(ledger.snapshot().accounting, 'known');
+  assert.equal(ledger.snapshot().used.tokens, 0);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 0);
+  assert.equal(ledger.reserve({ ...reservation, dispatchId: 'dispatch-2', attempt: 2 }).ok, true);
+
+  const observed = fixture();
+  observed.ledger.reserve(reservation);
+  observed.ledger.settle({
+    dispatchId: 'dispatch-1',
+    receiptId: 'partial',
+    outcome: 'uncertain',
+    tokens: 10,
+    spendMicroUsd: 20,
+  });
+  assert.equal(
+    observed.ledger.settle({
+      dispatchId: 'dispatch-1',
+      receiptId: 'bad-zero',
+      outcome: 'not_dispatched',
+      tokens: 0,
+      spendMicroUsd: 0,
+    }).ok,
+    false,
+  );
+});
+
 test('unknown pricing is not free, partial usage cannot refund a reservation', () => {
   const { ledger } = fixture();
   const refused = ledger.reserve({ ...reservation, spendMicroUsd: null });
@@ -396,6 +443,11 @@ test('provenance participates in reservation identity and is detached from calle
     });
     assert.equal(result.ok ? '' : result.code, 'E_CONFLICT');
   }
+  const recoveryVariant = ledger.reserve({
+    ...workerReservation,
+    provenance: { ...workerReservation.provenance, reconciliation: 'managed-v1' as const },
+  });
+  assert.equal(recoveryVariant.ok ? '' : recoveryVariant.code, 'E_CONFLICT');
   const snapshot = ledger.reservations();
   assert.equal(Reflect.set(snapshot[0]!.provenance!, 'modelId', 'changed'), false);
   assert.equal(Reflect.deleteProperty(snapshot, '0'), false);
@@ -419,6 +471,7 @@ test('invalid provenance is refused both on admission and journal replay; old re
     { ...workerReservation.provenance, modelId: 3 },
     { ...workerReservation.provenance, endpointId: '' },
     { ...workerReservation.provenance, policyVersion: '' },
+    { ...workerReservation.provenance, reconciliation: 'other' },
   ]) {
     const { ledger, events } = fixture();
     const malformed = { ...workerReservation, provenance } as never;

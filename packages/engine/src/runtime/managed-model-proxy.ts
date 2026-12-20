@@ -39,12 +39,39 @@ export interface ManagedModelProxy {
   profile?: 'oms-pro' | 'oms-flash' | 'oms-auto';
 }
 
+/** Identity the local budget ledger durably reserved before any managed request was sent. */
+export interface ManagedBudgetIdentity {
+  readonly dispatchId: string;
+}
+
+/** Server identities deterministically derived from the durable local admission, never reused across retries. */
+export function managedReconciliationIds(dispatchId: string): {
+  logicalTurnId: string;
+  router: string;
+  planner: string;
+  worker: string;
+} {
+  return {
+    logicalTurnId: `${dispatchId}:turn`,
+    router: `${dispatchId}:router`,
+    planner: `${dispatchId}:planner`,
+    worker: `${dispatchId}:worker`,
+  };
+}
+
+function managedBudgetIdentity(options: SimpleStreamOptions | undefined): ManagedBudgetIdentity | undefined {
+  const value = (options as (SimpleStreamOptions & { omsManagedBudget?: unknown }) | undefined)?.omsManagedBudget;
+  if (!value || typeof value !== 'object') return undefined;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.dispatchId === 'string' ? (candidate as unknown as ManagedBudgetIdentity) : undefined;
+}
+
 interface RouteDecision {
   workerKey: string;
   plannerKey: string;
 }
 
-interface UsageTotals {
+export interface UsageTotals {
   input: number;
   output: number;
   cacheRead: number;
@@ -196,7 +223,7 @@ function integer(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function receiptUsage(value: unknown): UsageTotals | undefined {
+export function managedReceiptUsage(value: unknown): UsageTotals | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const receipt = value as Record<string, unknown>;
   if (!integer(receipt.tokens) || !integer(receipt.spendMicroUsd)) return undefined;
@@ -440,6 +467,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       outputCap: number;
       attempt: number;
       additionalUsage?: UsageTotals;
+      dispatchId?: string;
       /** Prior control-plane usage to disclose when this phase fails after a receipt. */
       failureUsage?: UsageTotals;
       thinkingLevel?: string;
@@ -450,7 +478,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
     const response = await openSse(
       '/api/managed/dispatches',
       {
-        dispatchId: randomUUID(),
+        dispatchId: input.dispatchId ?? randomUUID(),
         sessionId: input.sessionId,
         logicalTurnId: input.logicalTurnId,
         attempt: input.attempt,
@@ -488,7 +516,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           receiptOutcome = outcome;
           continue;
         }
-        const usage = receiptUsage(envelope.receipt);
+        const usage = managedReceiptUsage(envelope.receipt);
         if (
           !integer(value.tokens) ||
           !integer(value.spendMicroUsd) ||
@@ -592,13 +620,15 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
       const signal = options?.signal;
       const discovery = await managedDiscovery(signal);
       const current = await managedSession(signal, discovery.policyVersion);
-      const logicalTurnId = randomUUID();
+      const budget = managedBudgetIdentity(options);
+      const recovery = budget ? managedReconciliationIds(budget.dispatchId) : undefined;
+      const logicalTurnId = recovery?.logicalTurnId ?? randomUUID();
       const latestUser = [...context.messages].reverse().find((message) => message.role === 'user');
       const outputCap = Math.max(1, options?.maxTokens ?? model.maxTokens ?? 4096);
       const route = (await request(
         '/api/managed/routes',
         {
-          dispatchId: randomUUID(),
+          dispatchId: recovery?.router ?? randomUUID(),
           sessionId: current.sessionId,
           logicalTurnId,
           attempt: 1,
@@ -613,7 +643,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
         decision: RouteDecision;
         routerReceipt: { tokens: number; spendMicroUsd: number };
       };
-      const additionalUsage = receiptUsage(route.routerReceipt);
+      const additionalUsage = managedReceiptUsage(route.routerReceipt);
       if (!additionalUsage) throw new Error('Managed routing returned untrustworthy usage');
       let attempt = 1;
       let workerContext = context;
@@ -628,6 +658,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
             context: advisoryContext(context),
             outputCap: Math.min(outputCap, 4096),
             attempt: ++attempt,
+            dispatchId: recovery?.planner,
             failureUsage: { ...additionalUsage },
             ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
           },
@@ -673,6 +704,7 @@ export function managedProxyStream(proxy: ManagedModelProxy, wallClockMs = 60 * 
           context: workerContext,
           outputCap,
           attempt: ++attempt,
+          dispatchId: recovery?.worker,
           additionalUsage,
           ...(options?.reasoning ? { thinkingLevel: options.reasoning } : {}),
         },
