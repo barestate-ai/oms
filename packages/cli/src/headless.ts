@@ -7,6 +7,7 @@ import {
   type ChatSessionOptions,
   CLAUDE_CODE_CONTEXT_OVERFLOW,
   createChatSession,
+  ManagedCheckpointRecoveryBlockedError,
   hideKnowledgeBlocks,
   resolveChatFolder,
   validateChainRpcUrl,
@@ -611,10 +612,10 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
     terminalWritten = true;
     events.event('done', { summary });
   };
-  const failure = (code: string, message: string, retryable: boolean) => {
+  const failure = (code: string, message: string, retryable: boolean, extra: Record<string, unknown> = {}) => {
     if (terminalWritten) return;
     terminalWritten = true;
-    events.event('error', { code, message: clean(bounded(message)), retryable });
+    events.event('error', { code, message: clean(bounded(message)), retryable, ...extra });
   };
   let chat: ChatSession | undefined;
   let stopRequested = false;
@@ -911,7 +912,14 @@ export async function runHeadlessTask(options: HeadlessTaskOptions): Promise<num
     const message = error instanceof Error ? error.message : 'headless run failed';
     events.event('step', { id: 'task', status: 'failed', detail: clean(bounded(message, 500)) });
     events.event('state', { state: 'crashed', terminal: true, reason: clean(bounded(message, 500)) });
-    failure('OMS_FAILED', message, false);
+    failure(
+      'OMS_FAILED',
+      message,
+      false,
+      error instanceof ManagedCheckpointRecoveryBlockedError
+        ? { kind: error.kind, detail: clean(bounded(error.detail, 1_000)), action: error.action }
+        : {},
+    );
     return 1;
   } finally {
     try {

@@ -306,6 +306,7 @@ export async function createSessionModel(
     subscriptionExempt: options.subscriptionSpendExempt,
     subscribed: (provider) => modelRuntime.isUsingSubscription(provider),
     logicalTurnId: () => hooks.turn.id,
+    managedReconciliation: options.modelProxy !== undefined,
     onBareBadRequest: () => hooks.trim.forgetReasoning(),
   });
   session.agent.streamFunction = (model, context, streamOptions) => {

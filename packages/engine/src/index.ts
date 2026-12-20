@@ -15,6 +15,11 @@ export { assertWritable } from './runtime/sandbox-tools.ts';
 export * from './runtime/session.ts';
 export * from './runtime/verifier-backend.ts';
 export * from './runtime/usage.ts';
+export {
+  MANAGED_CHECKPOINT_RECOVERY_BLOCKED,
+  ManagedCheckpointRecoveryBlockedError,
+  type ManagedRecoveryAction,
+} from './runtime/managed-reconciliation.ts';
 export * from './runtime/run-record.ts';
 export { registerOmsCatalog } from './runtime/catalog.ts';
 export {

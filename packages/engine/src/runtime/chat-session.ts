@@ -109,7 +109,7 @@ export async function createChatSession(options: ChatSessionOptions): Promise<Ch
     const { execution, processes } = claimRuntime(options, root, life);
     // Only a repository that already exists has hooks and config worth guarding; a new one the user asked for must work.
     const protectedFiles = PROTECTED_GIT_FILES.filter((file) => existsSync(join(root.codeRoot, file)));
-    const conversation = openConversation(options, root, life);
+    const conversation = await openConversation(options, root, life);
     life.discardUnused = () => {
       const saved = conversation.manager.getSessionFile();
       if (conversation.budget.reservations().length || (saved && existsSync(saved))) return;

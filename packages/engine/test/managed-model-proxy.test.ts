@@ -154,9 +154,11 @@ test('managed zero-use rejection carries control-plane usage into local budget a
     contextWindow: 272_000,
     cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   } as Model<Api>;
+  const calls: Array<{ url: string; body: any }> = [];
   const transport: typeof fetch = async (input, init) => {
     const url = String(input);
     const body = JSON.parse(String(init?.body ?? '{}'));
+    calls.push({ url, body });
     if (url.endsWith('/api/models')) {
       return Response.json({ policyVersion: 'test-policy', profiles: ['oms-auto'] });
     }
@@ -223,6 +225,7 @@ test('managed zero-use rejection carries control-plane usage into local budget a
     allocate: createDispatchAllocator(),
     maxOutputTokens: 128,
     logicalTurnId: () => 'managed-zero-turn',
+    managedReconciliation: true,
     streamFunction: managedProxyStream(
       { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transport },
       1234,
@@ -239,6 +242,14 @@ test('managed zero-use rejection carries control-plane usage into local budget a
   assert.equal(ledger.snapshot().accounting, 'known');
   assert.equal(ledger.snapshot().used.tokens, 3);
   assert.equal(ledger.snapshot().used.spendMicroUsd, 30);
+  const admission = ledger.reservations()[0]!;
+  assert.equal(admission.provenance?.reconciliation, 'managed-v1');
+  const route = calls.find((call) => call.url.endsWith('/api/managed/routes'))?.body;
+  const worker = calls.find((call) => call.url.endsWith('/api/managed/dispatches'))?.body;
+  assert.equal(route.logicalTurnId, `${admission.dispatchId}:turn`);
+  assert.equal(route.dispatchId, `${admission.dispatchId}:router`);
+  assert.equal(worker.logicalTurnId, `${admission.dispatchId}:turn`);
+  assert.equal(worker.dispatchId, `${admission.dispatchId}:worker`);
 });
 
 test('planner rejection preserves prior router and planner usage for local accounting', async () => {

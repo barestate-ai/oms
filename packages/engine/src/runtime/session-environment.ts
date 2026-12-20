@@ -27,6 +27,11 @@ import { taskRoot, type SessionRoot } from './session-root.ts';
 import { verifierBackendOptions } from './task-definition.ts';
 import { taskContext, type TaskContext } from './task-context.ts';
 import { openBudgetJournal } from './usage.ts';
+import {
+  ManagedCheckpointRecoveryBlockedError,
+  reconcileManagedBudget,
+  type ManagedBudgetRecovery,
+} from './managed-reconciliation.ts';
 import { hideKnowledgeInSession } from './knowledge-service.ts';
 import { createVerifierBackend } from './verifier-backend.ts';
 
@@ -111,11 +116,13 @@ export function claimRuntime(
 }
 
 /** The saved conversation, its budget journal and its trace; interactive sessions get budgeted execution windows. */
-export function openConversation(
+export async function openConversation(
   options: CommonSessionOptions,
   root: SessionRoot,
   life: SessionLifecycle,
-): Pick<RuntimeEnvironment, 'manager' | 'sessionId' | 'executionMode' | 'budget' | 'withExecution' | 'allocate'> {
+): Promise<
+  Pick<RuntimeEnvironment, 'manager' | 'sessionId' | 'executionMode' | 'budget' | 'withExecution' | 'allocate'>
+> {
   const { controller } = life;
   const clock = options.clock ?? Date.now;
   const executionMode = options.executionMode ?? 'bounded';
@@ -145,9 +152,29 @@ export function openConversation(
       if (!result.ok) throw new Error(result.message);
     }
   }
+  let recovery: ManagedBudgetRecovery | undefined;
+  if (budget.snapshot().accounting !== 'known' && executionMode !== 'interactive' && options.modelProxy) {
+    recovery = await reconcileManagedBudget(options.modelProxy, budget, controller.signal, {
+      reservationTimes: budgetJournal.reservationTimes,
+      now: clock,
+    });
+  }
   const restoredBudget = budget.snapshot();
-  if (restoredBudget.accounting !== 'known' && executionMode !== 'interactive')
-    throw new Error('Saved usage is pending or unknown; reconcile it before resuming this conversation');
+  if (restoredBudget.accounting !== 'known' && executionMode !== 'interactive') {
+    const block = recovery?.blocked[0];
+    const extra =
+      recovery && recovery.blocked.length > 1
+        ? ` ${recovery.blocked.length - 1} other request(s) also remain unconfirmed.`
+        : '';
+    const detail = block
+      ? `${block.detail}${extra}`
+      : options.modelProxy
+        ? 'The managed reconciler could not make the journal safe to admit new work. Restore access, then retry this checkpoint; OMS will not guess or clear usage.'
+        : 'Saved usage is pending or unknown and this process has no managed reconciler. Restore the original runtime configuration, then retry this checkpoint; OMS will not guess or clear usage.';
+    if (options.modelProxy)
+      throw new ManagedCheckpointRecoveryBlockedError(detail, block?.action ?? 'restore-gateway-access');
+    throw new Error(`Saved usage is unresolved; checkpoint recovery is blocked. ${detail}`);
+  }
   if (restoredBudget.activeOperationId) {
     const ended = budget.endOperation(restoredBudget.activeOperationId);
     if (!ended.ok) throw new Error(ended.message);
@@ -277,7 +304,7 @@ export async function startTaskEnvironment(
   if (backend.executionIdentity !== config.executionIdentity) {
     throw new Error("The approved runtime identity differs from this task's pinned runtime");
   }
-  const conversation = openConversation(options, root, life);
+  const conversation = await openConversation(options, root, life);
   const runner = createVerifierRunner(backend);
   const baseEvaluator = createEvaluator({
     ...context.roots,

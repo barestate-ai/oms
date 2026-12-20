@@ -68,7 +68,7 @@ import {
   type ObservedUsage,
 } from './claude-code.ts';
 export { CLAUDE_CODE_CONTEXT_OVERFLOW } from './claude-code.ts';
-import type { ManagedDispatchOutcome, ManagedDispatchRole } from './managed-model-proxy.ts';
+import type { ManagedBudgetIdentity, ManagedDispatchOutcome, ManagedDispatchRole } from './managed-model-proxy.ts';
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -116,6 +116,8 @@ export interface MeteredStreamOptions {
   readonly concurrent?: boolean;
   /** Helpers leave enough budget for the chat to consume their reports. */
   readonly headroom?: () => { tokens: number; spendMicroUsd: number };
+  /** Mark admissions whose managed server dispatch identities are derivable for crash reconciliation. */
+  readonly managedReconciliation?: boolean;
   /** Called when the provider rejects a request with a bare 400 that gives no reason, before the turn is retried. */
   readonly onBareBadRequest?: () => void;
   readonly observeModelUsage?: ModelUsageObserver;
@@ -656,7 +658,7 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
           dispatchId: id,
           logicalTurnId: identity.logicalTurnId,
           attempt: identity.attempt,
-          provenance: identity,
+          provenance: config.managedReconciliation ? { ...identity, reconciliation: 'managed-v1' as const } : identity,
           ...bound,
         });
         if (!admission.ok || admission.duplicate) {
@@ -825,6 +827,10 @@ export function createMeteredStream(config: MeteredStreamOptions): StreamFn {
         const request = Promise.resolve().then(() => {
           controller.signal.throwIfAborted();
           reportModelUsage = config.observeModelUsage?.(model);
+          if (config.managedReconciliation) {
+            (providerOptions as typeof providerOptions & { omsManagedBudget: ManagedBudgetIdentity }).omsManagedBudget =
+              { dispatchId: id };
+          }
           return config.streamFunction(model, context, providerOptions);
         });
         const source = await Promise.race([request, aborted]);
@@ -1055,6 +1061,8 @@ export interface BudgetJournalOptions {
 }
 export interface BudgetJournal {
   ledger: BudgetLedger;
+  /** Durable admission times recovered before this process added its restart receipts. */
+  readonly reservationTimes: ReadonlyMap<string, number>;
   close(): void;
 }
 
@@ -1156,6 +1164,11 @@ export function openBudgetJournal(options: BudgetJournalOptions): BudgetJournal 
     }
     return {
       ledger,
+      reservationTimes: new Map(
+        events.flatMap((event) =>
+          event.type === 'budget_reserve' ? [[event.reservation.dispatchId, event.at] as const] : [],
+        ),
+      ),
       close() {
         if (!closed) {
           closed = true;

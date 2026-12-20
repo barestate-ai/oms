@@ -6,7 +6,10 @@ export type ExecutionMode = 'interactive' | 'bounded';
 export type DispatchProvenance = Pick<
   DispatchIdentity,
   'role' | 'provider' | 'modelId' | 'endpointId' | 'policyVersion'
->;
+> & {
+  /** Durable recovery contract whose server dispatch identities derive from this reservation. */
+  readonly reconciliation?: 'managed-v1';
+};
 
 /** Caller-supplied bounds, not estimated prices. Null means no trustworthy bound. */
 export interface DispatchReservation {
@@ -142,7 +145,8 @@ function validProvenance(value: unknown): value is DispatchProvenance {
     'endpointId' in value &&
     identity(value.endpointId) &&
     'policyVersion' in value &&
-    identity(value.policyVersion)
+    identity(value.policyVersion) &&
+    (!('reconciliation' in value) || value.reconciliation === 'managed-v1')
   );
 }
 
@@ -158,6 +162,7 @@ function copyReservation(input: DispatchReservation): DispatchReservation {
             modelId: value.modelId,
             endpointId: value.endpointId,
             policyVersion: value.policyVersion,
+            ...(value.reconciliation === undefined ? {} : { reconciliation: value.reconciliation }),
           }),
         }
       : {}),
@@ -180,7 +185,8 @@ function sameReservation(a: DispatchReservation, b: DispatchReservation): boolea
         x.provider === y.provider &&
         x.modelId === y.modelId &&
         x.endpointId === y.endpointId &&
-        x.policyVersion === y.policyVersion)
+        x.policyVersion === y.policyVersion &&
+        x.reconciliation === y.reconciliation)
   );
 }
 
@@ -388,8 +394,8 @@ export function createBudgetLedger(options: BudgetLedgerOptions): BudgetLedger {
     if (entry === undefined) return failure('E_CONFLICT', 'receipt has no admitted dispatch');
     if (entry.outcome === 'known' || entry.outcome === 'not_dispatched')
       return failure('E_CONFLICT', 'dispatch already has final usage');
-    if (input.outcome === 'not_dispatched' && entry.outcome === 'uncertain')
-      return failure('E_CONFLICT', 'uncertain dispatch requires usage reconciliation');
+    // A trusted reconciler may replace crash-conservative uncertainty with authoritative zero-use proof.
+    // Positive usage already observed locally still contradicts that proof through the check below.
     if (
       (input.tokens !== null && input.tokens < entry.observedTokens) ||
       (input.spendMicroUsd !== null && input.spendMicroUsd < entry.observedSpend)
