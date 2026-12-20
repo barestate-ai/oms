@@ -165,7 +165,7 @@ test('authoritative zero-use receipts reconcile as known zero rather than not di
   assert.equal(ledger.snapshot().used.spendMicroUsd, 0);
 });
 
-test('authoritative absence reconciles crash uncertainty as not dispatched and frees the reservation', async () => {
+test('missing dispatch records remain unresolved because admission may still be in flight', async () => {
   const ledger = fixture();
   const missing = Object.fromEntries(
     ['router', 'planner', 'worker'].map((role) => [`${dispatchId}:${role}`, 'missing']),
@@ -177,18 +177,42 @@ test('authoritative absence reconciles crash uncertainty as not dispatched and f
     recoveryOptions,
   );
 
-  assert.deepEqual(recovery.confirmed, [dispatchId]);
-  assert.equal(ledger.snapshot().accounting, 'known');
-  assert.equal(ledger.snapshot().used.tokens, 0);
-  assert.equal(ledger.snapshot().used.spendMicroUsd, 0);
-  assert.equal(
-    ledger.receipts().find((entry) => entry.receiptId === `managed-reconcile:${dispatchId}`)?.outcome,
-    'not_dispatched',
+  assert.deepEqual(recovery.confirmed, []);
+  assert.equal(recovery.blocked[0]?.action, 'restore-gateway-access');
+  assert.match(recovery.blocked[0]?.detail ?? '', /admission may still be in flight/i);
+  assert.match(recovery.blocked[0]?.detail ?? '', /wrong gateway/i);
+  assert.match(recovery.blocked[0]?.detail ?? '', /will not guess or clear/i);
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+  assert.equal(ledger.snapshot().used.tokens, 1_000);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 1_000);
+});
+
+test('a missing worker after settled router and planner usage remains unresolved', async () => {
+  const ledger = fixture();
+  const recovery = await reconcileManagedBudget(
+    {
+      baseUrl: 'https://gateway.test/oms',
+      token: 'task-token',
+      fetch: transportFor({
+        [`${dispatchId}:router`]: { status: 'settled', receipt: receipt('router', 'known', 0, 30, { inputTokens: 3 }) },
+        [`${dispatchId}:planner`]: {
+          status: 'settled',
+          receipt: receipt('planner', 'known', 6, 60, { inputTokens: 4, outputTokens: 2 }),
+        },
+        [`${dispatchId}:worker`]: 'missing',
+      }),
+    },
+    ledger,
+    undefined,
+    recoveryOptions,
   );
-  assert.equal(
-    ledger.reserve({ dispatchId: 'next', logicalTurnId: 'next-turn', attempt: 1, tokens: 1, spendMicroUsd: 1 }).ok,
-    true,
-  );
+
+  assert.deepEqual(recovery.confirmed, []);
+  assert.equal(recovery.blocked[0]?.action, 'restore-gateway-access');
+  assert.match(recovery.blocked[0]?.detail ?? '', /admission may still be in flight/i);
+  assert.equal(ledger.snapshot().accounting, 'unknown');
+  assert.equal(ledger.snapshot().used.tokens, 1_000);
+  assert.equal(ledger.snapshot().used.spendMicroUsd, 1_000);
 });
 
 test('expired reserved dispatches reconcile through their authoritative not-dispatched receipts', async () => {
@@ -219,13 +243,21 @@ test('expired reserved dispatches reconcile through their authoritative not-disp
   );
 });
 
-test('expired gateway history never turns a missing receipt into zero usage', async () => {
+test('old missing planner history is not confused with an unused planner', async () => {
   const ledger = fixture();
-  const missing = Object.fromEntries(
-    ['router', 'planner', 'worker'].map((role) => [`${dispatchId}:${role}`, 'missing']),
-  );
   const recovery = await reconcileManagedBudget(
-    { baseUrl: 'https://gateway.test/oms', token: 'task-token', fetch: transportFor(missing) },
+    {
+      baseUrl: 'https://gateway.test/oms',
+      token: 'task-token',
+      fetch: transportFor({
+        [`${dispatchId}:router`]: { status: 'settled', receipt: receipt('router', 'known', 0, 30, { inputTokens: 3 }) },
+        [`${dispatchId}:planner`]: 'missing',
+        [`${dispatchId}:worker`]: {
+          status: 'settled',
+          receipt: receipt('worker', 'known', 10, 100, { inputTokens: 6, outputTokens: 4 }),
+        },
+      }),
+    },
     ledger,
     undefined,
     { reservationTimes: new Map([[dispatchId, 0]]), now: () => 30 * 86_400_000 },
@@ -233,7 +265,7 @@ test('expired gateway history never turns a missing receipt into zero usage', as
 
   assert.deepEqual(recovery.confirmed, []);
   assert.equal(recovery.blocked[0]?.action, 'start-new-task');
-  assert.match(recovery.blocked[0]?.detail ?? '', /too old for non-arrival proof/i);
+  assert.match(recovery.blocked[0]?.detail ?? '', /unused planner from purged gateway history/i);
   assert.equal(ledger.snapshot().accounting, 'unknown');
   assert.equal(ledger.snapshot().used.spendMicroUsd, 1_000);
 });
@@ -250,8 +282,8 @@ test('a generic 404 is not mistaken for authoritative dispatch absence', async (
   );
 
   assert.deepEqual(recovery.confirmed, []);
-  assert.equal(recovery.blocked[0]?.action, 'start-new-task');
-  assert.match(recovery.blocked[0]?.detail ?? '', /did not return a trustworthy/i);
+  assert.equal(recovery.blocked[0]?.action, 'restore-gateway-access');
+  assert.match(recovery.blocked[0]?.detail ?? '', /did not expose dispatch reconciliation/i);
   assert.equal(ledger.snapshot().accounting, 'unknown');
 });
 
@@ -262,7 +294,10 @@ test('downstream usage without its router receipt remains unresolved rather than
       baseUrl: 'https://gateway.test/oms',
       token: 'task-token',
       fetch: transportFor({
-        [`${dispatchId}:router`]: 'missing',
+        [`${dispatchId}:router`]: {
+          status: 'expired_not_dispatched',
+          receipt: receipt('router', 'not_dispatched', 0, 0),
+        },
         [`${dispatchId}:planner`]: 'missing',
         [`${dispatchId}:worker`]: {
           status: 'settled',
@@ -277,7 +312,7 @@ test('downstream usage without its router receipt remains unresolved rather than
 
   assert.deepEqual(recovery.confirmed, []);
   assert.equal(recovery.blocked[0]?.action, 'start-new-task');
-  assert.match(recovery.blocked[0]?.detail ?? '', /control-plane charge cannot be confirmed/i);
+  assert.match(recovery.blocked[0]?.detail ?? '', /phase history is inconsistent/i);
   assert.equal(ledger.snapshot().accounting, 'unknown');
   assert.equal(ledger.snapshot().used.spendMicroUsd, 1_000);
 });

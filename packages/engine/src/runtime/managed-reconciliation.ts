@@ -20,15 +20,16 @@ export interface ManagedBudgetRecovery {
 }
 
 export interface ManagedBudgetRecoveryOptions {
-  /** Durable budget_reserve timestamps. Missing or expired history never proves non-arrival. */
+  /** Durable budget_reserve timestamps used only to distinguish an unused optional planner from purged history. */
   readonly reservationTimes?: ReadonlyMap<string, number>;
   readonly now?: () => number;
 }
 
 /** Server-side settled dispatch rows are retained for 30 days; stay one day inside that contract. */
-const MISSING_DISPATCH_PROOF_MS = 29 * 86_400_000;
+const PLANNER_ABSENCE_PROOF_MS = 29 * 86_400_000;
 
 type PhaseResolution =
+  | { readonly state: 'missing' }
   | { readonly state: 'zero' }
   | { readonly state: 'used'; readonly usage: UsageTotals }
   | { readonly state: 'blocked'; readonly detail: string; readonly action: ManagedRecoveryAction };
@@ -63,6 +64,14 @@ function untrustworthy(role: string): PhaseResolution {
     state: 'blocked',
     detail: `The managed gateway did not return a trustworthy ${role} receipt. Start a new task; OMS will not guess or clear it.`,
     action: 'start-new-task',
+  };
+}
+
+function missingDispatch(role: string, action: ManagedRecoveryAction = 'restore-gateway-access'): PhaseResolution {
+  return {
+    state: 'blocked',
+    detail: `The managed gateway has no durable ${role} dispatch record. The crashed request may never have reached admission, its admission may still be in flight, or this may be the wrong gateway. Restore the original gateway and retry this checkpoint; if the record remains absent, start a new task. OMS will not guess or clear it.`,
+    action,
   };
 }
 
@@ -130,7 +139,6 @@ async function reconcilePhase(
   ids: ReturnType<typeof managedReconciliationIds>,
   role: (typeof phases)[number],
   signal: AbortSignal | undefined,
-  missingIsProof: boolean,
 ): Promise<PhaseResolution> {
   const transport = proxy.fetch ?? globalThis.fetch;
   const dispatchId = ids[role];
@@ -159,18 +167,17 @@ async function reconcilePhase(
   } catch {
     return untrustworthy(role);
   }
-  // Admission creates the durable row before any upstream call, and these IDs are client-generated.
-  // Only the admission store's exact dispatch-absence answer proves non-arrival; a missing route,
-  // proxy 404, or older gateway deployment is not evidence of zero use.
+  // A missing row is not proof of non-arrival: the crashed request may still be ahead of durable
+  // admission, or this may be a different gateway store. Phase-order receipts below decide what
+  // a missing row can and cannot prove.
   if (response.status === 404) {
     const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
     const detail = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : undefined;
-    if (detail?.code !== 'NOT_FOUND' || detail.message !== 'Managed dispatch not found.') return untrustworthy(role);
-    if (missingIsProof) return { state: 'zero' };
+    if (detail?.code === 'NOT_FOUND' && detail.message === 'Managed dispatch not found.') return { state: 'missing' };
     return {
       state: 'blocked',
-      detail: `The managed ${role} dispatch is too old for non-arrival proof. Start a new task; OMS will not guess or clear it.`,
-      action: 'start-new-task',
+      detail: `The managed gateway did not expose dispatch reconciliation for ${role}. Restore the original gateway, then retry this checkpoint.`,
+      action: 'restore-gateway-access',
     };
   }
   if (!response.ok) {
@@ -206,10 +213,10 @@ async function reconcileManagedDispatch(
   ledger: BudgetLedger,
   dispatchId: string,
   signal?: AbortSignal,
-  missingIsProof = false,
+  missingPlannerIsProof = false,
 ): Promise<{ confirmed: true } | { confirmed: false; block: ManagedRecoveryBlock }> {
   const ids = managedReconciliationIds(dispatchId);
-  const results = await Promise.all(phases.map((role) => reconcilePhase(proxy, ids, role, signal, missingIsProof)));
+  const results = await Promise.all(phases.map((role) => reconcilePhase(proxy, ids, role, signal)));
   const blocked = results.find((result) => result.state === 'blocked');
   if (blocked) {
     return {
@@ -217,21 +224,49 @@ async function reconcileManagedDispatch(
       block: { dispatchId, detail: blocked.detail, action: blocked.action },
     };
   }
-  const [router, planner, worker] = results;
-  if (router?.state === 'zero' && (planner?.state === 'used' || worker?.state === 'used')) {
-    return {
-      confirmed: false,
-      block: {
-        dispatchId,
-        detail:
-          'The managed gateway has downstream usage but no durable router receipt, so the control-plane charge cannot be confirmed. Start a new task; OMS will not guess or clear it.',
-        action: 'start-new-task',
-      },
-    };
+  const [router, planner, worker] = results as [PhaseResolution, PhaseResolution, PhaseResolution];
+  const inconsistent = (detail: string) => ({
+    confirmed: false as const,
+    block: { dispatchId, detail, action: 'start-new-task' as const },
+  });
+  if (router.state === 'missing') {
+    const missing = missingDispatch('router');
+    if (missing.state !== 'blocked') throw new Error('unreachable');
+    return { confirmed: false, block: { dispatchId, detail: missing.detail, action: missing.action } };
   }
+  if (router.state === 'zero') {
+    if (planner.state !== 'missing' || worker.state !== 'missing') {
+      return inconsistent(
+        'The managed gateway has downstream usage but an authoritative not-dispatched router receipt, so the phase history is inconsistent. Start a new task; OMS will not guess or clear it.',
+      );
+    }
+  } else if (planner.state === 'missing') {
+    if (worker.state === 'missing') {
+      const missing = missingDispatch('worker');
+      if (missing.state !== 'blocked') throw new Error('unreachable');
+      return { confirmed: false, block: { dispatchId, detail: missing.detail, action: missing.action } };
+    }
+    if (!missingPlannerIsProof) {
+      return inconsistent(
+        'The managed planner dispatch is too old to distinguish an unused planner from purged gateway history. Start a new task; OMS will not guess or clear it.',
+      );
+    }
+  } else if (planner.state === 'zero') {
+    if (worker.state !== 'missing') {
+      return inconsistent(
+        'The managed gateway has worker usage after an authoritative not-dispatched planner receipt, so the phase history is inconsistent. Start a new task; OMS will not guess or clear it.',
+      );
+    }
+  } else if (worker.state === 'missing') {
+    const missing = missingDispatch('worker');
+    if (missing.state !== 'blocked') throw new Error('unreachable');
+    return { confirmed: false, block: { dispatchId, detail: missing.detail, action: missing.action } };
+  }
+  const effectivePlanner: PhaseResolution = planner.state === 'missing' ? { state: 'zero' } : planner;
+  const effectiveWorker: PhaseResolution = worker.state === 'missing' ? { state: 'zero' } : worker;
   let usage = zeroUsage();
   let providerReached = false;
-  for (const result of results) {
+  for (const result of [router, effectivePlanner, effectiveWorker]) {
     if (result.state !== 'used') continue;
     providerReached = true;
     usage = addUsage(usage, result.usage);
@@ -293,8 +328,8 @@ export async function reconcileManagedBudget(
       continue;
     }
     const reservedAt = options.reservationTimes?.get(dispatchId);
-    const missingIsProof = reservedAt !== undefined && now - reservedAt < MISSING_DISPATCH_PROOF_MS;
-    const result = await reconcileManagedDispatch(proxy, ledger, dispatchId, combined, missingIsProof);
+    const missingPlannerIsProof = reservedAt !== undefined && now - reservedAt < PLANNER_ABSENCE_PROOF_MS;
+    const result = await reconcileManagedDispatch(proxy, ledger, dispatchId, combined, missingPlannerIsProof);
     if (result.confirmed) confirmed.push(dispatchId);
     else blocked.push(result.block);
   }
