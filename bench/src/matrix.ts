@@ -30,11 +30,23 @@ export const SUBSCRIPTION_MODELS: Record<Harness, Record<string, ContenderModel>
   // OMS signs in to the ChatGPT subscription through pi's `openai-codex` provider.
   oms3: {
     'gpt-sol': sub('openai-codex', 'gpt-6.1-sol', 272_000),
+    'gpt-luna': sub('openai-codex', 'gpt-6-luna', 272_000),
+    'gpt-astra': {
+      ...sub('openai-codex', 'gpt-6.3-astra', 272_000),
+      ...catalogThinking('openai-codex', 'gpt-6.2-astra'),
+    },
     // OMS drives the installed Claude Code CLI as its model (provider `claude-code`, alias `opus` = Claude Opus 5.5).
     // Subscription serves the standard 200k window; 1M needs a `[1m]` opt-in the connector does not send.
     'opus-sub': sub('claude-code', 'opus', 200_000, 'anthropic-messages'),
   },
-  codex: { 'gpt-sol': sub('openai', 'gpt-6.1-sol', 272_000) },
+  codex: {
+    'gpt-sol': sub('openai', 'gpt-6.1-sol', 272_000),
+    'gpt-luna': sub('openai', 'gpt-6-luna', 272_000),
+    'gpt-astra': {
+      ...sub('openai', 'gpt-6.3-astra', 272_000),
+      ...catalogThinking('openai', 'gpt-6.2-astra'),
+    },
+  },
   'claude-code': { 'opus-sub': sub('anthropic', 'claude-opus-5-5', 1_000_000, 'anthropic-messages') },
 };
 
@@ -42,7 +54,11 @@ export type OnlineLabel = 'web + Solana MCP';
 /** Every published cell is online: its own web search and fetch plus the official Solana MCP. */
 const ONLINE: Record<string, OnlineLabel> = {
   'codex-web:gpt-sol': 'web + Solana MCP',
+  'codex-web:gpt-luna': 'web + Solana MCP',
+  'codex-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:gpt-sol': 'web + Solana MCP',
+  'oms3-web:gpt-luna': 'web + Solana MCP',
+  'oms3-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:opus-sub': 'web + Solana MCP',
   'oms3-web:inkling-2-mini': 'web + Solana MCP',
   'claude-code-web:opus-sub': 'web + Solana MCP',

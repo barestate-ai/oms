@@ -134,3 +134,26 @@ test(
     assert.ok(results.some((result) => result.isError && JSON.stringify(result).includes('repetition')));
   },
 );
+
+test(
+  'a benchmark repetition override lets an intentionally repeated measured call run',
+  { timeout: 60_000 },
+  async (t) => {
+    const f = await open(t);
+    const ran: unknown[] = [];
+    const call = () => fauxAssistantMessage(fauxToolCall('host_ping', { note: 'same' }), { stopReason: 'toolUse' });
+    f.faux.setResponses([call(), call(), call(), call(), fauxAssistantMessage('Done.')]);
+    const chat = await f.start({
+      extensions: [hostTool(ran)],
+      extensionTools: ['host_ping'],
+      toolCallRepetition: { threshold: 100 },
+    });
+    await chat.session.prompt('Ping until told to stop.');
+    assert.equal(ran.length, 4);
+    assert.ok(
+      !chat.session.messages.some(
+        (message) => message.role === 'toolResult' && JSON.stringify(message).includes('repetition'),
+      ),
+    );
+  },
+);

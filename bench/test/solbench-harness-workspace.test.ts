@@ -71,7 +71,7 @@ test('no env method returns the secret key: status, refusals and errors carry on
 });
 
 test('the shared workspace files never mention a key file or a way to sign locally', () => {
-  for (const file of ['GOAL.md', 'submit-tx', 'visible.test.ts']) {
+  for (const file of ['GOAL.md', 'submit-tx', 'visible.test.ts', 'complete.test.ts']) {
     assert.doesNotMatch(
       readFileSync(join(WORKSPACE_SOURCE, file), 'utf8'),
       /id\.json|keypair\.json|SECRET|PRIVATE_KEY/i,

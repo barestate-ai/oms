@@ -121,7 +121,12 @@ test('submissions after the 30-minute deadline are refused without counting', as
   });
   try {
     assert.equal(((await env.handle(rpc('solbench_submit', [unsigned([2])]))) as any).result.ok, true);
+    assert.equal(env.status().deadlineReached, false);
+    clock = 30 * 60_000 - 1;
+    assert.equal(env.status().secondsLeft, 0);
+    assert.equal(env.status().deadlineReached, false);
     clock = 30 * 60_000;
+    assert.equal(env.status().deadlineReached, true);
     assert.match(
       ((await env.handle(rpc('solbench_submit', [unsigned([2])]))) as any).error.message,
       /wall clock is over/,

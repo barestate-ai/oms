@@ -85,6 +85,8 @@ export interface CommonSessionOptions {
   executionMode?: ExecutionMode;
   /** Opt-in model/user command previews and session-scoped read_log; never verifier output. */
   outputMode?: 'head-tail';
+  /** Benchmark runner only: an already-admitted final provider stream may finish this far after the logical wall cap so its usage receipt can settle. New provider dispatches still stop at caps.wallClockMs. */
+  wallClockCompletionGraceMs?: number;
   /** Trusted clock injection for deterministic execution-window tests. */
   clock?: () => number;
   sessionId?: string;
@@ -109,6 +111,10 @@ export interface CommonSessionOptions {
   modelProxy?: { baseUrl: string; token: string };
   /** Web access (web_search, web_fetch, Solana MCP), host-side. Absent means the tools do not exist: the bench never sets it. */
   web?: WebConfig;
+  /** Optional repetition-guard override; benchmark contenders may intentionally repeat one measured action script. */
+  toolCallRepetition?: { threshold?: number; window?: number };
+  /** Benchmark runner only: measured-action cells use the adaptive scoreboard and clock-pace procedure. */
+  cappedWorkRules?: 'standard' | 'benchmark';
   /** Trusted editor integration: file buffers and terminal launches stay host-side and are never repository-discovered. */
   clientIo?: ClientIo;
 }
@@ -121,6 +127,10 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   edgeCheck?: boolean;
   /** Headless no-progress continuations before stopping; Infinity disables that benchmark-hostile guard. */
   maxNoProgressTurns?: number;
+  /** Benchmark-only mutable external state: do not reuse verifier evidence keyed only by immutable workspace bytes. */
+  disableVerifierCache?: boolean;
+  /** Benchmark runner only: many premature proposals must not permanently block a long-running score task. */
+  maxReopen?: number;
 }
 export interface HarnessVerification {
   itemId: string;

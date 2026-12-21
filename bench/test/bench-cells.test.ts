@@ -5,18 +5,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { hostAllowed, publicAddress, startEgressProxy } from '../src/egress.ts';
-import { buildSubscriptionLaunch, parseCliUsage } from '../src/harnesses.ts';
+import { benchInputTokens, buildSubscriptionLaunch, parseCliUsage } from '../src/harnesses.ts';
 import { HARNESSES, parseContender, SUBSCRIPTION_MODELS } from '../src/matrix.ts';
 import { codexCredential } from '../src/subscription.ts';
 import { benchAgentImage, defaultHarnessEnvironment } from '@oms/engine';
 
-test('the three published cells parse; everything else is not a cell', () => {
+test('the published cells parse; everything else is not a cell', () => {
   assert.deepEqual(parseContender('oms3-web:gpt-sol'), {
     harness: 'oms3',
     modelKey: 'gpt-sol',
     online: 'web + Solana MCP',
   });
   assert.deepEqual(parseContender('codex-web:gpt-sol')?.harness, 'codex');
+  assert.deepEqual(parseContender('codex-web:gpt-astra')?.harness, 'codex');
+  assert.deepEqual(parseContender('codex-web:gpt-luna')?.harness, 'codex');
+  assert.deepEqual(parseContender('oms3-web:gpt-astra')?.harness, 'oms3');
+  assert.deepEqual(parseContender('oms3-web:gpt-luna')?.harness, 'oms3');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-luna']?.id, 'gpt-6-luna');
+  assert.equal(SUBSCRIPTION_MODELS.codex['gpt-luna']?.id, 'gpt-6-luna');
+  assert.equal(SUBSCRIPTION_MODELS.codex['gpt-astra']?.id, 'gpt-6.3-astra');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.deepEqual(parseContender('claude-code-web:opus-sub')?.harness, 'claude-code');
   for (const id of ['oms3:gpt-sol', 'oms-web:gpt-sol', 'codex-web:opus', 'fusion:auto', ''])
     assert.equal(parseContender(id), null);
@@ -24,6 +32,13 @@ test('the three published cells parse; everything else is not a cell', () => {
   for (const models of Object.values(SUBSCRIPTION_MODELS))
     for (const model of Object.values(models))
       assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test('the subscription input reserve covers the full model window at the runtime byte conversion', () => {
+  const astra = SUBSCRIPTION_MODELS.oms3['gpt-astra']!;
+  assert.equal(astra.contextWindow, 272_000);
+  assert.equal(benchInputTokens({ modelDefinition: astra, funding: 'subscription' }), 816_000);
+  assert.equal(benchInputTokens({ modelDefinition: astra, funding: 'api' }), 131_072);
 });
 
 test('hostnames match exactly or by wildcard subdomain, and only public addresses pass', () => {
@@ -98,12 +113,13 @@ test('subscription launches use the tunnel, never a provider URL, key or token',
 test('token usage is read from each CLI output and never guessed', () => {
   assert.equal(parseCliUsage('codex', 'no events here'), null);
   const codex = [
-    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5}}',
+    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5,"reasoning_output_tokens":3}}',
     '{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":10,"output_tokens":7}}',
   ].join('\n');
   assert.deepEqual(parseCliUsage('codex', codex), {
     inputTokens: 80,
     outputTokens: 12,
+    reasoningTokens: 3,
     cacheReadTokens: 70,
     cacheWriteTokens: 0,
     turns: 2,
@@ -116,6 +132,7 @@ test('token usage is read from each CLI output and never guessed', () => {
   assert.deepEqual(parseCliUsage('claude-code', claude), {
     inputTokens: 4,
     outputTokens: 9,
+    reasoningTokens: 0,
     cacheReadTokens: 20,
     cacheWriteTokens: 6,
     turns: 3,

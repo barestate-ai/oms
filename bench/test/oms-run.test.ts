@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertNoAnthropicCredential,
+  ensureContenderModel,
   omsCellArgs,
   omsWebArgs,
   onlineStamp,
   transcriptHitUsageLimit,
 } from '../src/oms-run.ts';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { registerOmsCatalog } from '@oms/engine';
 import { lostSubscriptionAuth, stageSubscriptionLogin } from '../src/external.ts';
 import { parseContender, SUBSCRIPTION_MODELS } from '../src/matrix.ts';
 import { INKLING_MODEL } from '../src/inkling.ts';
@@ -79,6 +82,25 @@ test('the OMS Claude Code cell parses as OMS on claude-code/opus, online', () =>
   assert.equal(model.provider, 'claude-code');
   assert.equal(model.id, 'opus');
   assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test('a newly released Codex model registers over the built-in provider without a prior override', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oms-astra-model-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const authPath = join(dir, 'auth.json');
+  writeFileSync(authPath, '{}');
+  const runtime = await ModelRuntime.create({
+    authPath,
+    modelsPath: null,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  registerOmsCatalog(runtime);
+  const model = ensureContenderModel(runtime, SUBSCRIPTION_MODELS.oms3!['gpt-astra']!);
+  assert.equal(model?.provider, 'openai-codex');
+  assert.equal(model?.id, 'gpt-6.3-astra');
+  assert.equal(model?.api, 'openai-codex-responses');
+  assert.ok(model?.cost.input && model.cost.input > 0, 'admission requires the priced catalog shape');
 });
 
 test('the Claude Code cell launches with web on, no input cap and no key; the Codex cell keeps its input cap', () => {

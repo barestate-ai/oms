@@ -202,6 +202,35 @@ export const CLAUDE_CAPPED_WORK = lines(
   ),
 );
 
+/** Benchmark measured-action sessions use exact submit feedback for breadth-versus-exploit allocation, with clock pace as the only brake. */
+export const BENCH_CAPPED_WORK = lines(
+  'Capped Solana work procedure:',
+  words(
+    '1. Before the first capped action, write a ledger file with at least five candidate families drawn from the task, the program',
+    'index and installed packages. Give each family a stable lowercase label; record prerequisites, guessed useful work per action',
+    'and an action budget for each, and revise the ledger after measured results.',
+  ),
+  words(
+    '2. Explore with uncapped simulation before spending actions. Use measured_submit_tx for every capped transaction submission;',
+    'never invoke ./submit-tx directly.',
+  ),
+  words(
+    '3. After each measured submission, use its exact newPairs, score, submissionsLeft and secondsLeft scoreboard. Probe breadth',
+    'across independent ledger families early; once a family is the best measured scorer, put remaining submissions into that family',
+    'while it keeps scoring, packed across independent deployments in v0/LUT transactions when profitable.',
+  ),
+  words(
+    '4. Pace only against the clock: if submissions are outrunning the rate required by the remaining budget, measured_submit_tx may',
+    'pace-gate a too-early capped call before it consumes budget. Use that gap for uncapped simulation, construction or analysis of',
+    'independent work; never run a long idle sleep. Otherwise do not slow sending. Never hold back a verified action because a fuller',
+    'or higher-value action might become available.',
+  ),
+  words(
+    "5. One refused admin or initialize instruction does not rule out a program. Check the live deployment's existing configuration",
+    "and the installed SDK's high-level helpers for operations your wallet can authorize before dropping that family.",
+  ),
+);
+
 // Verified in oms-bench-report-work/sdk-deps/node_modules/@anchor-lang/core (1.2.2):
 // dist/cjs/error.js (IdlInstructionStub) and dist/cjs/program/index.js (fetchIdl).
 export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
@@ -220,13 +249,27 @@ export const CLAUDE_DEPLOYMENT_KNOWLEDGE = lines(
     'existing pools or configs and authority requirements, and SDK helpers. Use it before giving up on a program after an',
     'authority or initialize refusal.',
   ),
+  words(
+    'Large public registries can exceed the web_fetch excerpt. When the result names a locally saved full page, parse that file',
+    'with grep, jq or sed and count the unique identifiers yourself; never treat the visible prefix as the whole registry.',
+  ),
+  words(
+    'When many instructions reuse the same accounts, a versioned transaction with address lookup tables can fit much more verified',
+    'work than a legacy transaction. Create or extend lookup tables in uncapped setup when the task permits, simulate the compiled',
+    'size and account resolution, and fall back to legacy only when lookup tables are unsupported or not profitable.',
+  ),
 );
 
 /**
  * The session system prompt. The static parts come first and the per-task text (task root, toolchain report) last, so the
  * reference prefix and the program index stay inside the provider's cached prompt prefix and are identical in every session.
  */
-export function omsSystemPrompt(taskRoot: string, toolchainSummary: string, tail = ''): string {
+export function omsSystemPrompt(
+  taskRoot: string,
+  toolchainSummary: string,
+  tail = '',
+  cappedWorkRules: 'standard' | 'benchmark' = 'standard',
+): string {
   return `${paragraphs(
     OMS_REFERENCE_PREFIX,
     programReferenceIndex(),
@@ -248,15 +291,26 @@ export function omsSystemPrompt(taskRoot: string, toolchainSummary: string, tail
       'Simulate first, then make each action carry as much verified work as its size and compute limits allow:',
       'merge pending items from different candidates into one action and fill leftover room with the cheapest pending items instead of',
       'sending them alone.',
-      'An action that would carry only one or two items waits for more, unless later work depends on it.',
+      ...(cappedWorkRules === 'standard'
+        ? ['An action that would carry only one or two items waits for more, unless later work depends on it.']
+        : []),
       'Do proven cheap work before speculative extensions; when setup fails, drop its dependents for an independent alternative;',
       'when a size or compute limit is hit, split and repack.',
-      'Check the gain of each capped action, inside scripts too, and stop a strategy when its gain per action falls below the best',
-      'remaining candidate in the ledger.',
+      ...(cappedWorkRules === 'standard'
+        ? [
+            'Check the gain of each capped action, inside scripts too, and stop a strategy when its gain per action falls below the best',
+            'remaining candidate in the ledger.',
+          ]
+        : ['Check the gain of each capped action, inside scripts too, and record it in the ledger.']),
       'Do not vary data a program does not interpret (memo text, no-op logs).',
       "Follow the task's scoring rules literally.",
       'When actions and time are both capped, work out which will run out first at the current rate and re-check every few actions:',
-      'if actions will, spend time preparing fuller actions; if time will, send what is verified.',
+      ...(cappedWorkRules === 'standard'
+        ? ['if actions will, spend time preparing fuller actions; if time will, send what is verified.']
+        : [
+            'if submissions are outrunning the required remaining rate, slow only the submission cadence while independent work is verified, never with a long idle sleep; otherwise send what is verified.',
+            'Never hold back a verified action because a fuller or higher-value action might become available.',
+          ]),
       'Stop a capped task only when its cap or time is spent or no candidate with a gain is left:',
       'an environment failure (an unhealthy or timed-out RPC node, a dropped connection, a sandbox error) is not a reason to stop;',
       "check the node's health, wait briefly, re-simulate and continue.",

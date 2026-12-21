@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
@@ -103,6 +105,17 @@ const DEFAULT_RETRY_AFTER_MS = 60_000;
 const WEB_FETCH_KEPT = 3;
 /** Pages web_fetch returns per user message (refused or failed fetches do not count); headless sends one message per progress step, so there it is per step. Passing bench runs read at most 7; a runaway search read 49 and hit the input cap. */
 const WEB_FETCH_BUDGET = 12;
+
+/** Large fetched pages stay fully available to shell parsing without filling the model context. */
+function cacheFetchedPage(sourcesDir: string, url: string, text: string): string | undefined {
+  if (Buffer.byteLength(text) <= WEB_RESULT_LIMIT) return undefined;
+  const key = createHash('sha256').update(url).update('\0').update(text).digest('hex').slice(0, 24);
+  const dir = join(sourcesDir, 'web-fetch');
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  const path = join(dir, `${key}.txt`);
+  writeFileSync(path, text, { mode: 0o644 });
+  return path;
+}
 
 type ContextMessage = { role?: string; toolName?: string; toolCallId?: string; content?: unknown };
 /**
@@ -919,8 +932,9 @@ export function createWeb(config: WebConfig): WebControls {
     if (!addresses.length || addresses.some((entry) => isPrivateAddress(entry.address)))
       throw new Error(`${tool} refuses private, loopback and link-local addresses`);
   }
+  const sourcesDir = config.sourcesDir ?? join(tmpdir(), 'oms-sources');
   const sources = createSourceFetch({
-    dir: config.sourcesDir ?? join(tmpdir(), 'oms-sources'),
+    dir: sourcesDir,
     fetch: doFetch,
     checkHost: (host) => assertPublicHost(host, 'source_fetch'),
     githubToken: env.GITHUB_TOKEN,
@@ -950,9 +964,13 @@ export function createWeb(config: WebConfig): WebControls {
             );
           });
     note(usage.fetchBy, scraped?.label ?? 'plain');
+    const saved = cacheFetchedPage(sourcesDir, page.url, page.text);
+    const savedNote = saved
+      ? `\nFull page saved locally at ${saved} (${Buffer.byteLength(page.text)} bytes); parse it with bash tools such as grep, jq or sed instead of treating the excerpt below as complete.`
+      : '';
     return wrapUntrusted(
       'web_fetch',
-      `Source: ${page.url}${page.truncated ? ' (download cut at 2 MB)' : ''}\n\n${page.text}`,
+      `Source: ${page.url}${page.truncated ? ' (download cut at 2 MB)' : ''}${savedNote}\n\n${page.text}`,
       WEB_RESULT_LIMIT,
       `a fetched web page (${url.hostname})`,
     );

@@ -99,7 +99,11 @@ const PROMPT =
 /** The three cells of the brief; each runs as shipped and online. */
 const CELLS = {
   'oms3-web:gpt-sol': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-sol']! },
+  'oms3-web:gpt-luna': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-luna']! },
+  'oms3-web:gpt-astra': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['gpt-astra']! },
   'codex-web:gpt-sol': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-sol']! },
+  'codex-web:gpt-luna': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-luna']! },
+  'codex-web:gpt-astra': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-astra']! },
   'claude-code-web:opus-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-sub']! },
   'oms3-web:opus-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-sub']! },
   [INKLING_CELL]: { harness: 'oms3', model: INKLING_MODEL },
@@ -107,12 +111,15 @@ const CELLS = {
 type Cell = keyof typeof CELLS;
 
 /** Run directories are named by cell; the two OMS cells share a harness prefix, so only their model tells them apart. */
-const cellDir = (cell: string) =>
-  cell === 'oms3-web:opus-sub'
-    ? 'oms3-web-opus-sub'
-    : cell === INKLING_CELL
-      ? 'oms3-web-inkling-2-mini'
-      : cell.split(':')[0]!;
+const cellDir = (cell: string) => {
+  if (cell === 'oms3-web:opus-sub') return 'oms3-web-opus-sub';
+  if (cell === 'oms3-web:gpt-luna') return 'oms3-web-gpt-luna';
+  if (cell === 'oms3-web:gpt-astra') return 'oms3-web-gpt-astra';
+  if (cell === 'codex-web:gpt-luna') return 'codex-web-gpt-luna';
+  if (cell === 'codex-web:gpt-astra') return 'codex-web-gpt-astra';
+  if (cell === INKLING_CELL) return 'oms3-web-inkling-2-mini';
+  return cell.split(':')[0]!;
+};
 
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -184,7 +191,9 @@ async function startFork(dir: string): Promise<{ url: string; child: ChildProces
 
 interface Tokens {
   inputTokens: number;
+  /** Total output tokens; reasoningTokens are a subset of these, not extra usage. */
   outputTokens: number;
+  reasoningTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
 }
@@ -302,6 +311,7 @@ async function runVendor(
     tokens: usage && {
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens,
       cacheReadTokens: usage.cacheReadTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
     },
@@ -325,7 +335,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
   });
   const environment = defaultHarnessEnvironment(wrapper, 'docker');
   const definition = parseHarnessTaskDefinition({
-    verifierPaths: ['visible.test.ts'],
+    verifierPaths: ['visible.test.ts', 'complete.test.ts'],
     codePaths: ['GOAL.md'],
     testTimeoutMs: 120_000,
     contract: {
@@ -334,7 +344,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
         {
           id: 'goal',
           title: PROMPT,
-          done: [{ kind: 'tests', command: ['node', '--test', 'visible.test.ts'], expect: 'pass' }],
+          done: [{ kind: 'tests', command: ['node', '--test', 'complete.test.ts'], expect: 'pass' }],
           status: 'active',
           reopenCount: 0,
         },
@@ -394,6 +404,7 @@ async function runOms(cell: Cell, runIndex: number, runDir: string, repo: string
     tokens: {
       inputTokens: sum('inputTokens'),
       outputTokens: sum('outputTokens'),
+      reasoningTokens: sum('reasoningTokens'),
       cacheReadTokens: sum('cacheReadTokens'),
       cacheWriteTokens: sum('cacheWriteTokens'),
     },

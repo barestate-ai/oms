@@ -20,7 +20,12 @@ import { thinkingBudgetForLevel, MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai
 import { isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createBudgetLedger, type BudgetLedgerEvent } from '@oms/core';
-import { createMeteredStream, openBudgetJournal, modelReadiness } from '../src/runtime/usage.ts';
+import {
+  createMeteredStream,
+  openBudgetJournal,
+  modelReadiness,
+  wallClockDeadlineRemainingMs,
+} from '../src/runtime/usage.ts';
 import { modelUsageObserver } from '../src/runtime/session-model.ts';
 import { modelReservationBound, normalizePiUsage, TINKER_INKLING_FREE_ROUTE } from '@oms/core/usage';
 import { createDispatchAllocator } from '@oms/core/dispatch';
@@ -160,6 +165,67 @@ async function dispatchRequest(selected: Model<Api>, options: Parameters<StreamF
   await options?.fetch?.('http://127.0.0.1:1')?.catch(() => {});
 }
 
+test('interactive execution deadlines reset with each operation even after an older turn hit the cap', () => {
+  let now = 1_000;
+  const ledger = createBudgetLedger({
+    caps: { ...caps, wallClockMs: 200 },
+    clock: () => now,
+    executionMode: 'interactive',
+    persist() {},
+  });
+  assert.equal(ledger.beginOperation('first').ok, true);
+  now += 300;
+  assert.equal(ledger.endOperation('first').ok, true);
+  assert.equal(ledger.beginOperation('second').ok, true);
+  const snapshot = ledger.snapshot();
+  assert.equal(snapshot.remaining.wallClockMs, 200);
+  assert.equal(wallClockDeadlineRemainingMs(snapshot), 200);
+});
+
+test('benchmark completion grace settles an in-flight final stream but admits no post-wall dispatch', async () => {
+  const events: BudgetLedgerEvent[] = [];
+  const ledger = createBudgetLedger({
+    caps: { ...caps, wallClockMs: 200 },
+    clock: Date.now,
+    persist: (event) => {
+      events.push(event);
+    },
+  });
+  let calls = 0;
+  const metered = createMeteredStream({
+    streamFunction: async (selected, _context, options) => {
+      calls++;
+      await options?.onPayload?.({ model: selected.id }, selected);
+      await options?.fetch?.(selected.baseUrl).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'done', reason: 'stop', message: message() });
+      stream.end();
+      return stream;
+    },
+    ledger,
+    allocate: createDispatchAllocator(),
+    maxOutputTokens: 50,
+    logicalTurnId: () => 'wall-grace-test',
+    wallClockCompletionGraceMs: 1_000,
+  });
+
+  const first = await consume(metered);
+  assert.equal(first.result.stopReason, 'stop', first.result.errorMessage);
+  assert.equal(calls, 1);
+  assert.equal(ledger.reservations().length, 1);
+  assert.equal(ledger.receipts().length, 1);
+  assert.equal(ledger.receipts()[0]?.outcome, 'known');
+  assert.equal(ledger.snapshot().accounting, 'known');
+
+  const second = await consume(metered);
+  assert.equal(second.result.stopReason, 'error');
+  assert.match(second.result.errorMessage ?? '', /time limit/);
+  assert.equal(calls, 1, 'the post-wall continuation never reaches the provider');
+  assert.equal(ledger.reservations().length, 1, 'the refused continuation is never reserved');
+  assert.equal(ledger.snapshot().accounting, 'known');
+});
+
 test('Codex reserves its entire catalog output capacity rather than advertising an unenforceable local cap', async () => {
   const codex = { ...model, api: 'openai-codex-responses', provider: 'openai-codex' };
   assert.deepEqual(modelReservationBound(codex, 50), { tokens: 1100, spendMicroUsd: 4600 });
@@ -196,6 +262,31 @@ test('Codex unknown outcomes retain full output reservation and prevent another 
   assert.equal(f.ledger.snapshot().accounting, 'unknown');
   await consume(f.stream, codex);
   assert.equal(calls, 1);
+});
+
+test('a Codex subscription quota failure is named as a usage limit, not a generic broken stream', async () => {
+  const codex = { ...model, api: 'openai-codex-responses', provider: 'openai-codex' };
+  const f = fixture(async (selected, _context, options) => {
+    await dispatchRequest(selected, options);
+    const stream = createAssistantMessageEventStream();
+    const partial = { ...message(), api: selected.api, provider: selected.provider };
+    stream.push({
+      type: 'error',
+      reason: 'error',
+      error: {
+        ...partial,
+        stopReason: 'error',
+        errorMessage: 'You’ve hit your ChatGPT usage limit. Upgrade to Pro or try again at 1:22 PM.',
+      },
+    });
+    stream.end();
+    return stream;
+  });
+  const { result } = await consume(f.stream, codex);
+  assert.match(result.errorMessage!, /Codex's usage limit was reached/);
+  assert.match(result.errorMessage!, /counted at its maximum cost/);
+  assert.ok(!/broke off/.test(result.errorMessage!));
+  assert.equal(f.ledger.snapshot().accounting, 'unknown');
 });
 
 const nativeClaude: Model<Api> = {
