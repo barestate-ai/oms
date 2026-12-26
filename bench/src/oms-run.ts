@@ -29,12 +29,16 @@ export interface OmsContenderRun {
   benchmarkProgress?: { submissionsLeft?: number; secondsLeft?: number; budgetReadMs?: number };
 }
 
+const CUSTOM_ONLINE_OMS_CELL = /^oms3-web:[a-z0-9][a-z0-9._-]*$/i;
+const onlineLabelFor = (contender: string): 'web + Solana MCP' | undefined =>
+  parseContender(contender)?.online ?? (CUSTOM_ONLINE_OMS_CELL.test(contender) ? 'web + Solana MCP' : undefined);
+
 /**
  * The record's `online` label, from the contender id. An online cell launched without --web would carry the wrong label,
  * so it refuses before the run.
  */
 export function onlineStamp(contender: string, args: readonly string[]): Pick<RunRecord, 'online'> {
-  const online = parseContender(contender)?.online;
+  const online = onlineLabelFor(contender);
   if (Boolean(online) !== args.includes('--web'))
     throw new Error(`${contender} ${online ? 'needs' : 'must not get'} --web`);
   return online ? { online } : {};
@@ -46,7 +50,7 @@ export function onlineStamp(contender: string, args: readonly string[]): Pick<Ru
  * Credentials come from OMS_SEARCH_URL and OMS_SEARCH_TOKEN.
  */
 export function omsWebArgs(contender: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  if (!parseContender(contender)?.online) return [];
+  if (!onlineLabelFor(contender)) return [];
   if (!env.OMS_SEARCH_TOKEN || !omsBase(env.OMS_SEARCH_URL)) {
     throw new Error(
       `${contender} needs OMS_SEARCH_TOKEN and an https: or loopback OMS_SEARCH_URL (the oms-search stack)`,
@@ -60,6 +64,27 @@ export function omsWebArgs(contender: string, env: NodeJS.ProcessEnv = process.e
   if (provider && provider !== 'auto' && provider !== 'oms') byok.push('OMS_SEARCH_PROVIDER');
   if (byok.length) throw new Error(`${contender} searches through oms-search only; unset ${byok.join(', ')}`);
   return ['--web'];
+}
+
+/**
+ * Knowledge MCP flags for an OMS benchmark cell. Online cells fail closed when OMS_KNOWLEDGE_TOKEN is missing
+ * unless OMS_BENCH_ALLOW_NO_KNOWLEDGE=1 is explicitly set for an ablation run.
+ */
+export function omsKnowledgeArgs(contender: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const online = Boolean(onlineLabelFor(contender));
+  if (!online) {
+    return env.OMS_KNOWLEDGE_TOKEN ? ['--knowledge', '--knowledge-hint', '--knowledge-inject'] : [];
+  }
+  if (!env.OMS_KNOWLEDGE_TOKEN) {
+    if (env.OMS_BENCH_ALLOW_NO_KNOWLEDGE === '1') return [];
+    throw new Error(
+      `${contender} requires OMS_KNOWLEDGE_TOKEN for online knowledge access (set OMS_BENCH_ALLOW_NO_KNOWLEDGE=1 only for ablations)`,
+    );
+  }
+  if (env.OMS_KNOWLEDGE_URL && !omsBase(env.OMS_KNOWLEDGE_URL)) {
+    throw new Error(`${contender} requires an https: or loopback OMS_KNOWLEDGE_URL`);
+  }
+  return ['--knowledge', '--knowledge-hint', '--knowledge-inject'];
 }
 
 const ANTHROPIC_CREDENTIAL_ENV = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK)/;
@@ -109,8 +134,10 @@ export function omsCellArgs(o: OmsCellArgsInput, env: NodeJS.ProcessEnv = proces
     '40000000',
     '--surfpool-binary',
     o.surfpoolWrapper,
+    '--benchmark-mode',
+    '--fail-closed-startup',
     ...omsWebArgs(o.cell, env),
-    ...(env.OMS_KNOWLEDGE_TOKEN ? ['--knowledge', '--knowledge-hint', '--knowledge-inject'] : []),
+    ...omsKnowledgeArgs(o.cell, env),
   ];
 }
 
@@ -211,6 +238,7 @@ export async function runOmsContender(o: OmsContenderRun): Promise<number> {
         maxReopen: 100,
         toolCallRepetition: { threshold: 3, window: 12, exemptSubmissions: true },
         cappedWorkRules: 'benchmark',
+        failClosedStartup: true,
         ...(process.env.OMS_BENCH_SIMULATION_PREFLIGHT === '0' ? { benchmarkSimulationPreflight: false } : {}),
         ...(model.provider === 'openai-codex' ? { reasoningSummary: 'none' } : {}),
         ...(o.benchmarkProgress ? { benchmarkProgress: o.benchmarkProgress } : {}),

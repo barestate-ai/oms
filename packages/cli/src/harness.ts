@@ -6,6 +6,7 @@ import {
   createTask,
   defaultHarnessEnvironment,
   openWorkspace,
+  omsBase,
   omsCommand,
   OMS_KNOWLEDGE_GATEWAY,
   parseHarnessTaskDefinition,
@@ -159,6 +160,7 @@ export async function runHarnessCommand(
     | 'reasoningSummary'
     | 'wallClockCompletionGraceMs'
     | 'engineCommit'
+    | 'failClosedStartup'
   > & {
     useProviderContextWindow?: boolean;
   } = {},
@@ -253,6 +255,8 @@ export async function runHarnessCommand(
         '--subscription-spend-exempt',
         '--web',
         '--edge-check',
+        '--benchmark-mode',
+        '--fail-closed-startup',
       ],
       [
         '--headless',
@@ -263,6 +267,8 @@ export async function runHarnessCommand(
         '--subscription-spend-exempt',
         '--web',
         '--edge-check',
+        '--benchmark-mode',
+        '--fail-closed-startup',
       ],
     );
     const headless = parsed.values.has('--headless');
@@ -289,6 +295,12 @@ export async function runHarnessCommand(
       throw new Error('--json-events requires --headless --task <file>');
     if ((!headless || !headlessTaskFile) && parsed.values.has('--resume'))
       throw new Error('--resume requires --headless --task <file>');
+    if (
+      (!headless || headlessTaskFile) &&
+      (parsed.values.has('--benchmark-mode') || parsed.values.has('--fail-closed-startup'))
+    ) {
+      throw new Error('--benchmark-mode and --fail-closed-startup require --headless with a pinned task');
+    }
     const provider = parsed.values.get('--provider');
     const model = parsed.values.get('--model');
     if (!!provider !== !!model) throw new Error('Provide --provider and --model together');
@@ -327,10 +339,21 @@ export async function runHarnessCommand(
     const sessionId = parsed.values.get('--session');
     // Benchmark cells pin their reference setup with --knowledge (token from the trusted environment, the hint and primer only as flagged).
     // Every other run resolves it in the session: OMS_KNOWLEDGE_URL plus OMS_KNOWLEDGE_TOKEN, else the signed-in account.
+    if (parsed.values.has('--knowledge') && !process.env.OMS_KNOWLEDGE_TOKEN) {
+      throw new Error('--knowledge requires OMS_KNOWLEDGE_TOKEN in the environment');
+    }
+    if (parsed.values.has('--knowledge') && process.env.OMS_KNOWLEDGE_URL && !omsBase(process.env.OMS_KNOWLEDGE_URL)) {
+      throw new Error('OMS_KNOWLEDGE_URL must be https: or loopback http:');
+    }
     const pinnedToken = parsed.values.has('--knowledge') ? process.env.OMS_KNOWLEDGE_TOKEN : undefined;
     const knowledge = pinnedToken
       ? { endpoint: process.env.OMS_KNOWLEDGE_URL ?? OMS_KNOWLEDGE_GATEWAY, token: pinnedToken }
       : undefined;
+    const benchmarkFlag = parsed.values.has('--benchmark-mode') || (headless && task.id === 'solbench-harness');
+    const cappedWorkRules = runtime.cappedWorkRules ?? (benchmarkFlag ? 'benchmark' : undefined);
+    const failClosedStartup =
+      runtime.failClosedStartup ??
+      (parsed.values.has('--fail-closed-startup') || parsed.values.has('--benchmark-mode') ? true : undefined);
     const options: HarnessSessionOptions = {
       workspace,
       task,
@@ -348,6 +371,8 @@ export async function runHarnessCommand(
       // Subscription-backed calls spend no API credit; opt in only when the provider is a ChatGPT subscription.
       ...(headless && parsed.values.has('--subscription-spend-exempt') ? { subscriptionSpendExempt: true } : {}),
       ...runtime,
+      ...(cappedWorkRules ? { cappedWorkRules } : {}),
+      ...(failClosedStartup !== undefined ? { failClosedStartup } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider && model ? { modelSelection: { provider, id: model } } : {}),
       ...(knowledge

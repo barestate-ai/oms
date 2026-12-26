@@ -5,9 +5,12 @@ import { createInterface } from 'node:readline/promises';
 import {
   type ChatSession,
   type ChatSessionOptions,
+  BENCHMARK_KNOWLEDGE_TOOL_NAMES,
   CLAUDE_CODE_CONTEXT_OVERFLOW,
   createChatSession,
+  fetchMcpText,
   hideKnowledgeBlocks,
+  omsBase,
   resolveChatFolder,
   validateChainRpcUrl,
   KNOWLEDGE_TOOL_NAMES,
@@ -140,6 +143,162 @@ export function buildFirstTurn(parts: {
   ].join('\n\n');
 }
 
+/** Raised when fail-closed benchmark startup preflight rejects a misconfigured or unreachable runtime before Turn 0. */
+export class StartupPreflightError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StartupPreflightError';
+  }
+}
+
+const sanitizeDiagnostic = (text: string): string =>
+  stripTerminalSequences(text)
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .trim()
+    .slice(0, 200);
+
+const SOLBENCH_STATUS_PROBE = [
+  'const url = process.env.SOLANA_RPC_URL;',
+  "if (!url) { console.error('SOLANA_RPC_URL unset'); process.exit(1); }",
+  "const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },",
+  "  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'solbench_status' }), signal: AbortSignal.timeout(8000) });",
+  "if (!res.ok) { console.error('HTTP ' + res.status); process.exit(1); }",
+  'const body = await res.json();',
+  'const s = body?.result;',
+  "if (!s || typeof s.submissionsLeft !== 'number' || typeof s.secondsLeft !== 'number') {",
+  "  console.error('invalid solbench_status response'); process.exit(1);",
+  '}',
+].join(' ');
+
+const EGRESS_PROXY_PROBE = [
+  "import net from 'node:net';",
+  'const raw = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;',
+  "if (!raw) { console.error('proxy env unset'); process.exit(1); }",
+  'const u = new URL(raw);',
+  "const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));",
+  'await new Promise((resolve, reject) => {',
+  '  const s = net.connect({ host: u.hostname, port, timeout: 4000 }, () => { s.destroy(); resolve(); });',
+  "  s.on('timeout', () => { s.destroy(); reject(new Error('proxy connect timeout')); });",
+  "  s.on('error', reject);",
+  '});',
+].join(' ');
+
+/**
+ * Fail-closed benchmark startup check run before Turn 0 (zero model calls).
+ * Verifies measured_submit_tx registration, sandbox benchmark RPC reachability,
+ * online Docker egress proxy reachability, hosted web search reachability, and knowledge MCP tools/reachability.
+ */
+export async function verifyBenchmarkStartup(
+  harness: HarnessSession,
+  options: HarnessSessionOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const activeTools = new Set(harness.session.getActiveToolNames());
+  const benchmark = options.cappedWorkRules === 'benchmark';
+
+  if (benchmark && !activeTools.has('measured_submit_tx')) {
+    throw new StartupPreflightError('measured_submit_tx is not registered in benchmark mode');
+  }
+
+  if (benchmark) {
+    const rpcCheck = await harness.runCommand(`node --input-type=module -e ${JSON.stringify(SOLBENCH_STATUS_PROBE)}`);
+    if (rpcCheck.exitCode !== 0) {
+      const detail = sanitizeDiagnostic(rpcCheck.stderr || rpcCheck.stdout || `exit ${rpcCheck.exitCode}`);
+      throw new StartupPreflightError(`benchmark RPC solbench_status check failed: ${detail}`);
+    }
+  }
+
+  if (benchmark && options.web?.enabled && options.environment.backend === 'docker') {
+    if (!env.OMS_BENCH_EGRESS_NETWORK || !env.OMS_BENCH_EGRESS_PROXY) {
+      throw new StartupPreflightError(
+        'online Docker benchmark requires OMS_BENCH_EGRESS_NETWORK and OMS_BENCH_EGRESS_PROXY',
+      );
+    }
+    const proxyCheck = await harness.runCommand(`node --input-type=module -e ${JSON.stringify(EGRESS_PROXY_PROBE)}`);
+    if (proxyCheck.exitCode !== 0) {
+      const detail = sanitizeDiagnostic(proxyCheck.stderr || proxyCheck.stdout || `exit ${proxyCheck.exitCode}`);
+      throw new StartupPreflightError(`Docker egress proxy unreachable from sandbox: ${detail}`);
+    }
+  }
+
+  if (options.web?.enabled) {
+    for (const tool of ['web_search', 'web_fetch']) {
+      if (!activeTools.has(tool)) {
+        throw new StartupPreflightError(`required web tool missing: ${tool}`);
+      }
+    }
+    if (benchmark) {
+      const searchToken = env.OMS_SEARCH_TOKEN?.trim();
+      const searchBase = omsBase(env.OMS_SEARCH_URL);
+      if (!searchToken || !searchBase) {
+        throw new StartupPreflightError(
+          'benchmark --web requires OMS_SEARCH_TOKEN and https: or loopback OMS_SEARCH_URL',
+        );
+      }
+      const doFetch = options.web.fetch ?? fetch;
+      let res: Response;
+      try {
+        res = await doFetch(`${searchBase}/search`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${searchToken}`,
+          },
+          body: JSON.stringify({ query: 'solana', count: 1 }),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8_000),
+        });
+      } catch (error) {
+        throw new StartupPreflightError(
+          `web search backend unreachable: ${sanitizeDiagnostic(error instanceof Error ? error.message : String(error))}`,
+        );
+      }
+      if (res.status >= 300 && res.status < 400) {
+        throw new StartupPreflightError(`web search backend redirected (HTTP ${res.status})`);
+      }
+      if (res.status === 429) {
+        throw new StartupPreflightError('web search backend throttled');
+      }
+      if (!res.ok) {
+        throw new StartupPreflightError(`web search backend returned HTTP ${res.status}`);
+      }
+      let payload: unknown;
+      try {
+        payload = await res.json();
+      } catch {
+        throw new StartupPreflightError('web search backend returned non-JSON body');
+      }
+      if (!payload || typeof payload !== 'object' || !Array.isArray((payload as { results?: unknown }).results)) {
+        throw new StartupPreflightError('web search backend returned invalid JSON shape');
+      }
+    }
+  }
+
+  const knowledgeConfig = harness.knowledge.config();
+  if (benchmark && options.web?.enabled && !knowledgeConfig && env.OMS_BENCH_ALLOW_NO_KNOWLEDGE !== '1') {
+    throw new StartupPreflightError('knowledge MCP is required for online benchmark runs (set OMS_KNOWLEDGE_TOKEN)');
+  }
+  if (knowledgeConfig) {
+    const missingKnowledge = BENCHMARK_KNOWLEDGE_TOOL_NAMES.filter((name) => !activeTools.has(name));
+    if (missingKnowledge.length) {
+      throw new StartupPreflightError(`missing knowledge MCP tools: ${missingKnowledge.join(', ')}`);
+    }
+    let probe: { text: string; isError: boolean };
+    try {
+      probe = await fetchMcpText(knowledgeConfig, 'list_sources', {});
+    } catch (error) {
+      throw new StartupPreflightError(
+        `knowledge MCP unreachable: ${sanitizeDiagnostic(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    if (probe.isError || !probe.text.trim()) {
+      throw new StartupPreflightError(
+        `knowledge MCP list_sources failed: ${sanitizeDiagnostic(probe.text) || 'empty response'}`,
+      );
+    }
+  }
+}
+
 /** Noninteractive ownership refuses contention. It never stops, recovers, or steals another owner. */
 export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut: string): Promise<number> {
   const selection = options.modelSelection;
@@ -180,6 +339,9 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
     );
     if (harness) {
       const current = harness;
+      if (options.failClosedStartup) {
+        await verifyBenchmarkStartup(current, options);
+      }
       const observe = () => {
         const items = itemStates(current);
         if (!firstVisiblePass && items.length && items.every((item) => item.status === 'closed')) {
@@ -333,9 +495,14 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
         }
       }
     }
-  } catch {
+  } catch (error) {
     status = 'infra';
-    reason = 'runtime-error';
+    if (error instanceof StartupPreflightError) {
+      reason = `preflight-failed: ${error.message}`;
+      process.stderr.write(`OMS startup preflight failed (fail-closed, 0 model turns): ${error.message}\n`);
+    } else {
+      reason = 'runtime-error';
+    }
   } finally {
     unsubscribe?.();
     const budget = harness?.budget.snapshot();
