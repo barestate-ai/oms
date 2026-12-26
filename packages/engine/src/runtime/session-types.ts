@@ -151,6 +151,8 @@ export interface HarnessSessionOptions extends CommonSessionOptions {
   disableVerifierCache?: boolean;
   /** Benchmark runner only: many premature proposals must not permanently block a long-running score task. */
   maxReopen?: number;
+  /** Benchmark runner only: verify measured_submit_tx, benchmark RPC, web search, knowledge MCP and Docker egress before Turn 0. */
+  failClosedStartup?: boolean;
 }
 export interface HarnessVerification {
   itemId: string;

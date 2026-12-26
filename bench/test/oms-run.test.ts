@@ -7,6 +7,7 @@ import {
   assertNoAnthropicCredential,
   ensureContenderModel,
   omsCellArgs,
+  omsKnowledgeArgs,
   omsWebArgs,
   onlineStamp,
   transcriptHitUsageLimit,
@@ -63,7 +64,12 @@ test('Claude Code losing its staged login mid-run is auth loss, read from its ow
 });
 
 const CLAUDE_CELL = 'oms3-web:opus-sub';
-const search = { OMS_SEARCH_TOKEN: 't', OMS_SEARCH_URL: 'https://search.example.com' };
+const search = {
+  OMS_SEARCH_TOKEN: 't',
+  OMS_SEARCH_URL: 'https://search.example.com',
+  OMS_KNOWLEDGE_TOKEN: 'k',
+  OMS_KNOWLEDGE_URL: 'https://knowledge.barestate.xyz/mcp',
+};
 const cellInput = (cell: string, model: (typeof SUBSCRIPTION_MODELS)['oms3'][string]) => ({
   cell,
   model,
@@ -115,6 +121,26 @@ test('the Claude Code cell launches with web on, no input cap and no key; the Co
   assert.equal(codex[codex.indexOf('--tokens') + 1], '40000000');
   const inkling = omsCellArgs(cellInput('oms3-web:inkling-2-mini', INKLING_MODEL), search);
   assert.ok(!inkling.includes('--input-tokens'));
+  assert.ok(claude.includes('--benchmark-mode'));
+  assert.ok(claude.includes('--fail-closed-startup'));
+  assert.ok(claude.includes('--knowledge'));
+  assert.ok(claude.includes('--knowledge-hint'));
+  assert.ok(claude.includes('--knowledge-inject'));
+});
+
+test('online OMS cells fail closed when OMS_KNOWLEDGE_TOKEN is missing unless ablation opt-out is set', () => {
+  const noKnowledge = { OMS_SEARCH_TOKEN: 't', OMS_SEARCH_URL: 'https://search.example.com' };
+  assert.throws(() => omsKnowledgeArgs(OMS, noKnowledge), /OMS_KNOWLEDGE_TOKEN/);
+  assert.throws(
+    () => omsKnowledgeArgs(OMS, { ...noKnowledge, OMS_KNOWLEDGE_TOKEN: 'k', OMS_KNOWLEDGE_URL: 'http://example.com' }),
+    /OMS_KNOWLEDGE_URL/,
+  );
+  assert.deepEqual(omsKnowledgeArgs(OMS, { ...noKnowledge, OMS_BENCH_ALLOW_NO_KNOWLEDGE: '1' }), []);
+  assert.deepEqual(
+    omsKnowledgeArgs(OMS, { ...noKnowledge, OMS_KNOWLEDGE_TOKEN: 'k', OMS_KNOWLEDGE_URL: 'https://knowledge.barestate.xyz/mcp' }),
+    ['--knowledge', '--knowledge-hint', '--knowledge-inject'],
+  );
+  assert.deepEqual(omsKnowledgeArgs('codex:gpt-sol', {}), []);
 });
 
 test('the OMS usage-limit detector reads assistant provider errors, not ordinary tool text', (t) => {
