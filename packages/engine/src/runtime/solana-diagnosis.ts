@@ -300,7 +300,7 @@ async function surfpoolTransaction(url: string, signature: string): Promise<Tran
 
 export interface DiagnosisOptions {
   codeRoot: string;
-  rpcUrl: string;
+  rpcUrl: string | (() => Promise<string | undefined>);
   knowledge?: KnowledgeSource;
 }
 
@@ -312,7 +312,10 @@ export function createDiagnosisExtension(options: DiagnosisOptions): ExtensionFa
   const raw = new Map<string, string>();
   const sources: DiagnosisSources = {
     idls: () => readLocalIdls(options.codeRoot),
-    transaction: (signature) => surfpoolTransaction(options.rpcUrl, signature),
+    transaction: async (signature) => {
+      const url = typeof options.rpcUrl === 'function' ? await options.rpcUrl() : options.rpcUrl;
+      return url ? surfpoolTransaction(url, signature) : undefined;
+    },
     decodeError: async (code: string, program: string) => {
       const config = resolveKnowledge(options.knowledge);
       if (!config) return undefined;

@@ -16,7 +16,7 @@ import {
   claimRuntime,
   openConversation,
   planMounts,
-  startSurfnet,
+  startSurfnetInBackground,
   warnAboutBackend,
   type RuntimeEnvironment,
 } from './session-environment.ts';
@@ -116,11 +116,11 @@ export async function createChatSession(options: ChatSessionOptions): Promise<Ch
       for (const suffix of ['budget', 'trace'])
         rmSync(join(root.sessionsDir, `${conversation.sessionId}.${suffix}.jsonl`), { force: true });
     };
-    const surfnetPort = await startSurfnet(options, root, life, processes);
+    const waitForSurfnet = startSurfnetInBackground(options, root, life, processes);
     const env: RuntimeEnvironment = {
       root,
       ...conversation,
-      surfnetPort,
+      waitForSurfnet,
       ...planMounts(options, root, execution, protectedFiles),
       protectedFiles: [...protectedFiles, '.oms-agents'],
     };

@@ -176,7 +176,11 @@ export function createCoreApi(parts: SessionApiParts): SessionCore {
     account,
     ...providerControls,
     setHostApproval: (approve) => sandboxTools.setHostApproval(approve),
-    chain: createChainControls({ surfnet: life.surf!, withUserOperation: life.withUserOperation }),
+    chain: createChainControls({
+      surfnet: life.surf!,
+      ready: env.surfnetPort === undefined ? env.waitForSurfnet() : undefined,
+      withUserOperation: life.withUserOperation,
+    }),
     knowledge: {
       config: tools.knowledgeSource,
       decodeError: (code: string, program?: string, signal?: AbortSignal) =>

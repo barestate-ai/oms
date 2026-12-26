@@ -29,24 +29,44 @@ export interface ChainControls {
 
 export function createChainControls(options: {
   surfnet: Surfnet;
+  /** Resolves when background startup finishes; omitted when the surfnet is already started. */
+  ready?: Promise<unknown>;
   clock?: () => number;
   withUserOperation<T>(action: () => Promise<T>): Promise<T>;
 }): ChainControls {
-  const { surfnet } = options;
+  const { surfnet, ready } = options;
   const clock = options.clock ?? Date.now;
   let startedAt = clock();
+  if (ready) {
+    void ready.then(
+      () => {
+        startedAt = clock();
+      },
+      () => {},
+    );
+  }
   return {
     rpcUrl: () => surfnet.rpcUrl(),
     mode: surfnet.mode,
     uptimeMs: () => clock() - startedAt,
-    health: () => surfnet.health(),
-    call(method, params = []) {
-      if (!CHAIN_METHODS.has(method))
-        return Promise.reject(new Error(`Chain method ${method} is not available from commands`));
+    async health() {
+      if (ready) {
+        try {
+          await ready;
+        } catch (error) {
+          return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      return surfnet.health();
+    },
+    async call(method, params = []) {
+      if (!CHAIN_METHODS.has(method)) throw new Error(`Chain method ${method} is not available from commands`);
+      if (ready) await ready;
       return surfnet.rpc.call(method, params, { timeoutMs: 15_000 });
     },
     rewind: () =>
       options.withUserOperation(async () => {
+        if (ready) await ready;
         await surfnet.rewindToStart();
         startedAt = clock();
       }),

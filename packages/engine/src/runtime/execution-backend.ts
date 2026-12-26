@@ -44,7 +44,7 @@ export interface ToolRunSpec {
   sourceControlDir: string;
   /** Docker only: the private lease directory outside every bind. */
   leaseDir: string;
-  surfnetPort: number;
+  surfnetPort?: number;
   cwd: string;
   env: Record<string, string>;
   stdoutLimitBytes: number;
@@ -126,7 +126,7 @@ export interface ExecutionBackend {
   surfpoolPath(environment: Pick<HarnessEnvironment, 'binary' | 'dependencies'>): string | undefined;
   /** The environment of tool commands. */
   commandEnv(spec: {
-    rpcUrl: string;
+    rpcUrl?: string;
     buildProfile?: boolean;
     surfpool?: string;
     gitIdentity?: WorkspaceGitIdentity;
@@ -190,7 +190,7 @@ function hostBase(spec: ToolRunSpec) {
     phase: 'run' as const,
     mounts: spec.mounts,
     sourceControlDir: spec.sourceControlDir,
-    surfnet: { port: spec.surfnetPort },
+    ...(spec.surfnetPort !== undefined ? { surfnet: { port: spec.surfnetPort } } : {}),
     cwd: spec.cwd,
     env: spec.env,
     stdoutLimitBytes: spec.stdoutLimitBytes,
@@ -223,8 +223,7 @@ export function hostBackend(images: BackendImages = NO_IMAGES): ExecutionBackend
     commandEnv: ({ rpcUrl, buildProfile, surfpool, gitIdentity }) => ({
       ...gitIdentityEnvironment(gitIdentity ?? {}),
       ...(buildProfile ? { CARGO_HOME: '/work/.oms-cargo', CARGO_NET_OFFLINE: 'true' } : {}),
-      SOLANA_RPC_URL: rpcUrl,
-      SURFNET_RPC_URL: rpcUrl,
+      ...(rpcUrl ? { SOLANA_RPC_URL: rpcUrl, SURFNET_RPC_URL: rpcUrl } : {}),
       ...(surfpool ? { SURFPOOL_BINARY: surfpool } : {}),
     }),
     runtimeRoots: (codeRoot) => [codeRoot],
@@ -304,14 +303,18 @@ export function hostBackend(images: BackendImages = NO_IMAGES): ExecutionBackend
 }
 
 export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBackend {
-  const toolRun = (spec: ToolRunSpec) => ({
-    ...hostBase(spec),
-    backend: 'docker' as const,
-    image: images.image,
-    forwarderImage: images.forwarderImage,
-    leaseDir: spec.leaseDir,
-    ...(spec.buildProfile ? { limits: BUILD_LIMITS } : {}),
-  });
+  const toolRun = (spec: ToolRunSpec) => {
+    if (spec.surfnetPort === undefined) throw new Error('Docker backend requires a running surfnet port');
+    return {
+      ...hostBase(spec),
+      surfnet: { port: spec.surfnetPort },
+      backend: 'docker' as const,
+      image: images.image,
+      forwarderImage: images.forwarderImage,
+      leaseDir: spec.leaseDir,
+      ...(spec.buildProfile ? { limits: BUILD_LIMITS } : {}),
+    };
+  };
   return {
     name: 'docker',
     images,
@@ -331,8 +334,7 @@ export function dockerBackend(images: BackendImages = NO_IMAGES): ExecutionBacke
       HOME: '/tmp',
       TMPDIR: '/tmp',
       ...(buildProfile ? { CARGO_HOME: '/work/.oms-cargo', CARGO_NET_OFFLINE: 'true' } : {}),
-      SOLANA_RPC_URL: rpcUrl,
-      SURFNET_RPC_URL: rpcUrl,
+      ...(rpcUrl ? { SOLANA_RPC_URL: rpcUrl, SURFNET_RPC_URL: rpcUrl } : {}),
       ...(surfpool ? { SURFPOOL_BINARY: surfpool } : {}),
     }),
     runtimeRoots: () => [],

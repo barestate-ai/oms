@@ -53,7 +53,9 @@ export interface RuntimeEnvironment {
   /** Runs one execution window: a plain pass-through when bounded, a budgeted and timed operation when interactive. */
   withExecution<T>(operationId: string, action: (signal: AbortSignal) => Promise<T>): Promise<T>;
   allocate: ReturnType<typeof createDispatchAllocator>;
-  surfnetPort: number;
+  surfnetPort?: number;
+  /** Resolves with the Surfpool RPC port once the local chain is healthy. */
+  waitForSurfnet(signal?: AbortSignal): Promise<number>;
   /** source_fetch's folder, outside the root so neither the proof digest nor the verifier's staged copy sees it. */
   sourcesDir: string;
   mounts: MountPlan;
@@ -64,6 +66,7 @@ export interface RuntimeEnvironment {
 
 /** A pinned task session also has its trusted requirements and verifier. */
 export interface TaskEnvironment extends RuntimeEnvironment {
+  surfnetPort: number;
   contract: ContractParts;
   context: TaskContext;
   config: EvaluatorConfig;
@@ -242,6 +245,39 @@ export async function startSurfnet(
   return port;
 }
 
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Starts Surfpool in the background so session assembly and the first model request overlap with chain boot. */
+export function startSurfnetInBackground(
+  options: CommonSessionOptions,
+  root: SessionRoot,
+  life: SessionLifecycle,
+  processes: RuntimeProcessTracker,
+  snapshot?: string,
+): (signal?: AbortSignal) => Promise<number> {
+  const ready = startSurfnet(options, root, life, processes, snapshot);
+  // Startup may fail or be aborted on close before any chain consumer awaits it.
+  ready.catch(() => {});
+  return (signal) => awaitWithSignal(ready, signal);
+}
+
 /** The sandbox mounts, and source_fetch's folder they share. */
 export function planMounts(
   options: CommonSessionOptions,
@@ -345,6 +381,7 @@ export async function startTaskEnvironment(
     ...conversation,
     contract: { evaluator, baseEvaluator, proposer },
     surfnetPort,
+    waitForSurfnet: (signal) => awaitWithSignal(Promise.resolve(surfnetPort), signal),
     ...planMounts(options, root, execution, protectedFiles),
     protectedFiles,
     context,

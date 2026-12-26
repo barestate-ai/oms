@@ -36,8 +36,8 @@ export interface SessionTools {
   /** Read on every call, never cached: a /login or /logout takes effect on the next call. */
   knowledgeSource: () => KnowledgeConfig | undefined;
   edgeCheck: ReturnType<typeof createEdgeCheck> | undefined;
-  chainRpcUrl: string;
-  diagnosisRpcUrl: string;
+  chainRpcUrl: string | undefined;
+  diagnosisRpcUrl: string | (() => Promise<string | undefined>);
 }
 
 export function createSessionTools(
@@ -54,8 +54,13 @@ export function createSessionTools(
   const gitIdentity = workspaceGitIdentity(root.codeRoot);
   warnGitIdentityFallback(gitIdentity, root.forbidden.stateDir);
   const configuredChainRpcUrl = options.chainRpcUrl ? validateChainRpcUrl(options.chainRpcUrl) : undefined;
-  const chainRpcUrl = configuredChainRpcUrl ?? backend.rpcUrl(env.surfnetPort);
-  const diagnosisRpcUrl = configuredChainRpcUrl ?? `http://127.0.0.1:${env.surfnetPort}`;
+  const chainRpcUrl =
+    configuredChainRpcUrl ?? (env.surfnetPort !== undefined ? backend.rpcUrl(env.surfnetPort) : undefined);
+  const diagnosisRpcUrl: SessionTools['diagnosisRpcUrl'] =
+    configuredChainRpcUrl ??
+    (env.surfnetPort !== undefined
+      ? `http://127.0.0.1:${env.surfnetPort}`
+      : async () => `http://127.0.0.1:${await env.waitForSurfnet()}`);
   const sandboxTools = createSandboxTools({
     onSpawn: life.processes!.onSpawn,
     backend,
@@ -69,7 +74,8 @@ export function createSessionTools(
     leaseDir: root.leaseDir,
     sourceControlDir: root.sourceControlDir,
     surfnetPort: env.surfnetPort,
-    rpcUrl: chainRpcUrl,
+    waitForSurfnet: env.waitForSurfnet,
+    rpcUrl: configuredChainRpcUrl,
     signal: life.controller.signal,
     surfpool: backend.surfpoolPath(environment),
     commitAttribution: options.commitAttribution ?? staticCommitAttribution(gitIdentity),
