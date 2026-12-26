@@ -295,6 +295,12 @@ export async function runHarnessCommand(
       throw new Error('--json-events requires --headless --task <file>');
     if ((!headless || !headlessTaskFile) && parsed.values.has('--resume'))
       throw new Error('--resume requires --headless --task <file>');
+    if (
+      (!headless || headlessTaskFile) &&
+      (parsed.values.has('--benchmark-mode') || parsed.values.has('--fail-closed-startup'))
+    ) {
+      throw new Error('--benchmark-mode and --fail-closed-startup require --headless with a pinned task');
+    }
     const provider = parsed.values.get('--provider');
     const model = parsed.values.get('--model');
     if (!!provider !== !!model) throw new Error('Provide --provider and --model together');
@@ -343,8 +349,7 @@ export async function runHarnessCommand(
     const knowledge = pinnedToken
       ? { endpoint: process.env.OMS_KNOWLEDGE_URL ?? OMS_KNOWLEDGE_GATEWAY, token: pinnedToken }
       : undefined;
-    const benchmarkFlag =
-      parsed.values.has('--benchmark-mode') || (headless && task.id === 'solbench-harness');
+    const benchmarkFlag = parsed.values.has('--benchmark-mode') || (headless && task.id === 'solbench-harness');
     const cappedWorkRules = runtime.cappedWorkRules ?? (benchmarkFlag ? 'benchmark' : undefined);
     const failClosedStartup =
       runtime.failClosedStartup ??

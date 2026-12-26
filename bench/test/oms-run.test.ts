@@ -137,7 +137,11 @@ test('online OMS cells fail closed when OMS_KNOWLEDGE_TOKEN is missing unless ab
   );
   assert.deepEqual(omsKnowledgeArgs(OMS, { ...noKnowledge, OMS_BENCH_ALLOW_NO_KNOWLEDGE: '1' }), []);
   assert.deepEqual(
-    omsKnowledgeArgs(OMS, { ...noKnowledge, OMS_KNOWLEDGE_TOKEN: 'k', OMS_KNOWLEDGE_URL: 'https://knowledge.barestate.xyz/mcp' }),
+    omsKnowledgeArgs(OMS, {
+      ...noKnowledge,
+      OMS_KNOWLEDGE_TOKEN: 'k',
+      OMS_KNOWLEDGE_URL: 'https://knowledge.barestate.xyz/mcp',
+    }),
     ['--knowledge', '--knowledge-hint', '--knowledge-inject'],
   );
   assert.deepEqual(omsKnowledgeArgs('codex:gpt-sol', {}), []);

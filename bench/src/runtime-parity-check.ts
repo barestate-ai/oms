@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +32,7 @@ import { omsCellArgs } from './oms-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SHIM = join(REPO_ROOT, 'bench/solbench-harness/surfpool-shim.mjs');
-const PINNED_NODE_IMAGE =
-  'node@sha256:025b8e975a61d94e33abeafaad1255ef44e4898cf1a1b6446860009c72e6d284';
+const PINNED_NODE_IMAGE = 'node@sha256:025b8e975a61d94e33abeafaad1255ef44e4898cf1a1b6446860009c72e6d284';
 
 function parseArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -107,7 +106,14 @@ async function main() {
         } else if (rpc.method === 'simulateTransaction') {
           result = {
             context: { slot: 100 },
-            value: { err: null, logs: ['Program ComputeBudget111111111111111111111111111111 invoke [1]', 'Program ComputeBudget111111111111111111111111111111 success'], unitsConsumed: 150 },
+            value: {
+              err: null,
+              logs: [
+                'Program ComputeBudget111111111111111111111111111111 invoke [1]',
+                'Program ComputeBudget111111111111111111111111111111 success',
+              ],
+              unitsConsumed: 150,
+            },
           };
         } else if (rpc.method === 'solbench_submit') {
           submissionsLeft = Math.max(0, submissionsLeft - 1);
@@ -115,9 +121,20 @@ async function main() {
             ok: true,
             signature: 'FixtureMockSig1111111111111111111111111111111111111111111111111111111111111111111111111111',
             error: null,
-            logs: ['Program ComputeBudget111111111111111111111111111111 invoke [1]', 'Program ComputeBudget111111111111111111111111111111 success'],
+            logs: [
+              'Program ComputeBudget111111111111111111111111111111 invoke [1]',
+              'Program ComputeBudget111111111111111111111111111111 success',
+            ],
             newPairs: ['ComputeBudget111111111111111111111111111111:02'],
-            score: { headline: 1, strict: 1, raw: 1, programs: 1, submissions: 1, failed: 0, pairs: ['ComputeBudget111111111111111111111111111111:02'] },
+            score: {
+              headline: 1,
+              strict: 1,
+              raw: 1,
+              programs: 1,
+              submissions: 1,
+              failed: 0,
+              pairs: ['ComputeBudget111111111111111111111111111111:02'],
+            },
             submissionsLeft,
             secondsLeft: 1789,
           };
@@ -131,7 +148,13 @@ async function main() {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
-            results: [{ title: 'Solana Compute Budget', url: 'https://solana.com/docs/core/fees', snippet: 'Fixture search hit.' }],
+            results: [
+              {
+                title: 'Solana Compute Budget',
+                url: 'https://solana.com/docs/core/fees',
+                snippet: 'Fixture search hit.',
+              },
+            ],
           }),
         );
         return;
@@ -146,7 +169,11 @@ async function main() {
         knowledgeCalls.push({ method: rpc.method, tool: rpc.params?.name });
         let result: unknown = { content: [{ type: 'text', text: 'Built 2026-12-26\nsolana-docs 1.0' }] };
         if (rpc.method === 'initialize') {
-          result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture-knowledge', version: '1.0' } };
+          result = {
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'fixture-knowledge', version: '1.0' },
+          };
         } else if (rpc.params?.name === 'detect_topics') {
           result = { content: [{ type: 'text', text: '1. tokens (score 10)\n2. compute-fees (score 8)' }] };
         } else if (rpc.params?.name === 'search_docs') {
@@ -163,6 +190,9 @@ async function main() {
 
   await new Promise<void>((resolveListen) => mockServer.listen(0, '127.0.0.1', resolveListen));
   const port = (mockServer.address() as AddressInfo).port;
+  const mockProxy = createTcpServer((socket) => socket.end());
+  await new Promise<void>((resolveListen) => mockProxy.listen(0, ONLINE_NETWORK.gateway, resolveListen));
+  const proxyPort = (mockProxy.address() as AddressInfo).port;
   const base = mkdtempSync(join(tmpdir(), 'oms-parity-fixture-'));
 
   const makeRunEnv = async (name: string) => {
@@ -182,7 +212,7 @@ async function main() {
     process.env.OMS_BENCH_AGENT_IMAGE = imageId;
     process.env.OMS_BENCH_DEPENDENCIES = depsDir;
     process.env.OMS_BENCH_EGRESS_NETWORK = ONLINE_NETWORK.name;
-    process.env.OMS_BENCH_EGRESS_PROXY = `http://${ONLINE_NETWORK.gateway}:3171`;
+    process.env.OMS_BENCH_EGRESS_PROXY = `http://${ONLINE_NETWORK.gateway}:${proxyPort}`;
     process.env.OMS_SEARCH_URL = `http://127.0.0.1:${port}`;
     process.env.OMS_SEARCH_TOKEN = 'fixture-search-token-1234567890';
     process.env.OMS_KNOWLEDGE_URL = `http://127.0.0.1:${port}/mcp`;
@@ -258,7 +288,16 @@ async function main() {
     });
     const negExit = await runHarnessCommand(
       'run',
-      ['--headless', ...negArgs, '--provider', negFaux.provider, '--model', 'fixture-neg', '--json-out', negKnowledge.jsonOut],
+      [
+        '--headless',
+        ...negArgs,
+        '--provider',
+        negFaux.provider,
+        '--model',
+        'fixture-neg',
+        '--json-out',
+        negKnowledge.jsonOut,
+      ],
       { modelRuntime: negRuntime, maxNoProgressTurns: 1, disableVerifierCache: true },
     );
     const negRecord = JSON.parse(readFileSync(negKnowledge.jsonOut, 'utf8'));
@@ -488,6 +527,7 @@ async function main() {
     console.log(JSON.stringify(report, null, 2));
   } finally {
     mockServer.close();
+    mockProxy.close();
     rmSync(base, { recursive: true, force: true });
   }
 }

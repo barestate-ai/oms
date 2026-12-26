@@ -151,6 +151,12 @@ export class StartupPreflightError extends Error {
   }
 }
 
+const sanitizeDiagnostic = (text: string): string =>
+  stripTerminalSequences(text)
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .trim()
+    .slice(0, 200);
+
 const SOLBENCH_STATUS_PROBE = [
   'const url = process.env.SOLANA_RPC_URL;',
   "if (!url) { console.error('SOLANA_RPC_URL unset'); process.exit(1); }",
@@ -164,10 +170,23 @@ const SOLBENCH_STATUS_PROBE = [
   '}',
 ].join(' ');
 
+const EGRESS_PROXY_PROBE = [
+  "import net from 'node:net';",
+  'const raw = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;',
+  "if (!raw) { console.error('proxy env unset'); process.exit(1); }",
+  'const u = new URL(raw);',
+  "const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));",
+  'await new Promise((resolve, reject) => {',
+  '  const s = net.connect({ host: u.hostname, port, timeout: 4000 }, () => { s.destroy(); resolve(); });',
+  "  s.on('timeout', () => { s.destroy(); reject(new Error('proxy connect timeout')); });",
+  "  s.on('error', reject);",
+  '});',
+].join(' ');
+
 /**
  * Fail-closed benchmark startup check run before Turn 0 (zero model calls).
  * Verifies measured_submit_tx registration, sandbox benchmark RPC reachability,
- * online Docker egress config, hosted web search reachability, and knowledge MCP tools/reachability.
+ * online Docker egress proxy reachability, hosted web search reachability, and knowledge MCP tools/reachability.
  */
 export async function verifyBenchmarkStartup(
   harness: HarnessSession,
@@ -184,7 +203,7 @@ export async function verifyBenchmarkStartup(
   if (benchmark) {
     const rpcCheck = await harness.runCommand(`node --input-type=module -e ${JSON.stringify(SOLBENCH_STATUS_PROBE)}`);
     if (rpcCheck.exitCode !== 0) {
-      const detail = (rpcCheck.stderr || rpcCheck.stdout || `exit ${rpcCheck.exitCode}`).trim().slice(0, 200);
+      const detail = sanitizeDiagnostic(rpcCheck.stderr || rpcCheck.stdout || `exit ${rpcCheck.exitCode}`);
       throw new StartupPreflightError(`benchmark RPC solbench_status check failed: ${detail}`);
     }
   }
@@ -194,6 +213,11 @@ export async function verifyBenchmarkStartup(
       throw new StartupPreflightError(
         'online Docker benchmark requires OMS_BENCH_EGRESS_NETWORK and OMS_BENCH_EGRESS_PROXY',
       );
+    }
+    const proxyCheck = await harness.runCommand(`node --input-type=module -e ${JSON.stringify(EGRESS_PROXY_PROBE)}`);
+    if (proxyCheck.exitCode !== 0) {
+      const detail = sanitizeDiagnostic(proxyCheck.stderr || proxyCheck.stdout || `exit ${proxyCheck.exitCode}`);
+      throw new StartupPreflightError(`Docker egress proxy unreachable from sandbox: ${detail}`);
     }
   }
 
@@ -207,7 +231,9 @@ export async function verifyBenchmarkStartup(
       const searchToken = env.OMS_SEARCH_TOKEN?.trim();
       const searchBase = omsBase(env.OMS_SEARCH_URL);
       if (!searchToken || !searchBase) {
-        throw new StartupPreflightError('benchmark --web requires OMS_SEARCH_TOKEN and https: or loopback OMS_SEARCH_URL');
+        throw new StartupPreflightError(
+          'benchmark --web requires OMS_SEARCH_TOKEN and https: or loopback OMS_SEARCH_URL',
+        );
       }
       const doFetch = options.web.fetch ?? fetch;
       let res: Response;
@@ -219,24 +245,38 @@ export async function verifyBenchmarkStartup(
             authorization: `Bearer ${searchToken}`,
           },
           body: JSON.stringify({ query: 'solana', count: 1 }),
+          redirect: 'manual',
           signal: AbortSignal.timeout(8_000),
         });
       } catch (error) {
         throw new StartupPreflightError(
-          `web search backend unreachable: ${error instanceof Error ? error.message : String(error)}`,
+          `web search backend unreachable: ${sanitizeDiagnostic(error instanceof Error ? error.message : String(error))}`,
         );
+      }
+      if (res.status >= 300 && res.status < 400) {
+        throw new StartupPreflightError(`web search backend redirected (HTTP ${res.status})`);
+      }
+      if (res.status === 429) {
+        throw new StartupPreflightError('web search backend throttled');
       }
       if (!res.ok) {
         throw new StartupPreflightError(`web search backend returned HTTP ${res.status}`);
+      }
+      let payload: unknown;
+      try {
+        payload = await res.json();
+      } catch {
+        throw new StartupPreflightError('web search backend returned non-JSON body');
+      }
+      if (!payload || typeof payload !== 'object' || !Array.isArray((payload as { results?: unknown }).results)) {
+        throw new StartupPreflightError('web search backend returned invalid JSON shape');
       }
     }
   }
 
   const knowledgeConfig = harness.knowledge.config();
   if (benchmark && options.web?.enabled && !knowledgeConfig && env.OMS_BENCH_ALLOW_NO_KNOWLEDGE !== '1') {
-    throw new StartupPreflightError(
-      'knowledge MCP is required for online benchmark runs (set OMS_KNOWLEDGE_TOKEN)',
-    );
+    throw new StartupPreflightError('knowledge MCP is required for online benchmark runs (set OMS_KNOWLEDGE_TOKEN)');
   }
   if (knowledgeConfig) {
     const missingKnowledge = BENCHMARK_KNOWLEDGE_TOOL_NAMES.filter((name) => !activeTools.has(name));
@@ -248,12 +288,12 @@ export async function verifyBenchmarkStartup(
       probe = await fetchMcpText(knowledgeConfig, 'list_sources', {});
     } catch (error) {
       throw new StartupPreflightError(
-        `knowledge MCP unreachable: ${error instanceof Error ? error.message : String(error)}`,
+        `knowledge MCP unreachable: ${sanitizeDiagnostic(error instanceof Error ? error.message : String(error))}`,
       );
     }
     if (probe.isError || !probe.text.trim()) {
       throw new StartupPreflightError(
-        `knowledge MCP list_sources failed: ${probe.text.trim().slice(0, 200) || 'empty response'}`,
+        `knowledge MCP list_sources failed: ${sanitizeDiagnostic(probe.text) || 'empty response'}`,
       );
     }
   }
