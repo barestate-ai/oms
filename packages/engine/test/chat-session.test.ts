@@ -346,3 +346,75 @@ test('a chat whose window died during a request opens again and answers', { time
   assert.match(JSON.stringify(second.session.messages), /Still here\./);
   assert.ok(second.budget.snapshot().used.spendMicroUsd >= 10, 'the interrupted request stays charged');
 });
+
+test(
+  'createChatSession overlaps Surfpool startup with the first model request and gates bash and chain calls on readiness',
+  { timeout: 60_000 },
+  async (t) => {
+    const f = await open(t);
+    const gateFile = join(f.base, 'release-surfpool');
+    const wrapper = join(f.base, 'delayed-surfpool.sh');
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\nwhile [ ! -f ${JSON.stringify(gateFile)} ]; do sleep 0.02; done\nexec ${JSON.stringify(f.options.environment.binary)} "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    f.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall('read', { path: join(f.project, 'notes.txt') }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('bash', { command: 'printf "%s" "$SOLANA_RPC_URL"' }), {
+        stopReason: 'toolUse',
+      }),
+      fauxAssistantMessage('Done.'),
+    ]);
+
+    const chat = await f.start({
+      environment: { ...f.options.environment, binary: wrapper },
+    });
+    assert.ok(chat.chain);
+    assert.equal(chat.chain.rpcUrl(), undefined, 'session returns before Surfpool is healthy');
+
+    let readFinishedBeforeGate = false;
+    chat.session.subscribe((event) => {
+      if (event.type === 'tool_execution_end' && event.toolName === 'read' && !event.isError) {
+        readFinishedBeforeGate = chat.chain?.rpcUrl() === undefined;
+        writeFileSync(gateFile, 'go\n');
+      }
+    });
+
+    await chat.session.prompt('Read notes then print RPC URL.');
+    assert.equal(readFinishedBeforeGate, true, 'first LLM call and read tool finish while Surfpool is still booting');
+    const rpcUrl = chat.chain.rpcUrl();
+    assert.ok(rpcUrl && /^http:\/\/127\.0\.0\.1:\d+$/.test(rpcUrl), `expected live RPC URL, got ${rpcUrl}`);
+    const results = chat.session.messages.filter((message) => message.role === 'toolResult');
+    assert.equal(results.length, 2);
+    assert.equal(results[1]!.isError, false);
+    assert.ok(JSON.stringify(results[1]).includes(rpcUrl), 'bash waited for Surfpool and received SOLANA_RPC_URL');
+    assert.equal((await chat.chain.health()).ok, true);
+    assert.equal(await chat.chain.call('getHealth'), 'ok');
+  },
+);
+
+test(
+  'background Surfpool startup failure surfaces on chain/bash use without unhandled rejections or blocking close',
+  { timeout: 60_000 },
+  async (t) => {
+    const f = await open(t);
+    f.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall('read', { path: join(f.project, 'notes.txt') }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('Read succeeded.'),
+    ]);
+
+    const chat = await f.start({
+      environment: { ...f.options.environment, binary: join(f.base, 'missing-surfpool') },
+    });
+    assert.ok(chat.chain);
+    await chat.session.prompt('Read notes.');
+    const health = await chat.chain.health();
+    assert.equal(health.ok, false);
+    assert.match(health.detail ?? '', /ENOENT/);
+    await assert.rejects(chat.chain.call('getHealth'), /ENOENT/);
+    await assert.rejects(chat.runCommand('echo hi'), /ENOENT/);
+    await chat.close();
+  },
+);

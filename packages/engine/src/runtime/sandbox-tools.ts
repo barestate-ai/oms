@@ -39,7 +39,9 @@ export interface SandboxToolsOptions {
   mounts: MountPlan;
   leaseDir: string;
   sourceControlDir: string;
-  surfnetPort: number;
+  surfnetPort?: number;
+  /** Awaited before shell commands or terminals when Surfpool starts in the background. */
+  waitForSurfnet?: (signal?: AbortSignal) => Promise<number>;
   rpcUrl?: string;
   /** Where commands find the trusted Surfpool, exported as SURFPOOL_BINARY. */
   surfpool?: string;
@@ -203,7 +205,16 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       });
     return operation;
   };
-  const rpcUrl = options.rpcUrl ?? backend.rpcUrl(options.surfnetPort);
+  let resolvedSurfnetPort = options.surfnetPort;
+  const resolveSurfnetPort = async (signal: AbortSignal): Promise<number | undefined> => {
+    if (resolvedSurfnetPort !== undefined) return resolvedSurfnetPort;
+    if (!options.waitForSurfnet) return undefined;
+    const port = await options.waitForSurfnet(signal);
+    resolvedSurfnetPort = port;
+    return port;
+  };
+  const currentRpcUrl = () =>
+    options.rpcUrl ?? (resolvedSurfnetPort !== undefined ? backend.rpcUrl(resolvedSurfnetPort) : undefined);
   const initialIdentity = options.commitAttribution?.().identity ?? {};
   const runSpec: ToolRunSpec = {
     onSpawn: options.onSpawn,
@@ -212,7 +223,9 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     mounts: options.mounts,
     sourceControlDir: options.sourceControlDir,
     leaseDir: options.leaseDir,
-    surfnetPort: options.surfnetPort,
+    get surfnetPort() {
+      return resolvedSurfnetPort;
+    },
     cwd: root,
     protectedPaths: options.protectedPaths,
     get unsandboxed() {
@@ -220,7 +233,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     },
     buildProfile: options.buildProfile,
     env: backend.commandEnv({
-      rpcUrl,
+      rpcUrl: currentRpcUrl(),
       buildProfile: options.buildProfile,
       surfpool: options.surfpool,
       gitIdentity: options.commitAttribution?.().identity,
@@ -245,10 +258,12 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     return backend.runOptions(
       {
         ...spec,
-        env: {
-          ...spec.env,
-          ...gitIdentityEnvironment(user ? initialIdentity : (options.commitAttribution?.().identity ?? {})),
-        },
+        env: backend.commandEnv({
+          rpcUrl: currentRpcUrl(),
+          buildProfile: options.buildProfile,
+          surfpool: options.surfpool,
+          gitIdentity: user ? initialIdentity : (options.commitAttribution?.().identity ?? {}),
+        }),
       },
       { argv, signal, timeoutMs },
     );
@@ -262,6 +277,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
     capture: boolean,
     useClientLaunch = false,
     user = false,
+    needsChain = false,
   ) =>
     enqueue(async () => {
       const operationSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
@@ -271,6 +287,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       const timeout = Math.min(timeoutMs, remaining, options.buildProfile ? BUILD_TIMEOUT_MS : Infinity);
       if (currentLane() !== mainLane && (terminal || terminalStarting))
         throw new Error('The interactive terminal is open; helpers cannot run commands until it is closed');
+      if (needsChain) await resolveSurfnetPort(operationSignal);
       const log = capture ? logs.start() : undefined;
       try {
         const result = terminal
@@ -318,12 +335,12 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   const execute = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout, useClientLaunch = false) =>
     (async () => {
       await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
-      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', useClientLaunch);
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', useClientLaunch, false, true);
     })();
   const executeUser = (argv: string[], signal?: AbortSignal, timeoutMs = defaultTimeout) =>
     (async () => {
       await approve(argv[1] === '-c' ? argv[2]! : argv.join(' '), signal);
-      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', false, true);
+      return run(argv, signal, timeoutMs, options.outputMode === 'head-tail', false, true, true);
     })();
   const startTerminal = (columns: number, rows: number): Promise<TaskTerminal> =>
     enqueue(async () => {
@@ -333,6 +350,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
       await approve('interactive host terminal (unrestricted shell)', lifetimeSignal);
       const remaining = Math.floor(options.remainingWallClockMs?.() ?? defaultTimeout);
       if (remaining <= 0) throw new Error('Task wall-clock budget exhausted');
+      await resolveSurfnetPort(lifetimeSignal);
       terminalStarting = true;
       try {
         const created = await createTaskTerminal({

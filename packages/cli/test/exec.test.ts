@@ -293,6 +293,10 @@ test('exec propagates cancellation into real chat startup and cleans up before r
 
 test('exec stops an in-flight Surfpool startup and releases the chat lease', { timeout: 15_000 }, async (t) => {
   const f = await setup(t);
+  f.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('bash', { command: 'echo ready' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Done.'),
+  ]);
   const stop = new AbortController();
   const binary = join(f.base, 'slow-surfpool');
   writeFileSync(binary, '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n', { mode: 0o700 });
@@ -315,7 +319,7 @@ test('exec stops an in-flight Surfpool startup and releases the chat lease', { t
     }
   };
   try {
-    const [code, pid] = await Promise.all([runExec(['hello'], f.deps), cancelAfterSpawn()]);
+    const [code, pid] = await Promise.all([runExec(['--yolo', 'hello'], f.deps), cancelAfterSpawn()]);
     assert.equal(code, 130);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     assert.equal(existsSync(lease), false);
