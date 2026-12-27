@@ -474,6 +474,20 @@ function compactMeasuredScore(score: MeasuredSubmitResult['score']): MeasuredSub
   return compact;
 }
 
+type MeasuredPairGroup = [program: string, bytes: string[]];
+
+function groupMeasuredPairs(pairs: readonly string[]): MeasuredPairGroup[] {
+  const groups: MeasuredPairGroup[] = [];
+  for (const pair of pairs) {
+    const program = pairProgram(pair);
+    const byte = pair.slice(pair.lastIndexOf(':') + 1);
+    const previous = groups.at(-1);
+    if (previous?.[0] === program) previous[1].push(byte);
+    else groups.push([program, [byte]]);
+  }
+  return groups;
+}
+
 export function parseMeasuredSubmitOutput(stdout: string): MeasuredSubmitResult {
   const parsed = JSON.parse(stdout) as MeasuredSubmitResult;
   if (typeof parsed !== 'object' || parsed === null || typeof parsed.ok !== 'boolean')
@@ -728,7 +742,49 @@ function untriedOpportunityLine(scoreboard: BenchmarkScoreboard): string {
 }
 
 /** Factual benchmark coverage and execution volume; no allocation, pace or strategy advice. */
-export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs = Date.now()): string {
+function benchmarkCoverage(scoreboard: BenchmarkScoreboard): Map<string, string> {
+  return new Map(
+    [...touchedPrograms(scoreboard)].sort().map((program) => {
+      const scored = firstByteList(program, scoreboard.scoredPairs);
+      const scoredSet = new Set(scored);
+      const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
+      const referenceCount = bundledReferenceInstructionCount(program);
+      const countByte = isCountByteProgram(program);
+      const listedBytes = countByte
+        ? scored.slice(0, 1)
+        : scored.filter((byte) => isListedInstructionFirstByte(program, byte));
+      const referenced = isReferencedProgramId(program);
+      const unlisted = referenced
+        ? countByte
+          ? scored.slice(listedBytes.length)
+          : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
+        : [];
+      const unclassified = referenced ? [] : scored;
+      const missing = missingListedFirstBytesText(program, countByte, listedBytes);
+      const emptyAttempts = scoreboard.attemptedEmptyDataInstructions.get(program) ?? 0;
+      return [
+        program,
+        `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'})${missing === undefined ? '' : `; missing listed first bytes ${missing}`}; unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}${emptyAttempts ? `; attempted empty-data instructions ${emptyAttempts}` : ''}`,
+      ];
+    }),
+  );
+}
+
+function formatBenchmarkCoverage(
+  coverage: ReadonlyMap<string, string>,
+  previous?: ReadonlyMap<string, string>,
+): string {
+  if (!coverage.size) return 'coverage: none scored or disproven yet';
+  const changed = [...coverage].flatMap(([program, text]) => (previous?.get(program) === text ? [] : [text]));
+  const unchanged = coverage.size - changed.length;
+  return `coverage: ${changed.length ? changed.join('; ') : 'no changes'}${unchanged ? `\n(+${unchanged} unchanged program${unchanged === 1 ? '' : 's'})` : ''}`;
+}
+
+export function benchmarkScoreboardText(
+  scoreboard: BenchmarkScoreboard,
+  nowMs = Date.now(),
+  coverage = formatBenchmarkCoverage(benchmarkCoverage(scoreboard)),
+): string {
   const ranked = rankedFamilies(scoreboard);
   const submissionsLeft = scoreboard.submissionsLeft;
   const secondsLeft = effectiveSecondsLeft(scoreboard, nowMs);
@@ -749,32 +805,6 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
         )
         .join('; ')}`
     : 'families: none measured';
-  const programs = touchedPrograms(scoreboard);
-  const coverage = programs.size
-    ? `coverage: ${[...programs]
-        .sort()
-        .map((program) => {
-          const scored = firstByteList(program, scoreboard.scoredPairs);
-          const scoredSet = new Set(scored);
-          const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
-          const referenceCount = bundledReferenceInstructionCount(program);
-          const countByte = isCountByteProgram(program);
-          const listedBytes = countByte
-            ? scored.slice(0, 1)
-            : scored.filter((byte) => isListedInstructionFirstByte(program, byte));
-          const referenced = isReferencedProgramId(program);
-          const unlisted = referenced
-            ? countByte
-              ? scored.slice(listedBytes.length)
-              : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
-            : [];
-          const unclassified = referenced ? [] : scored;
-          const missing = missingListedFirstBytesText(program, countByte, listedBytes);
-          const emptyAttempts = scoreboard.attemptedEmptyDataInstructions.get(program) ?? 0;
-          return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'})${missing === undefined ? '' : `; missing listed first bytes ${missing}`}; unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}${emptyAttempts ? `; attempted empty-data instructions ${emptyAttempts}` : ''}`;
-        })
-        .join('; ')}`
-    : 'coverage: none scored or disproven yet';
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
   return [
@@ -884,6 +914,7 @@ export function createMeasuredSubmitExtension(
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
   const scoreboard = createBenchmarkScoreboard();
+  let previousCoverage: ReadonlyMap<string, string> | undefined;
   if (progress) {
     if (progress.startedMs !== undefined) scoreboard.startedMs = progress.startedMs;
     else progress.startedMs = scoreboard.startedMs;
@@ -904,21 +935,17 @@ export function createMeasuredSubmitExtension(
   const failureStreaks = new Map<string, number>();
   const noteMeasuredAttempt = (
     program: string,
-    reply: Record<string, unknown>,
+    reply: Record<string, unknown> & { newPairs?: MeasuredPairGroup[] },
     countedFailurePrograms: Set<string>,
     failedAttemptPrograms: Map<string, string>,
   ) => {
     if (reply.executed === true) {
-      failureStreaks.delete(program);
-      countedFailurePrograms.delete(program);
-      failedAttemptPrograms.delete(program);
-      if (Array.isArray(reply.newPairs))
-        for (const pair of reply.newPairs)
-          if (typeof pair === 'string' && pair.includes(':')) {
-            failureStreaks.delete(pairProgram(pair));
-            countedFailurePrograms.delete(pairProgram(pair));
-            failedAttemptPrograms.delete(pairProgram(pair));
-          }
+      const scoredPrograms = new Set([program, ...(reply.newPairs ?? []).map(([scoredProgram]) => scoredProgram)]);
+      for (const scoredProgram of scoredPrograms) {
+        failureStreaks.delete(scoredProgram);
+        countedFailurePrograms.delete(scoredProgram);
+        failedAttemptPrograms.delete(scoredProgram);
+      }
       return;
     }
     const errorClass = replyErrorClass(reply);
@@ -946,7 +973,7 @@ export function createMeasuredSubmitExtension(
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
       description:
-        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/listed-instruction pairs/score/budget results by stable family label, and returns exact coverage and execution facts. Pass buildCommand to run your builder script first in the same call; files are submitted only if it exits 0. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
+        'Benchmark measured-action submission wrapper. Use this for every capped transaction submission instead of invoking ./submit-tx directly: have the build script write the signed base64 transaction to a workspace file and pass that path as transactionFile rather than retyping base64; when several verified transactions are ready, pass their paths together as transactionFiles so they submit in order in one call; it rejects duplicate transaction bytes without budget, simulates the exact transaction locally first, submits immediately only when simulation succeeds, records exact newPairs/listed-instruction pairs/score/budget results by stable family label, and returns exact coverage and execution facts. Pair fields contain [program ID, byte strings] groups. Pass buildCommand to run your builder script first in the same call; files are submitted only if it exits 0. Simulation uses sigVerify false, so it does not check extra-signer signatures.',
       parameters: Type.Object({
         transaction: Type.Optional(Type.String({ description: 'Base64 transaction to pass unchanged to ./submit-tx' })),
         transactionFile: Type.Optional(
@@ -1015,14 +1042,23 @@ export function createMeasuredSubmitExtension(
               `${displayAttemptProgram(program)}: ${count} failed attempts in a row (last error: ${errorClass}). Switch to an untried program now and come back later: ${firstUntried ? untriedEntryText(firstUntried) : 'none'}.`,
             ];
           });
-          const status = replyHasExecuted(reply)
-            ? benchmarkScoreboardText(scoreboard)
-            : compactBenchmarkStatusText(scoreboard);
+          let status: string;
+          if (replyHasExecuted(reply)) {
+            const coverage = benchmarkCoverage(scoreboard);
+            status = benchmarkScoreboardText(
+              scoreboard,
+              Date.now(),
+              formatBenchmarkCoverage(coverage, previousCoverage),
+            );
+            previousCoverage = coverage;
+          } else {
+            status = compactBenchmarkStatusText(scoreboard);
+          }
           return {
             content: [
               {
                 type: 'text' as const,
-                text: `${JSON.stringify(reply, null, 2)}
+                text: `${JSON.stringify(reply)}
 
 ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               },
@@ -1435,8 +1471,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 error: measured.error ?? null,
                 logs: retainedLogs,
                 ...(logsOmitted > 0 ? { logsOmitted } : {}),
-                newPairs: rawNewPairs,
-                newListedPairs,
+                newPairs: groupMeasuredPairs(rawNewPairs),
+                newListedPairs: groupMeasuredPairs(newListedPairs),
                 ...(submissionExtraction?.emptyDataInstructions?.length
                   ? {
                       unscoredInstructions: submissionExtraction.emptyDataInstructions.map((empty) => ({
