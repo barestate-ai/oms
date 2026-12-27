@@ -443,11 +443,12 @@ export async function runHeadlessHarness(options: HarnessSessionOptions, jsonOut
             model.api === 'openai-codex-responses' || isClaudeCodeModel(model)
               ? model.maxTokens
               : options.maxOutputTokens;
-          cap =
-            budget.remaining.tokens <
-            Math.min(bound ?? model.contextWindow, options.maxInputTokens ?? model.contextWindow) + outputNeed
-              ? 'tokens'
-              : 'usd';
+          const effectiveInputLimit = Math.min(
+            bound ?? model.contextWindow,
+            options.maxInputTokens ?? model.contextWindow,
+            model.contextWindow,
+          );
+          cap = budget.remaining.tokens < effectiveInputLimit + outputNeed ? 'tokens' : 'usd';
           status = 'capped';
           reason = `capped:${cap}`;
           break;

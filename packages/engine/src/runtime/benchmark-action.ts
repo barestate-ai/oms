@@ -831,11 +831,21 @@ export function parseTransactionSimulationOutput(stdout: string): TransactionSim
   return parsed;
 }
 
+const SIMULATION_FAILURE_LOG_LINES = 12;
+const SIMULATION_FAILURE_LOG_BYTES = 2_048;
+
 const simulationFailureText = (value: TransactionSimulationResult): string => {
   const error =
     value.err === undefined || value.err === null ? 'unknown simulation failure' : JSON.stringify(value.err);
-  const logs = Array.isArray(value.logs) && value.logs.length ? `\nlogs:\n${value.logs.join('\n')}` : '';
-  return `${error}${logs}`;
+  if (!Array.isArray(value.logs) || value.logs.length === 0) return error;
+  const kept = value.logs.slice(-SIMULATION_FAILURE_LOG_LINES);
+  const omitted = value.logs.length - kept.length;
+  let body = kept.join('\n');
+  if (body.length > SIMULATION_FAILURE_LOG_BYTES) {
+    body = `...${body.slice(-SIMULATION_FAILURE_LOG_BYTES)}`;
+  }
+  const prefix = omitted > 0 ? `[${omitted} earlier log lines omitted]\n` : '';
+  return `${error}\nlogs:\n${prefix}${body}`;
 };
 
 const tailOutput = (output: string, limit: number) => output.slice(Math.max(0, output.length - limit));

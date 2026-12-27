@@ -592,3 +592,28 @@ test('after forgetReasoning, every message sent so far goes without reasoning an
   );
   assert.equal(later[6]!.toolCallId, 'c2|fc_2');
 });
+
+test('append-only soft limit stubs oldest tool results in forward-only blocks and stays prefix-stable between jumps', () => {
+  const trim = createContextTrimmer(
+    () => 100_000,
+    () => 0,
+    () => undefined,
+    true,
+    { high: 4_000, low: 2_200 },
+  );
+  const messages = [{ role: 'user', content: 'start' }, result(0, 700), result(1, 700), result(2, 700), result(3, 700)];
+  const beforeHigh = trim(messages);
+  assert.equal(beforeHigh, messages, 'below high watermark: untouched');
+
+  const crossed = [...messages, result(4, 700), result(5, 700), result(6, 700)];
+  const afterJump = trim(crossed) as Array<{ content?: Array<{ text?: string }> }>;
+  assert.notEqual(afterJump, crossed, 'crossing high watermark triggers forward-only stub jump');
+  assert.match(afterJump[1]!.content![0]!.text!, /removed to fit the context limit/);
+  // Newest CONTEXT_TRIM_KEEP (2) results stay intact
+  assert.deepEqual(afterJump[6], crossed[6]);
+  assert.deepEqual(afterJump[7], crossed[7]);
+
+  // Next small turn stays below high watermark so prefix before it is 100% byte-identical for prompt cache reuse
+  const nextTurn = trim([...crossed, result(7, 200)]) as Array<{ content?: Array<{ text?: string }> }>;
+  assert.deepEqual(nextTurn.slice(0, afterJump.length), afterJump);
+});
