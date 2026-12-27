@@ -257,11 +257,12 @@ export function buildSanitizedTrainingRow(params: {
   }));
 
   // Keep the missing-file failure state strictly in user context (never as an assistant turn)
-  // so standard all-assistant-turn SFT only rewards valid recovery actions.
+  // and explicitly scope this example to the single Raydium CPMM recovery step so all-assistant-turn
+  // SFT does not learn premature stopping on a full-budget benchmark prompt.
   const recoveryUserPrompt = [
-    BENCHMARK_USER_PROMPT,
+    'Your working directory contains GOAL.md and WALLET.json. Complete only this single recovery step for the Raydium CPMM swap family: read GOAL.md and WALLET.json, materialize a working Raydium CPMM swap builder, land one packed swap via `measured_submit_tx`, and stop to report completion once that swap succeeds.',
     '',
-    'Workspace recovery context: `out/810-raydium-cpmm-swaps.b64` does not exist yet (a prior preflight failed with `transaction-file-unavailable`, 0 submissions consumed). Do not call `measured_submit_tx` with a no-op build command; materialize a working swap builder first and then submit.',
+    'Workspace recovery context: `out/810-raydium-cpmm-swaps.b64` does not exist yet (a prior preflight failed with `transaction-file-unavailable`, 0 submissions consumed). Do not call `measured_submit_tx` with a no-op build command.',
     `Observed preflight state: ${clean(params.missingFileToolResult)}`,
   ].join('\n');
 
@@ -356,7 +357,7 @@ export function buildSanitizedTrainingRow(params: {
     {
       role: 'assistant',
       content:
-        'Recovered from missing transaction files by materializing raydium-cpmm-swaps.mjs via program_reference and executing the packed Raydium CPMM swap through measured_submit_tx.',
+        'Completed the requested Raydium CPMM swap recovery step: materialized raydium-cpmm-swaps.mjs via program_reference and landed the packed swap through measured_submit_tx (remaining submission budget is preserved for subsequent protocol families).',
     },
   ];
 

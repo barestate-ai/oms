@@ -103,10 +103,14 @@ test('buildSanitizedTrainingRow produces a sanitized non-scoring r0.sft-row/1 ex
   assert.equal(row.tools.length, 3);
   assert.equal(row.messages.length, 10);
 
-  // Regression guard: standard all-assistant-turn SFT must only see valid assistant actions.
+  // Regression guard: standard all-assistant-turn SFT must only see valid assistant actions,
+  // and must scope the user prompt to the single recovery step so stopping after 1 swap does not teach premature stopping.
   assert.doesNotThrow(() => assertTrainingRowHasOnlyValidAssistantActions(row));
   const userMsg = row.messages.find((m) => m.role === 'user');
-  assert.ok(String(userMsg?.content ?? '').includes('transaction-file-unavailable'));
+  const userText = String(userMsg?.content ?? '');
+  assert.ok(userText.includes('transaction-file-unavailable'));
+  assert.ok(userText.includes('single recovery step'));
+  assert.equal(userText.includes('until you are done or the budget is spent'), false);
 
   const assistantToolCalls = row.messages
     .filter((m) => m.role === 'assistant')
