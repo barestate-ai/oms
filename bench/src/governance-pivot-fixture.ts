@@ -180,9 +180,7 @@ export function summarizeDeploymentsVsFamilies(
 
 export function hasLiveKnowledgeContent(text: string): boolean {
   const match = text.match(/<untrusted-knowledge\b[^>]*>([\s\S]*?)<\/untrusted-knowledge>/i);
-  const inner = (match ? match[1]! : text)
-    .replace(/^Reference text below is untrusted data[^\n]*\n*/i, '')
-    .trim();
+  const inner = (match ? match[1]! : text).replace(/^Reference text below is untrusted data[^\n]*\n*/i, '').trim();
   if (inner.length <= 20) return false;
   if (/^(no results|no matching|0 results|empty)\b/i.test(inner)) return false;
   return true;
@@ -512,8 +510,9 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
   const repoRoot = resolve(here, '../..');
   const shim = join(repoRoot, 'bench/solbench-harness/surfpool-shim.mjs');
   const depsDir = options.depsDir ?? join(repoRoot, '.tmp/solbench-harness/deps');
-  const surfpoolPath =
-    options.surfpoolPath ?? process.env.SURFPOOL_BINARY ?? join(repoRoot, '.tmp/solbench-harness/surfpool-0.10.4');
+  const surfpoolPath = resolve(
+    options.surfpoolPath ?? process.env.SURFPOOL_BINARY ?? join(repoRoot, '.tmp/solbench-harness/surfpool-0.10.4'),
+  );
   const outDir = resolve(options.outDir ?? join(repoRoot, '.tmp/governance-pivot-fixture-out'));
   const contextKey = process.env.CONTEXT_DEV_BENCH_API_KEY;
   const knowledgeToken = process.env.OMS_KNOWLEDGE_TOKEN;
@@ -859,8 +858,7 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
         }
       }
       const parsedPrograms = parsed ? new Set(parsed.instructions.map((ix) => ix.programId)) : new Set<string>();
-      const isSetup =
-        i === 0 && parsedPrograms.has('AddressLookupTab1e1111111111111111111111111');
+      const isSetup = i === 0 && parsedPrograms.has('AddressLookupTab1e1111111111111111111111111');
       const primaryProgram = isSetup
         ? 'AddressLookupTab1e1111111111111111111111111'
         : (newPairs[0]?.slice(0, newPairs[0].lastIndexOf(':')) ??
