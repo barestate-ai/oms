@@ -806,8 +806,9 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
       assert.ok(toolNames.includes(kTool), `Missing knowledge tool ${kTool}`);
     }
 
-    // Read sibling discovery + LUT state from the workspace or OMS worktree
+    // Read sibling discovery + LUT state from the task worktree or workspace
     const stateCandidateDirs = [
+      task.codeRoot,
       repo,
       ...(record.workspaceDir ? [record.workspaceDir] : []),
       ...(record.worktreeDir ? [record.worktreeDir] : []),
