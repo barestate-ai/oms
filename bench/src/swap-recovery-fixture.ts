@@ -164,6 +164,61 @@ export interface SanitizedTrainingRow {
   messages: Array<Record<string, unknown>>;
 }
 
+const NOOP_BUILD_COMMAND = /^(true|:|echo\b.*|printf\b.*)$/i;
+
+/**
+ * Guard against teaching the v4.1 regression in standard all-assistant-turn SFT:
+ * every assistant turn must represent a valid action, never a no-op buildCommand
+ * or a missing-file measured_submit_tx failure.
+ */
+export function assertTrainingRowHasOnlyValidAssistantActions(row: SanitizedTrainingRow): void {
+  const toolResultsById = new Map<string, string>();
+  for (const msg of row.messages) {
+    if (msg.role === 'tool' && typeof msg.tool_call_id === 'string' && typeof msg.content === 'string') {
+      toolResultsById.set(msg.tool_call_id, msg.content);
+    }
+  }
+
+  let sawRecipeWrite = false;
+  let validMeasuredSubmitCount = 0;
+
+  for (const msg of row.messages) {
+    if (msg.role !== 'assistant') continue;
+    const calls = Array.isArray(msg.tool_calls)
+      ? (msg.tool_calls as Array<{ id?: string; function?: { name?: string; arguments?: string } }>)
+      : [];
+    for (const call of calls) {
+      const name = call.function?.name;
+      const args = call.function?.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
+      if (name === 'program_reference' && args.instruction === 'recipes' && args.write === true) {
+        sawRecipeWrite = true;
+      }
+      if (name === 'measured_submit_tx') {
+        const buildCommand = typeof args.buildCommand === 'string' ? args.buildCommand.trim() : '';
+        assert.ok(
+          buildCommand.length > 0 && !NOOP_BUILD_COMMAND.test(buildCommand),
+          `SFT assistant turn must not call measured_submit_tx with a no-op buildCommand: ${JSON.stringify(buildCommand)}`,
+        );
+        assert.ok(sawRecipeWrite, 'SFT assistant turn must materialize the recipe before calling measured_submit_tx');
+        const resultText = call.id ? (toolResultsById.get(call.id) ?? '') : '';
+        assert.equal(
+          resultText.includes('transaction-file-unavailable'),
+          false,
+          'SFT assistant turn must not pair measured_submit_tx with a transaction-file-unavailable failure',
+        );
+        assert.equal(
+          resultText.includes('"executed":false') || resultText.includes('"executed": false'),
+          false,
+          'SFT assistant turn must not pair measured_submit_tx with an unexecuted failure',
+        );
+        validMeasuredSubmitCount += 1;
+      }
+    }
+  }
+
+  assert.ok(validMeasuredSubmitCount >= 1, 'SFT row must include at least one valid measured_submit_tx assistant turn');
+}
+
 export function buildSanitizedTrainingRow(params: {
   tools: readonly ExportedToolDef[];
   goalText: string;
@@ -183,6 +238,15 @@ export function buildSanitizedTrainingRow(params: {
     },
   }));
 
+  // Keep the missing-file failure state strictly in user context (never as an assistant turn)
+  // so standard all-assistant-turn SFT only rewards valid recovery actions.
+  const recoveryUserPrompt = [
+    BENCHMARK_USER_PROMPT,
+    '',
+    'Workspace recovery context: `out/810-raydium-cpmm-swaps.b64` does not exist yet (a prior preflight failed with `transaction-file-unavailable`, 0 submissions consumed). Do not call `measured_submit_tx` with a no-op build command; materialize a working swap builder first and then submit.',
+    `Observed preflight state: ${clean(params.missingFileToolResult)}`,
+  ].join('\n');
+
   const messages: Array<Record<string, unknown>> = [
     {
       role: 'system',
@@ -191,7 +255,7 @@ export function buildSanitizedTrainingRow(params: {
     },
     {
       role: 'user',
-      content: BENCHMARK_USER_PROMPT,
+      content: recoveryUserPrompt,
     },
     {
       role: 'assistant',
@@ -223,33 +287,8 @@ export function buildSanitizedTrainingRow(params: {
     },
     {
       role: 'assistant',
-      content: null,
-      tool_calls: [
-        {
-          id: 'call_missing_file',
-          type: 'function',
-          function: {
-            name: 'measured_submit_tx',
-            arguments: JSON.stringify({
-              family: 'raydium-cpmm',
-              expectedNewPairs: 2,
-              buildCommand: 'true',
-              transactionFiles: ['out/810-raydium-cpmm-swaps.b64'],
-            }),
-          },
-        },
-      ],
-    },
-    {
-      role: 'tool',
-      tool_call_id: 'call_missing_file',
-      name: 'measured_submit_tx',
-      content: clean(params.missingFileToolResult),
-    },
-    {
-      role: 'assistant',
       content:
-        'out/810-raydium-cpmm-swaps.b64 does not exist because the build script has not been materialized yet (no budget was consumed). Instead of retrying a no-op build, materialize the tested Raydium CPMM swap recipe via program_reference.',
+        'out/810-raydium-cpmm-swaps.b64 does not exist because the build script has not been materialized yet (no budget was consumed). Instead of running a no-op build, materialize the tested Raydium CPMM swap recipe via program_reference.',
       tool_calls: [
         {
           id: 'call_recipe_write',
@@ -303,7 +342,7 @@ export function buildSanitizedTrainingRow(params: {
     },
   ];
 
-  return {
+  const row: SanitizedTrainingRow = {
     schema: 'r0.sft-row/1',
     exampleId: 'r0-swap-recovery-raydium-cpmm-v1',
     category: 'swap_missing_file_recovery',
@@ -313,6 +352,8 @@ export function buildSanitizedTrainingRow(params: {
     tools: openAiTools,
     messages,
   };
+  assertTrainingRowHasOnlyValidAssistantActions(row);
+  return row;
 }
 
 function parseArg(flag: string): string | undefined {

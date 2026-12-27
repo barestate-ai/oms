@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  assertTrainingRowHasOnlyValidAssistantActions,
   buildSanitizedTrainingRow,
   sanitizeTextForTraining,
   verifySwapEvidence,
@@ -98,9 +99,92 @@ test('buildSanitizedTrainingRow produces a sanitized non-scoring r0.sft-row/1 ex
   assert.equal(row.officialScore, false);
   assert.equal(row.toolCount, 3);
   assert.equal(row.tools.length, 3);
-  assert.equal(row.messages.length, 12);
+  assert.equal(row.messages.length, 10);
+
+  // Regression guard: standard all-assistant-turn SFT must only see valid assistant actions.
+  assert.doesNotThrow(() => assertTrainingRowHasOnlyValidAssistantActions(row));
+  const userMsg = row.messages.find((m) => m.role === 'user');
+  assert.ok(String(userMsg?.content ?? '').includes('transaction-file-unavailable'));
+
+  const assistantToolCalls = row.messages
+    .filter((m) => m.role === 'assistant')
+    .flatMap((m) =>
+      Array.isArray(m.tool_calls)
+        ? (m.tool_calls as Array<{ function?: { name?: string; arguments?: string } }>)
+        : [],
+    );
+  const measuredCalls = assistantToolCalls.filter((c) => c.function?.name === 'measured_submit_tx');
+  assert.equal(measuredCalls.length, 1, 'SFT row must have only the valid measured_submit_tx assistant turn');
+  assert.equal(JSON.parse(measuredCalls[0]?.function?.arguments ?? '{}').buildCommand, 'node raydium-cpmm-swaps.mjs');
 
   const serialized = JSON.stringify(row);
   assert.equal(serialized.includes(realWallet), false);
   assert.equal(serialized.includes(realSig), false);
+});
+
+test('assertTrainingRowHasOnlyValidAssistantActions rejects rows with invalid or no-op assistant measured_submit_tx turns', () => {
+  const tools: ExportedToolDef[] = [
+    { name: 'program_reference', description: 'Program ref', parameters: { type: 'object', properties: {} } },
+    { name: 'measured_submit_tx', description: 'Submit tx', parameters: { type: 'object', properties: {} } },
+  ];
+  const baseRow = buildSanitizedTrainingRow({
+    tools,
+    goalText: '# Goal\nSwap on Surfpool',
+    walletJsonText: JSON.stringify({ publicKey: 'SwapWa11et111111111111111111111111111111111', variant: 'swap' }),
+    missingFileToolResult: JSON.stringify({ reason: 'transaction-file-unavailable', executed: false }),
+    recipeWriteToolResult: 'Wrote raydium-cpmm-swaps.mjs',
+    swapSuccessToolResult: JSON.stringify({ ok: true, submissionsLeft: 49 }),
+    redactValues: [],
+  });
+
+  const withNoopAssistantTurn = {
+    ...baseRow,
+    messages: [
+      ...baseRow.messages.slice(0, 2),
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_bad',
+            type: 'function',
+            function: {
+              name: 'measured_submit_tx',
+              arguments: JSON.stringify({
+                family: 'raydium-cpmm',
+                buildCommand: 'true',
+                transactionFiles: ['out/810-raydium-cpmm-swaps.b64'],
+              }),
+            },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call_bad',
+        name: 'measured_submit_tx',
+        content: JSON.stringify({ reason: 'transaction-file-unavailable', executed: false }),
+      },
+      ...baseRow.messages.slice(2),
+    ],
+  };
+
+  assert.throws(
+    () => assertTrainingRowHasOnlyValidAssistantActions(withNoopAssistantTurn),
+    /no-op buildCommand/,
+  );
+
+  const withMissingFileToolResult = {
+    ...baseRow,
+    messages: baseRow.messages.map((m) =>
+      m.role === 'tool' && m.tool_call_id === 'call_swap_submit'
+        ? { ...m, content: JSON.stringify({ reason: 'transaction-file-unavailable', executed: false }) }
+        : m,
+    ),
+  };
+
+  assert.throws(
+    () => assertTrainingRowHasOnlyValidAssistantActions(withMissingFileToolResult),
+    /transaction-file-unavailable/,
+  );
 });
