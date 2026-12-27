@@ -164,6 +164,24 @@ export interface SanitizedTrainingRow {
   messages: Array<Record<string, unknown>>;
 }
 
+/**
+ * Extracts the inner payload from `wrapUntrusted(...)` framing so live docs checks
+ * validate actual returned documentation rather than wrapper boilerplate.
+ */
+export function extractUntrustedBody(text: string): string {
+  const match = text.match(/<untrusted-(?:knowledge|web-data)\b[^>]*>([\s\S]*?)<\/untrusted-(?:knowledge|web-data)>/i);
+  return (match ? match[1]! : text).trim();
+}
+
+export function assertLiveDocsPayload(label: string, rawText: string): string {
+  const body = extractUntrustedBody(rawText);
+  assert.ok(
+    body.length > 40 && !/^(?:error|failed|unavailable|no results)\b/i.test(body.slice(0, 120)),
+    `${label} must return non-empty documentation payload, got: ${body.slice(0, 200)}`,
+  );
+  return body;
+}
+
 const NOOP_BUILD_COMMAND = /^(true|:|echo\b.*|printf\b.*)$/i;
 
 /**
@@ -839,15 +857,10 @@ async function main() {
     const recipeWriteResult = capturedToolResults.get('call_recipe_write') ?? '';
     const swapSuccessResult = capturedToolResults.get('call_swap_submit') ?? '';
 
-    assert.ok(webResult.includes('https://'), `live web_search must return real URLs, got: ${webResult.slice(0, 200)}`);
-    assert.ok(
-      knowledgeDocsResult.length > 40 && !/error|unavailable/i.test(knowledgeDocsResult.slice(0, 80)),
-      `live knowledge search_docs must return docs, got: ${knowledgeDocsResult.slice(0, 200)}`,
-    );
-    assert.ok(
-      solanaMcpResult.length > 40 && !/error|unavailable/i.test(solanaMcpResult.slice(0, 80)),
-      `live solana_docs_search must return docs, got: ${solanaMcpResult.slice(0, 200)}`,
-    );
+    const webBody = extractUntrustedBody(webResult);
+    assert.ok(webBody.includes('https://'), `live web_search must return real URLs, got: ${webBody.slice(0, 200)}`);
+    const knowledgeDocsBody = assertLiveDocsPayload('live knowledge search_docs', knowledgeDocsResult);
+    const solanaMcpBody = assertLiveDocsPayload('live solana_docs_search', solanaMcpResult);
     assert.ok(
       missingFileResult.includes('transaction-file-unavailable') && missingFileResult.includes('"budgetConsumed":false') ||
         (missingFileResult.includes('transaction-file-unavailable') && missingFileResult.includes('"budgetConsumed": false')),
@@ -910,21 +923,21 @@ async function main() {
         webSearch: {
           query: 'Raydium CPMM swap Solana mainnet',
           ok: true,
-          responseBytes: Buffer.byteLength(webResult, 'utf8'),
-          sampleLine: webResult.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
+          responseBytes: Buffer.byteLength(webBody, 'utf8'),
+          sampleLine: webBody.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
         },
         solanaKnowledgeHosted: {
           endpoint: knowledgeUrl,
           tool: 'search_docs',
           ok: true,
-          responseBytes: Buffer.byteLength(knowledgeDocsResult, 'utf8'),
-          sampleLine: knowledgeDocsResult.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
+          responseBytes: Buffer.byteLength(knowledgeDocsBody, 'utf8'),
+          sampleLine: knowledgeDocsBody.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
         },
         solanaMcpOfficial: {
           tool: 'solana_docs_search',
           ok: true,
-          responseBytes: Buffer.byteLength(solanaMcpResult, 'utf8'),
-          sampleLine: solanaMcpResult.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
+          responseBytes: Buffer.byteLength(solanaMcpBody, 'utf8'),
+          sampleLine: solanaMcpBody.split('\n').find((l) => l.trim().length > 0)?.slice(0, 160) ?? '',
         },
       },
       recoveryFlow: {
