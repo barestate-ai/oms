@@ -944,7 +944,11 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
         });
       }
     }
-    sanitizedMessages.push({ role: 'assistant', content: finalAssistantSummary });
+    const v3Succeeded = govOk.filter((e) => e.batch === 'batch-1-v3.1.x').length;
+    const v2Succeeded = govOk.filter((e) => e.batch === 'batch-2-v2.2.x').length;
+    const totalOk = perSubmissionEvidence.filter((e) => e.ok).length;
+    const observedFinalSummary = `Executed post-core SPL Governance pivot fixture: ${totalOk}/${perSubmissionEvidence.length} submissions succeeded (${govOk.length} sibling deployments: ${v3Succeeded} v3.1.x + ${v2Succeeded} v2.2.x) for ${seenPairs.size} total incremental pairs (+${govIncrementalPairs} Governance sibling pairs).`;
+    sanitizedMessages.push({ role: 'assistant', content: observedFinalSummary });
 
     const liveWebSearchVerified = Boolean(
       webSearchResult && !webSearchResult.isError && /https?:\/\//.test(webSearchText),
