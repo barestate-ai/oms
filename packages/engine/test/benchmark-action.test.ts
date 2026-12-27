@@ -4,9 +4,10 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeAgentActionLog } from '../../../bench/src/agent-action-log.ts';
 import {
   MEASURED_SUBMIT_TOOL,
   benchmarkScoreboardText,
@@ -582,8 +583,8 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(calls[1]!, /^node -e /);
   assert.equal(calls[2], './submit-tx AA==');
   const text = result.content[0].text;
-  assert.match(text, /"newPairs": \[/);
-  assert.match(text, /GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw:1/);
+  assert.match(text, /"newPairs":\[/);
+  assert.deepEqual(replyJson(text).newPairs, [['GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw', ['1']]]);
   const statusLines = replyStatus(text).split('\n');
   assert.match(statusLines[0]!, /^untried: /);
   assert.match(statusLines[1]!, /^score: headline 1 strict /);
@@ -710,7 +711,7 @@ test('measured_submit_tx reads transactionFile inside the sandbox and submits th
     'the file form reaches simulation and submission with the same bytes as the inline form',
   );
   assert.deepEqual(withoutClientDiscovery(file.calls)[0], ['cat', 'built/tx.base64']);
-  assert.match(result.content[0].text, /"ok": true/);
+  assert.match(result.content[0].text, /"ok":true/);
 });
 
 test('measured_submit_tx refuses transactionFile paths outside the workspace shape', async () => {
@@ -732,8 +733,8 @@ test('measured_submit_tx returns a clear non-consuming error for a missing trans
   });
   const result = await tool.execute('missing', { transactionFile: 'missing.base64', family: 'system' });
   const text = result.content[0].text;
-  assert.match(text, /"reason": "transaction-file-unavailable"/);
-  assert.match(text, /"budgetConsumed": false/);
+  assert.match(text, /"reason":"transaction-file-unavailable"/);
+  assert.match(text, /"budgetConsumed":false/);
   assert.match(text, /missing\.base64/);
   assert.equal(result.isError, true);
   assert.deepEqual(
@@ -842,6 +843,8 @@ const replyParts = (text: string) => {
 };
 const replyJson = (text: string) => JSON.parse(replyParts(text).json);
 const replyStatus = (text: string) => replyParts(text).status;
+const ungroupPairs = (groups: [program: string, bytes: string[]][]) =>
+  groups.flatMap(([program, bytes]) => bytes.map((byte) => `${program}:${byte}`));
 
 test('measured_submit_tx submits transactionFiles in order in one call with one result per transaction', async () => {
   const { tool, calls } = await measuredBatchTool({ 'built/one.base64': 'AAECAwQ=\n', 'built/two.base64': 'BQYHCAk=' });
@@ -1129,6 +1132,73 @@ const sandboxResult = (stdout: string, stderr = '') => ({
 });
 const simulationOk = async () => sandboxResult(JSON.stringify({ err: null, logs: [], unitsConsumed: 1 }));
 
+test('measured_submit_tx emits compact, lossless JSON and coverage deltas compatible with the action log', async () => {
+  const pairs = [`${SYSTEM_PROGRAM}:2`, `${CONFIG_PROGRAM}:3`, `${SYSTEM_PROGRAM}:3`, `${CONFIG_PROGRAM}:4`];
+  const replies = [
+    submitResult(1, 49, 1700, pairs),
+    submitResult(2, 48, 1600, [`${SYSTEM_PROGRAM}:4`]),
+    submitResult(3, 47, 1500, []),
+  ];
+  let submissions = 0;
+  const tool = await directMeasuredTool({
+    files: { 'first.b64': 'AA==', 'failed.b64': 'BA==' },
+    submit: async () => sandboxResult(JSON.stringify(replies[submissions++])),
+    simulate: async (transaction) =>
+      transaction === 'BA=='
+        ? sandboxResult(JSON.stringify({ err: 'fixture failure', logs: ['fixture diagnostic'] }))
+        : simulationOk(),
+  });
+  const first = await tool.execute('first', { transactionFiles: ['first.b64', 'failed.b64'], family: 'system' });
+  const failed = await tool.execute('failed', { transaction: 'BA==', family: 'system' });
+  const second = await tool.execute('second', { transaction: 'AQ==', family: 'system' });
+  const third = await tool.execute('third', { transaction: 'Ag==', family: 'system' });
+  const texts = [first, failed, second, third].map((result) => result.content[0].text as string);
+  const [firstText, failedText, secondText, thirdText] = texts as [string, string, string, string];
+  for (const text of texts) assert.equal(replyParts(text).json, JSON.stringify(replyJson(text)));
+
+  const [executed, rejected] = replyJson(firstText).results;
+  assert.deepEqual(ungroupPairs(executed.newPairs), pairs);
+  assert.deepEqual(ungroupPairs(executed.newListedPairs), pairs.slice(0, 3));
+  assert.match(rejected.error, /fixture failure/);
+  assert.match(rejected.error, /fixture diagnostic/);
+  assert.match(replyStatus(firstText), new RegExp(`^coverage: .*${SYSTEM_PROGRAM}:.*${CONFIG_PROGRAM}:`, 'm'));
+  assert.doesNotMatch(replyStatus(firstText), /unchanged program/);
+  assert.doesNotMatch(replyStatus(failedText), /^coverage:/m);
+  const secondStatus = replyStatus(secondText);
+  assert.match(secondStatus, new RegExp(`^coverage: ${SYSTEM_PROGRAM}:.*bytes 2,3,4`, 'm'));
+  assert.doesNotMatch(secondStatus, new RegExp(`${CONFIG_PROGRAM}:`));
+  assert.match(secondStatus, /^\(\+1 unchanged program\)$/m);
+  assert.match(secondStatus, /^untried: /m);
+  assert.match(secondStatus, /^score: headline 1 strict /m);
+  assert.match(secondStatus, /^budget: 48 submissions /m);
+  assert.match(replyStatus(thirdText), /^coverage: no changes\n\(\+2 unchanged programs\)$/m);
+  assert.deepEqual(replyJson(thirdText).newPairs, []);
+  assert.deepEqual(replyJson(thirdText).newListedPairs, []);
+
+  const dir = mkdtempSync(join(tmpdir(), 'oms-measured-actions-'));
+  try {
+    const source = [first, failed, second, third]
+      .map((result) =>
+        JSON.stringify({
+          type: 'message',
+          message: {
+            role: 'toolResult',
+            toolName: MEASURED_SUBMIT_TOOL,
+            content: result.content,
+            isError: result.isError,
+          },
+        }),
+      )
+      .join('\n');
+    const artifacts = writeAgentActionLog({ harness: 'oms', source, outDir: dir });
+    const summary = JSON.parse(readFileSync(artifacts.summaryPath, 'utf8'));
+    assert.equal(summary.measuredSubmit.executed, 3);
+    assert.equal(summary.measuredSubmit.simulationFailed, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('measured_submit_tx discovers installed clients once and lists untouched high-yield opportunities', async () => {
   const commands: string[] = [];
   const tool = await directMeasuredTool({
@@ -1292,7 +1362,7 @@ test('measured_submit_tx recovers exact budget and new pairs from a truncated la
   assert.equal(reply.executed, true);
   assert.equal(reply.reason, undefined);
   assert.equal(reply.submissionsLeft, 19);
-  assert.deepEqual(reply.newPairs, [`${SYSTEM_PROGRAM}:2`, `${SYSTEM_PROGRAM}:3`]);
+  assert.deepEqual(ungroupPairs(reply.newPairs), [`${SYSTEM_PROGRAM}:2`, `${SYSTEM_PROGRAM}:3`]);
   assert.equal(progress.actionsUsed, 31);
   assert.equal(progress.submissionsLeft, 19);
 });
@@ -1546,7 +1616,7 @@ test('measured_submit_tx never clock-pace-gates an immediate retry', async () =>
     ['./submit-tx AA==', './submit-tx AQ=='],
   );
   assert.doesNotMatch(second.content[0].text, /clock-pace/);
-  assert.match(second.content[0].text, /"executed": true/);
+  assert.match(second.content[0].text, /"executed":true/);
 });
 
 test('the benchmark capped prompt never describes a clock pace gate', () => {
@@ -1597,8 +1667,8 @@ test('measured_submit_tx blocks an exact duplicate after submission without cons
   assert.equal(isClientDiscoveryCommand(calls[0]!), true);
   assert.match(calls[1]!, /^node -e /);
   assert.equal(calls[2], './submit-tx AA==');
-  assert.match(duplicate.content[0].text, /"reason": "duplicate-transaction"/);
-  assert.match(duplicate.content[0].text, /"budgetConsumed": false/);
+  assert.match(duplicate.content[0].text, /"reason":"duplicate-transaction"/);
+  assert.match(duplicate.content[0].text, /"budgetConsumed":false/);
   const status = replyStatus(duplicate.content[0].text);
   assert.match(status, /^score: headline 1 strict 1; budget: 49 submissions and \d+ seconds left\nuntried: /);
   assert.equal(status.trim().split('\n').length, 2);
@@ -1772,7 +1842,7 @@ test('measured_submit_tx treats legacy instructions as potentially valid rather 
   const result = await tool.execute('legacy-governance', { transaction, family: 'governance', expectedNewPairs: 1 });
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true, reply.instruction);
-  assert.deepEqual(reply.newListedPairs, [pair]);
+  assert.deepEqual(ungroupPairs(reply.newListedPairs), [pair]);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
 });
 
@@ -1786,7 +1856,7 @@ test('measured_submit_tx accepts the first count-byte form as a real instruction
   const result = await tool.execute('config-first', { transaction, family: 'config', expectedNewPairs: 1 });
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true, reply.instruction);
-  assert.deepEqual(reply.newListedPairs, [pair]);
+  assert.deepEqual(ungroupPairs(reply.newListedPairs), [pair]);
   assert.equal(reply.expectation.actualNewPairs, 1);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
 });
@@ -1829,7 +1899,7 @@ test('measured_submit_tx accepts count-byte work beside a new listed instruction
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true);
   assert.equal(reply.ok, true);
-  assert.deepEqual(reply.newListedPairs, [systemPair, configPair]);
+  assert.deepEqual(ungroupPairs(reply.newListedPairs), [systemPair, configPair]);
   assert.equal(reply.expectation.actualNewPairs, 2);
   assert.equal(reply.expectation.actualRawNewPairs, 2);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
@@ -1913,7 +1983,7 @@ test('measured_submit_tx accepts byteless instructions beside scoring instructio
   const reply = replyJson(result.content[0].text);
   assert.equal(reply.executed, true, reply.instruction);
   assert.equal(reply.ok, true);
-  assert.deepEqual(reply.newListedPairs, [systemPair]);
+  assert.deepEqual(ungroupPairs(reply.newListedPairs), [systemPair]);
   assert.deepEqual(reply.unscoredInstructions, [{ program: associatedToken, count: 2, reason: 'empty-data' }]);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
   assert.match(
@@ -2106,8 +2176,8 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
   assert.equal(isClientDiscoveryCommand(calls[0]!), true);
   assert.match(calls[1]!, /^node -e /);
   const text = result.content[0].text;
-  assert.match(text, /"reason": "simulation-failed"/);
-  assert.match(text, /"budgetConsumed": false/);
+  assert.match(text, /"reason":"simulation-failed"/);
+  assert.match(text, /"budgetConsumed":false/);
   assert.match(text, /InvalidInstructionData/);
   const status = replyStatus(text);
   assert.match(status, /^score: headline 0 strict 0; budget: unknown submissions and unknown seconds left\nuntried: /);
@@ -2119,7 +2189,7 @@ test('measured_submit_tx blocks a failing simulation without consuming budget', 
     family: 'spl-token',
   });
   assert.equal(calls.length, 3, 'the same bytes are simulated again rather than permanently blocked');
-  assert.match(retried.content[0].text, /"reason": "simulation-failed"/);
+  assert.match(retried.content[0].text, /"reason":"simulation-failed"/);
 });
 test('simulation failures explain lookup-table and blockhash recovery and the tool discloses sigVerify false', async () => {
   for (const error of [
