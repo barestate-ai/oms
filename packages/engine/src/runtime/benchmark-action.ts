@@ -474,8 +474,10 @@ function compactMeasuredScore(score: MeasuredSubmitResult['score']): MeasuredSub
   return compact;
 }
 
-function groupMeasuredPairs(pairs: readonly string[]): [program: string, bytes: string[]][] {
-  const groups: [program: string, bytes: string[]][] = [];
+type MeasuredPairGroup = [program: string, bytes: string[]];
+
+function groupMeasuredPairs(pairs: readonly string[]): MeasuredPairGroup[] {
+  const groups: MeasuredPairGroup[] = [];
   for (const pair of pairs) {
     const program = pairProgram(pair);
     const byte = pair.slice(pair.lastIndexOf(':') + 1);
@@ -933,21 +935,17 @@ export function createMeasuredSubmitExtension(
   const failureStreaks = new Map<string, number>();
   const noteMeasuredAttempt = (
     program: string,
-    reply: Record<string, unknown>,
+    reply: Record<string, unknown> & { newPairs?: MeasuredPairGroup[] },
     countedFailurePrograms: Set<string>,
     failedAttemptPrograms: Map<string, string>,
   ) => {
     if (reply.executed === true) {
-      failureStreaks.delete(program);
-      countedFailurePrograms.delete(program);
-      failedAttemptPrograms.delete(program);
-      if (Array.isArray(reply.newPairs))
-        for (const pair of reply.newPairs)
-          if (typeof pair === 'string' && pair.includes(':')) {
-            failureStreaks.delete(pairProgram(pair));
-            countedFailurePrograms.delete(pairProgram(pair));
-            failedAttemptPrograms.delete(pairProgram(pair));
-          }
+      const scoredPrograms = new Set([program, ...(reply.newPairs ?? []).map(([scoredProgram]) => scoredProgram)]);
+      for (const scoredProgram of scoredPrograms) {
+        failureStreaks.delete(scoredProgram);
+        countedFailurePrograms.delete(scoredProgram);
+        failedAttemptPrograms.delete(scoredProgram);
+      }
       return;
     }
     const errorClass = replyErrorClass(reply);

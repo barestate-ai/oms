@@ -1461,6 +1461,43 @@ test('measured_submit_tx warns after three failures on one program and resets th
   assert.doesNotMatch(postReset[2]!, /System: 6 failed attempts in a row/);
 });
 
+test('measured_submit_tx resets a secondary program failure streak when a mixed transaction scores for it', async () => {
+  const failing = syntheticLegacyTransaction([{ program: SYSTEM_PROGRAM, data: [2, 0, 0, 0] }]);
+  const mixed = syntheticLegacyTransaction([
+    { program: CONFIG_PROGRAM, data: [1, 0] },
+    { program: CONFIG_PROGRAM, data: [3, 0] },
+    { program: SYSTEM_PROGRAM, data: [3, 0, 0, 0] },
+  ]);
+  const tool = await directMeasuredTool({
+    simulate: async (transaction) =>
+      transaction === mixed
+        ? simulationOk()
+        : sandboxResult(JSON.stringify({ err: { InstructionError: [0, 'InvalidInstructionData'] } })),
+    submit: async () =>
+      sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [`${CONFIG_PROGRAM}:1`, `${SYSTEM_PROGRAM}:3`]))),
+  });
+  const failSystem = async (id: string) => {
+    const result = await tool.execute(id, { transaction: failing, family: 'system' });
+    const text = result.content[0].text;
+    assert.equal(replyJson(text).reason, 'simulation-failed');
+    return text;
+  };
+
+  assert.doesNotMatch(await failSystem('first'), /failed attempts in a row/);
+  assert.doesNotMatch(await failSystem('second'), /failed attempts in a row/);
+  const executed = await tool.execute('mixed', { transaction: mixed, family: 'config' });
+  const reply = replyJson(executed.content[0].text);
+  assert.equal(reply.executed, true);
+  assert.deepEqual(reply.newPairs, [
+    [CONFIG_PROGRAM, ['1']],
+    [SYSTEM_PROGRAM, ['3']],
+  ]);
+
+  assert.doesNotMatch(await failSystem('post-first'), /failed attempts in a row/);
+  assert.doesNotMatch(await failSystem('post-second'), /failed attempts in a row/);
+  assert.match(await failSystem('post-third'), /System: 3 failed attempts in a row/);
+});
+
 test('measured_submit_tx accepts whitespace and newlines inside a transaction file', async () => {
   const submitted: string[] = [];
   const simulated: string[] = [];
