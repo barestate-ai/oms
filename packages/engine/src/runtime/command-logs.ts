@@ -24,6 +24,13 @@ export class CommandLogs {
   private entries = new Map<string, { captured: number; total: number }>();
   private retained = 0;
   private closed = false;
+  private readonly headLimit: number;
+  private readonly tailLimit: number;
+
+  constructor(limits?: { headBytes?: number; tailBytes?: number }) {
+    this.headLimit = limits?.headBytes ?? HEAD_BYTES;
+    this.tailLimit = limits?.tailBytes ?? TAIL_BYTES;
+  }
 
   start() {
     if (this.closed) throw new Error('Command logs are closed');
@@ -33,7 +40,7 @@ export class CommandLogs {
     const fd = openSync(join(this.root, id), 'wx', 0o600);
     const entry = { captured: 0, total: 0 };
     this.entries.set(id, entry);
-    const head = Buffer.alloc(HEAD_BYTES);
+    const head = Buffer.alloc(this.headLimit);
     let headBytes = 0;
     let tail = Buffer.alloc(0);
     let finished = false;
@@ -47,13 +54,13 @@ export class CommandLogs {
         entry.captured += take;
         entry.total += chunk.length;
         this.retained += take;
-        const prefix = Math.min(chunk.length, HEAD_BYTES - headBytes);
+        const prefix = Math.min(chunk.length, this.headLimit - headBytes);
         chunk.copy(head, headBytes, 0, prefix);
         headBytes += prefix;
         const rest = chunk.subarray(prefix);
-        if (rest.length >= TAIL_BYTES) tail = Buffer.from(rest.subarray(-TAIL_BYTES));
+        if (rest.length >= this.tailLimit) tail = Buffer.from(rest.subarray(-this.tailLimit));
         else if (rest.length)
-          tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + rest.length - TAIL_BYTES)), rest]);
+          tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + rest.length - this.tailLimit)), rest]);
       },
       finish: () => {
         let closing = false;

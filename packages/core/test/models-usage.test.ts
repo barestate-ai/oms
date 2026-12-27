@@ -97,3 +97,33 @@ test('native Claude Code reserves its full output capacity only for the installe
     null,
   );
 });
+
+test('non-cache-write models do not reserve phantom 2x long-cache writes and fail closed on cacheWrite1h', () => {
+  const fireworksGlm: Model<Api> = {
+    ...model,
+    provider: 'fireworks',
+    api: 'openai-completions',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    id: 'accounts/fireworks/models/glm-5p1',
+    contextWindow: 200_000,
+    maxTokens: 32_768,
+    cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
+  };
+  // 200_000 * 0.15 + 32_768 * 0.5 = 30_000 + 16_384 = 46_384 micro-USD (NOT 76_384 with phantom 2x input)
+  assert.deepEqual(modelReservationBound(fireworksGlm, 32_768), {
+    tokens: 232_768,
+    spendMicroUsd: 46_384,
+  });
+  assert.equal(
+    normalizePiUsage(fireworksGlm, {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 10,
+      cacheWrite1h: 10,
+      totalTokens: 130,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } as Parameters<typeof normalizePiUsage>[1]),
+    null,
+  );
+});

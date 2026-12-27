@@ -210,7 +210,12 @@ export function requestBound(
     (maxInputTokens !== undefined || inputBound !== undefined)
   )
     return null;
-  const priced = maxInputTokens === undefined ? model : { ...model, contextWindow: maxInputTokens };
+  // A local byte cap (--input-tokens) may exceed model.contextWindow (e.g. 3 bytes/token),
+  // so it can only lower the reservation window, never inflate it above the model's physical window.
+  const priced =
+    maxInputTokens === undefined
+      ? model
+      : { ...model, contextWindow: Math.min(maxInputTokens, model.contextWindow) };
   const bound = modelReservationBound(priced, maxOutputTokens, inputBound);
   if (bound && subscriptionUsage(model, mode, exempt, subscribed)) bound.spendMicroUsd = 0;
   return bound;

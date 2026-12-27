@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { KnowledgeConfig } from './knowledge-service.ts';
-import { BYTES_PER_TOKEN, CONTEXT_FIXED_OVERHEAD, createContextTrimmer } from './context-trim.ts';
+import {
+  BENCHMARK_SOFT_CONTEXT_HIGH_BYTES,
+  BENCHMARK_SOFT_CONTEXT_LOW_BYTES,
+  BYTES_PER_TOKEN,
+  CONTEXT_FIXED_OVERHEAD,
+  createContextTrimmer,
+} from './context-trim.ts';
 import type { SessionLifecycle } from './session-lifecycle.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
 import type { SessionTools } from './session-tools.ts';
@@ -196,6 +202,9 @@ export function createSessionHooks(
     // model re-issue the call and stubs the next result too. Read per call so an in-flight batch is seen.
     () => life.nativeSession?.pendingCallIds(),
     options.cappedWorkRules === 'benchmark',
+    options.cappedWorkRules === 'benchmark'
+      ? { high: BENCHMARK_SOFT_CONTEXT_HIGH_BYTES, low: BENCHMARK_SOFT_CONTEXT_LOW_BYTES }
+      : undefined,
   );
   const promptFor = (config: KnowledgeConfig | undefined) => {
     const webPrompt = web ? (config ? WEB_PROMPT : WEB_PROMPT_NO_KNOWLEDGE) : '';

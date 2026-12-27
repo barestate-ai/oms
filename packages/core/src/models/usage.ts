@@ -77,6 +77,12 @@ export function isDevinLocalModel(model: Model<Api>): boolean {
   return model.provider === 'devin' && model.api === 'devin-local' && model.baseUrl === 'devin-cli://local';
 }
 
+function supportsLongCacheWrite(model: Model<Api>, rates: readonly ModelCostRates[]): boolean {
+  const spec = curatedSpec(model);
+  if (spec) return spec.cachePolicy.writeTtlSeconds.includes(3600);
+  return rates.some((rate) => rate.cacheWrite > 0);
+}
+
 /** Pi input/cache fields are disjoint; reasoning and cacheWrite1h are subsets, not extra tokens.
  * Prices are USD/million tokens, numerically identical to micro-USD/token. Cache support cannot be
  * inferred from zero normalized cache fields, so no measured cache-hit ratio is asserted here.
@@ -118,6 +124,7 @@ export function normalizePiUsage(
     (Object.keys(usage).some((key) => key.startsWith('cacheWrite') && key !== 'cacheWrite' && key !== 'cacheWrite1h') ||
       (spec && usage.cacheWrite > 0 && spec.cachePolicy.write === 'unsupported') ||
       (spec && longWrite > 0 && !spec.cachePolicy.writeTtlSeconds.includes(3600)) ||
+      (!free && longWrite > 0 && !supportsLongCacheWrite(model, [rates])) ||
       (!free && usage.cacheRead > 0 && rates.cacheRead === 0) ||
       (!free && usage.cacheWrite > longWrite && rates.cacheWrite === 0 && spec?.cachePolicy.write !== 'temporary-free'))
   )
@@ -177,8 +184,16 @@ export function modelReservationBound(
   // than the model window but never replaces it as the provider limit.
   const inputTokens = inputBound === undefined ? model.contextWindow : Math.min(inputBound, model.contextWindow);
   if (!count(inputTokens) || inputTokens === 0) return null;
-  // Full context capacity, not a tokenizer guess. This includes long-cache writes.
-  const inputRate = Math.max(...rates.flatMap((rate) => [rate.input, rate.cacheRead, rate.cacheWrite, rate.input * 2]));
+  // Full context capacity, not a tokenizer guess. 2x long-cache writes apply only to Anthropic/Claude Code models with cacheWrite pricing.
+  const longWrite = supportsLongCacheWrite(model, rates);
+  const inputRate = Math.max(
+    ...rates.flatMap((rate) => [
+      rate.input,
+      rate.cacheRead,
+      rate.cacheWrite,
+      ...(longWrite ? [rate.input * 2] : []),
+    ]),
+  );
   const outputRate = Math.max(...rates.map((rate) => rate.output));
   const tokens = inputTokens + outputTokens;
   const spendMicroUsd = isTinkerInklingFreeRoute(model)

@@ -213,7 +213,9 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
   let hostApproval: HostApproval | undefined;
   const { backend } = options;
   const root = backend.commandRoot(options.mounts.projectMount.hostPath);
-  const logs = new CommandLogs();
+  const logs = options.benchmarkPace
+    ? new CommandLogs({ headBytes: 4 * 1024, tailBytes: 8 * 1024 })
+    : new CommandLogs();
   const defaultTimeout = options.timeoutMs ?? (options.buildProfile ? BUILD_TIMEOUT_MS : 120_000);
   const toolSignal = new AsyncLocalStorage<AbortSignal | undefined>();
   const toolCallId = new AsyncLocalStorage<string | undefined>();

@@ -221,6 +221,9 @@ export function withoutAssistantReasoning<M extends ContextMessage>(messages: M[
   return indices.size ? stripReasoning(messages, indices, withoutReasoning) : messages;
 }
 
+export const BENCHMARK_SOFT_CONTEXT_HIGH_BYTES = 192 * 1024;
+export const BENCHMARK_SOFT_CONTEXT_LOW_BYTES = 128 * 1024;
+
 export function createContextTrimmer(
   capTokens: () => number | undefined,
   overhead: () => number = () => 0,
@@ -230,6 +233,9 @@ export function createContextTrimmer(
   pendingResults: () => ReadonlySet<string> | undefined = () => undefined,
   /** Benchmark byte caps must stay append-only for prompt-cache reuse: no proactive tool-result rewriting. */
   appendOnly = false,
+  /** Optional block-stepped high/low byte watermark for append-only benchmark sessions: keeps the prefix
+   * cache-identical across dozens of turns and only advances forward in one block when crossing `high`. */
+  appendOnlySoftLimitBytes?: { high: number; low: number },
 ) {
   let trimmed = 0;
   let reasoningDrops = 0;
@@ -306,9 +312,22 @@ export function createContextTrimmer(
         sizes = messages.map(bytes);
         total = sizes.reduce((a, b) => a + b, 1);
       }
-      // Proactive trimming stays off in append-only benchmark mode. Once even discounted reasoning
-      // cannot fit the serialized body, though, refusing the request would end the run. Stub oldest
-      // tool results in forward-only blocks instead; messages before the watermark never change again.
+      // In long benchmark sessions, optional block-stepped hysteresis bounds quadratic cache-read
+      // growth while preserving 100% prefix stability between infrequent forward-only jumps.
+      const softHigh = appendOnlySoftLimitBytes ? Math.min(appendOnlySoftLimitBytes.high, usable) : undefined;
+      const softLow = appendOnlySoftLimitBytes ? Math.min(appendOnlySoftLimitBytes.low, usable) : undefined;
+      const maxSoftStubs = Math.max(0, resultIndices.length - CONTEXT_TRIM_KEEP);
+      if (softHigh !== undefined && softLow !== undefined && total > softHigh && fallbackToolResultStubs < maxSoftStubs) {
+        while (total > softLow && fallbackToolResultStubs < maxSoftStubs) {
+          fallbackToolResultStubs = Math.min(maxSoftStubs, fallbackToolResultStubs + HARD_LIMIT_TOOL_RESULT_BLOCK);
+          messages = applyWatermarks();
+          sizes = messages.map(bytes);
+          total = sizes.reduce((a, b) => a + b, 1);
+        }
+      }
+      // Once even discounted reasoning cannot fit the serialized body, refusing the request would end
+      // the run. Stub oldest tool results in forward-only blocks instead; messages before the watermark
+      // never change again.
       while (total > usable && fallbackToolResultStubs < resultIndices.length) {
         fallbackToolResultStubs = Math.min(
           resultIndices.length,

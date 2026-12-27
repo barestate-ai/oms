@@ -541,3 +541,47 @@ test('a default-sized output cap is lowered to a smaller model maximum and stays
     assert.equal(requested, expected);
   }
 });
+
+test('maxInputTokens larger than model.contextWindow (byte cap) never inflates spend reservation above model.contextWindow', async () => {
+  const fireworksGlm: Model<Api> = {
+    ...opus,
+    id: 'accounts/fireworks/models/glm-5p1',
+    name: 'GLM 5.1',
+    api: 'openai-completions',
+    provider: 'fireworks',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    contextWindow: 200_000,
+    maxTokens: 32_768,
+    cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
+  };
+  // Budget has $0.05 remaining (50_000 micro-USD); harness uses maxOutputTokens=1024:
+  // - Before fix: maxInputTokens=600_000 inflated contextWindow to 600_000 and reserved ~$0.165+ -> refused!
+  // - After fix: caps reservation input at model.contextWindow (200_000) and 1x input -> 200_000*0.15 + 1024*0.5 = 30_512 -> admitted!
+  const subject = harness({
+    caps: { tokens: 500_000, spendMicroUsd: 50_000, wallClockMs: 60_000 },
+    maxInputTokens: 600_000,
+    countProvider: true,
+    streamFunction: async (selected, _context, streamOptions) => {
+      await streamOptions?.onPayload?.({ model: selected.id, messages: [{ role: 'user', content: 'x'.repeat(550_000) }] }, selected);
+      const stream = createAssistantMessageEventStream();
+      stream.push({
+        type: 'done',
+        reason: 'stop',
+        message: doneMessage(selected, {
+          input: 1_000,
+          output: 200,
+          cacheRead: 100_000,
+          cacheWrite: 0,
+          totalTokens: 101_200,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.00325 },
+        }),
+      });
+      stream.end();
+      return stream;
+    },
+  });
+  const response = await consume(subject, fireworksGlm, [{ role: 'user', timestamp: 1, content: 'x'.repeat(550_000) }]);
+  assert.equal(response.result.stopReason, 'stop', response.result.errorMessage);
+  assert.equal(subject.calls(), 1);
+  assert.equal(subject.ledger.reservations()[0]?.spendMicroUsd, 30_512);
+});
