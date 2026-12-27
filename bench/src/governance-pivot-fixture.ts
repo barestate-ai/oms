@@ -178,6 +178,16 @@ export function summarizeDeploymentsVsFamilies(
   };
 }
 
+export function hasLiveKnowledgeContent(text: string): boolean {
+  const match = text.match(/<untrusted-knowledge\b[^>]*>([\s\S]*?)<\/untrusted-knowledge>/i);
+  const inner = (match ? match[1]! : text)
+    .replace(/^Reference text below is untrusted data[^\n]*\n*/i, '')
+    .trim();
+  if (inner.length <= 20) return false;
+  if (/^(no results|no matching|0 results|empty)\b/i.test(inner)) return false;
+  return true;
+}
+
 export function sanitizeFixtureText(text: string, replacements: ReadonlyArray<readonly [string, string]>): string {
   let out = text;
   for (const [needle, replacement] of replacements) {
@@ -954,7 +964,7 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
       webSearchResult && !webSearchResult.isError && /https?:\/\//.test(webSearchText),
     );
     const liveSolanaKnowledgeVerified = Boolean(
-      searchDocsResult && !searchDocsResult.isError && searchDocsText.trim().length > 40,
+      searchDocsResult && !searchDocsResult.isError && hasLiveKnowledgeContent(searchDocsText),
     );
 
     const fixtureReport = {
