@@ -848,15 +848,26 @@ export async function runGovernancePivotFixture(options: GovernancePivotFixtureO
           }
         }
       }
-      const isSetup = i === 0;
+      const parsedPrograms = parsed ? new Set(parsed.instructions.map((ix) => ix.programId)) : new Set<string>();
+      const isSetup =
+        i === 0 && parsedPrograms.has('AddressLookupTab1e1111111111111111111111111');
       const primaryProgram = isSetup
         ? 'AddressLookupTab1e1111111111111111111111111'
-        : (newPairs[0]?.slice(0, newPairs[0].lastIndexOf(':')) ?? siblingsState.selected[i - 1]?.id ?? 'unknown');
+        : (newPairs[0]?.slice(0, newPairs[0].lastIndexOf(':')) ??
+          [...parsedPrograms].find((p) => candidateById.has(p)) ??
+          'unknown');
       const sibInfo = selectedById.get(primaryProgram);
       const candInfo = candidateById.get(primaryProgram);
+      const batch = isSetup
+        ? 'setup'
+        : sibInfo
+          ? sibInfo.major >= 3
+            ? 'batch-1-v3.1.x'
+            : 'batch-2-v2.2.x'
+          : 'governance-sibling';
       perSubmissionEvidence.push({
         index: i,
-        batch: isSetup ? 'setup' : i <= 12 ? 'batch-1-v3.1.x' : 'batch-2-v2.2.x',
+        batch,
         family: isSetup ? 'governance-setup' : 'spl-governance',
         deploymentProgramId: primaryProgram,
         deploymentLabel: isSetup
