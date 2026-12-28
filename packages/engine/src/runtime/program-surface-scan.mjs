@@ -396,53 +396,34 @@ for (const row of scanRows) {
 units.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
 
 // A representative can pass while a sibling deployment still rejects the same binary when
-// Anchor's hard-coded program id was not rewritten for that deployment. Compare siblings at
-// the representative's embedded-id offsets in batched small slices instead of one slow
-// cold-program simulation per member.
-const validatedUnits = [];
-const unitsByCluster = new Map();
-for (const unit of units) {
-  if (!unitsByCluster.has(unit.clusterKey)) unitsByCluster.set(unit.clusterKey, []);
-  unitsByCluster.get(unit.clusterKey).push(unit);
-}
-const validateClusterUnits = async (clusterUnits) => {
-  const offsets = clusterUnits[0]?.declaredIdOffsets || [];
-  if (!offsets.length) return clusterUnits;
-  let pending = [...clusterUnits];
-  const matched = [];
-  for (const offset of offsets) {
-    const next = [];
-    for (let start = 0; start < pending.length; start += 50) {
-      const chunk = pending.slice(start, start + 50);
-      try {
-        const response = await rpc(
-          'getMultipleAccounts',
-          [chunk.map((unit) => unit.programData), { encoding: 'base64', dataSlice: { offset, length: 32 } }],
-          15_000,
-        );
-        for (let index = 0; index < chunk.length; index++) {
-          const unit = chunk[index];
-          const account = response.value?.[index];
-          const bytes = account ? accountData(account) : Buffer.alloc(0);
-          const expected = Buffer.from(new W.PublicKey(unit.programId).toBytes());
-          if (bytes.length >= 32 && bytes.subarray(0, 32).equals(expected)) matched.push(unit);
-          else next.push(unit);
-        }
-      } catch {
-        next.push(...chunk);
-      }
+// Anchor's hard-coded program id was not rewritten for that deployment. Compare the sibling's
+// binary at the representative's embedded-id offsets using small slices instead of spending one
+// slow cold-program simulation per member.
+async function declaredProgramIdMatches(unit) {
+  if (!unit.declaredIdOffsets.length) return true;
+  const expected = Buffer.from(new W.PublicKey(unit.programId).toBytes());
+  for (const offset of unit.declaredIdOffsets) {
+    try {
+      const response = await rpc(
+        'getAccountInfo',
+        [unit.programData, { encoding: 'base64', dataSlice: { offset, length: 32 } }],
+        8_000,
+      );
+      const bytes = response.value ? accountData(response.value) : Buffer.alloc(0);
+      if (bytes.length >= 32 && bytes.subarray(0, 32).equals(expected)) return true;
+    } catch {
+      // Try another embedded-id copy before rejecting the sibling.
     }
-    pending = next;
-    if (!pending.length) break;
   }
-  return matched;
-};
-const clusterValidationQueue = [...unitsByCluster.values()];
+  return false;
+}
+const validatedUnits = [];
+const unitQueue = [...units];
 await Promise.all(
-  Array.from({ length: 6 }, async () => {
-    while (clusterValidationQueue.length) {
-      const clusterUnits = clusterValidationQueue.shift();
-      validatedUnits.push(...(await validateClusterUnits(clusterUnits)));
+  Array.from({ length: 16 }, async () => {
+    while (unitQueue.length) {
+      const unit = unitQueue.shift();
+      if (await declaredProgramIdMatches(unit)) validatedUnits.push(unit);
     }
   }),
 );
@@ -450,7 +431,6 @@ validatedUnits.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId
 console.error(
   `surface scan: ${validatedUnits.length} of ${units.length} candidate programs matched declared program ids`,
 );
-
 const remaining = [...validatedUnits];
 const plans = [];
 while (plans.length < maxTransactions && remaining.length) {

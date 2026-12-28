@@ -16,6 +16,7 @@ import {
 } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
+const MIN_POST_SETUP_PAIRS = 25;
 export const PROGRAM_SURFACE_SCAN_TOOL = 'program_surface_scan';
 
 const PROGRAM_SURFACE_SCAN_SCRIPT = readFileSync(new URL('./program-surface-scan.mjs', import.meta.url), 'utf8');
@@ -1294,7 +1295,11 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 (pair) => !scoreboard.coveredPairs.has(pair) && !scoreboard.scoredPairs.has(pair),
               ).length
             : undefined;
-          if (potentialNewPairs !== undefined && potentialNewPairs < 20 && scoreboard.executedTransactions >= 2) {
+          if (
+            potentialNewPairs !== undefined &&
+            potentialNewPairs < MIN_POST_SETUP_PAIRS &&
+            scoreboard.executedTransactions >= 2
+          ) {
             scoreboard.lowDensityBlocks += 1;
             return {
               reply: {
@@ -1302,8 +1307,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 reason: 'low-pair-density',
                 budgetConsumed: false,
                 potentialNewPairs,
-                instruction:
-                  'This transaction has fewer than 20 statically resolvable new pairs after the setup phase, so it was not simulated or submitted and consumed no measured budget. Combine it with independent instructions or sibling-deployment work into a denser transaction instead of spending a scarce measured slot. Transactions using unresolved lookup-table instructions are never blocked for this reason.',
+                instruction: `This transaction has fewer than ${MIN_POST_SETUP_PAIRS} statically resolvable new pairs after the setup phase, so it was not simulated or submitted and consumed no measured budget. Combine it with independent instructions or sibling-deployment work into a denser transaction instead of spending a scarce measured slot. Transactions using unresolved lookup-table instructions are never blocked for this reason.`,
               },
               isError: true,
             };

@@ -2329,7 +2329,7 @@ test('measured_submit_tx requires the surface scan after one measured setup exec
   assert.equal(submitCalls, 1);
 });
 
-test('measured_submit_tx blocks post-setup transactions below twenty statically resolvable new pairs', async () => {
+test('measured_submit_tx blocks post-setup transactions below twenty-five statically resolvable new pairs', async () => {
   const programA = encodeBase58Test(Buffer.alloc(32, 7));
   const programB = encodeBase58Test(Buffer.alloc(32, 8));
   const programC = encodeBase58Test(Buffer.alloc(32, 9));
@@ -2355,7 +2355,7 @@ test('measured_submit_tx blocks post-setup transactions below twenty statically 
   assert.equal(sparseReply.potentialNewPairs, 1);
 
   const dense = syntheticLegacyTransaction(
-    Array.from({ length: 20 }, (_, index) => ({ program: programC, data: [index + 1] })),
+    Array.from({ length: 25 }, (_, index) => ({ program: programC, data: [index + 1] })),
   );
   const denseResult = await tool.execute('dense', { transaction: dense, family: 'probe' });
   assert.equal(replyJson(denseResult.content[0].text).executed, true);
