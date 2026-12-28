@@ -9,10 +9,11 @@ const outputDir = options.outputDir || 'surface-scan';
 const maxClusters = 300;
 const maxTransactions = 16;
 const minPairs = 20;
-const scanSeconds = 210;
+const scanSeconds = 150;
 const concurrency = 12;
 const instructionConcurrency = 4;
 const maxCandidatesPerCluster = 6;
+const reserveFillerPairs = 100;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
 let deadline;
@@ -438,6 +439,18 @@ validatedUnits.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId
 console.error(
   `surface scan: ${validatedUnits.length} of ${units.length} candidate programs matched declared program ids`,
 );
+const totalCandidatePairs = validatedUnits.reduce((total, unit) => total + unit.pairs, 0);
+const reserveTarget = Math.min(reserveFillerPairs, Math.floor(totalCandidatePairs / 4));
+const fillerUnits = [];
+let reservedPairs = 0;
+while (validatedUnits.length > 20 && reservedPairs < reserveTarget) {
+  const unit = validatedUnits.pop();
+  if (!unit) break;
+  fillerUnits.unshift(unit);
+  reservedPairs += unit.pairs;
+}
+if (reservedPairs)
+  console.error(`surface scan: reserved ${reservedPairs} candidate pairs as reusable transaction filler`);
 const remaining = [...validatedUnits];
 const plans = [];
 while (plans.length < maxTransactions && remaining.length) {
@@ -489,7 +502,7 @@ while (plans.length < maxTransactions && remaining.length) {
     if (used.has(remaining[index].programId)) remaining.splice(index, 1);
 }
 
-const fillerInstructions = remaining.flatMap((unit) =>
+const fillerInstructions = [...fillerUnits, ...remaining].flatMap((unit) =>
   unit.candidates.map((candidate) => serializePlanInstruction(unit.programId, candidate)),
 );
 if (fillerInstructions.length) {
@@ -497,7 +510,7 @@ if (fillerInstructions.length) {
     path.join(outputDir, 'filler.json'),
     JSON.stringify({ expectedNewPairs: fillerInstructions.length, instructions: fillerInstructions }, null, 2),
   );
-  fs.writeFileSync(path.join(outputDir, 'filler-state.json'), JSON.stringify({ next: 0 }, null, 2));
+  fs.writeFileSync(path.join(outputDir, 'filler-state.json'), JSON.stringify({ cursor: 0, lanes: {} }, null, 2));
   fs.writeFileSync(
     path.join(outputDir, 'filler.mjs'),
     `import fs from 'node:fs';
@@ -510,20 +523,30 @@ const keySpec = (kind) => (kind === 3 ? [{ pubkey: CLOCK, isWritable: false, isS
 const readJson = (name, fallback) => {
   try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return fallback; }
 };
-export function fillerRemaining() {
-  const all = readJson('filler.json', { instructions: [] }).instructions;
-  return all.length - readJson('filler-state.json', { next: 0 }).next;
+const all = () => readJson('filler.json', { instructions: [] }).instructions;
+const make = (item) => new W.TransactionInstruction({
+  programId: new W.PublicKey(item.programId),
+  keys: keySpec(item.keyKind),
+  data: Buffer.from(item.dataHex, 'hex'),
+});
+export function fillerInstructions(start = 0, count = 8) {
+  return all().slice(start, start + count).map(make);
 }
-export function nextFillerInstructions(count = 8) {
-  const all = readJson('filler.json', { instructions: [] }).instructions;
-  const state = readJson('filler-state.json', { next: 0 });
-  const selected = all.slice(state.next, state.next + count);
-  fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify({ next: state.next + selected.length }));
-  return selected.map((item) => new W.TransactionInstruction({
-    programId: new W.PublicKey(item.programId),
-    keys: keySpec(item.keyKind),
-    data: Buffer.from(item.dataHex, 'hex'),
-  }));
+export function fillerRemaining() {
+  const state = readJson('filler-state.json', { cursor: 0 });
+  return all().length - (state.cursor || 0);
+}
+export function nextFillerInstructions(count = 8, lane = 'default') {
+  const items = all();
+  const state = readJson('filler-state.json', { cursor: 0, lanes: {} });
+  state.lanes ||= {};
+  const existing = state.lanes[lane];
+  const start = existing?.start ?? state.cursor ?? 0;
+  const take = Math.max(count, existing?.count ?? 0);
+  state.lanes[lane] = { start, count: take };
+  state.cursor = Math.max(state.cursor ?? 0, start + take);
+  fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify(state));
+  return items.slice(start, start + take).map(make);
 }
 `,
   );
@@ -539,8 +562,8 @@ fs.writeFileSync(
       selectedClusters: selected.length,
       processedClusters,
       usableClusters: scanRows.length,
-      candidatePrograms: validatedUnits.length,
-      candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
+      candidatePrograms: validatedUnits.length + fillerUnits.length,
+      candidatePairs: totalCandidatePairs,
       plans,
       fillerPairs: fillerInstructions.length,
     },
@@ -556,8 +579,8 @@ const result = {
   selectedClusters: selected.length,
   processedClusters,
   usableClusters: scanRows.length,
-  candidatePrograms: validatedUnits.length,
-  candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
+  candidatePrograms: validatedUnits.length + fillerUnits.length,
+  candidatePairs: totalCandidatePairs,
   fillerFile: fillerInstructions.length ? `${outputDir}/filler.json` : undefined,
   fillerHelper: fillerInstructions.length ? `${outputDir}/filler.mjs` : undefined,
   fillerPairs: fillerInstructions.length,

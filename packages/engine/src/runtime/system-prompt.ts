@@ -226,7 +226,7 @@ export const BENCH_CAPPED_WORK = lines(
     'runs, use uncapped setup, inventory, simulation and recipe calls instead of idling. When ready work exists or enough scan',
     'time has elapsed, call it once more to collect its result, then submit every emitted file through measured_submit_tx before',
     'other measured work; keep it as the broad sibling-deployment lane. When it emits filler.mjs, import',
-    'nextFillerInstructions(count) inside later transaction builders to use reserved independent instructions as spare-byte filler.',
+    'nextFillerInstructions(count, a unique lane or file label) inside later transaction builders to use reserved independent instructions as spare-byte filler.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. Each tool call costs a model round trip: combine related',
