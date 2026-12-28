@@ -321,7 +321,7 @@ await Promise.all(
           const data = anchorDiscriminator(name);
           const firstByte = data[0];
           let hit;
-          for (const keyKind of [0, 1, 2, 3]) {
+          for (const keyKind of [0, 3]) {
             if (Date.now() >= deadline) break;
             const candidate = { name, keyKind, dataHex: data.toString('hex'), firstByte };
             const result = await simulateCandidate(representative.id, candidate, blockhash);

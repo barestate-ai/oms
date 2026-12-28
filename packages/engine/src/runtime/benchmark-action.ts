@@ -1570,7 +1570,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no/low-account instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage as the only tool call in that turn, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage as the only tool call in that turn, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
