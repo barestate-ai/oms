@@ -30,7 +30,8 @@ const CLOCK = W.SYSVAR_CLOCK_PUBKEY;
 
 async function rpc(method, params, timeoutMs = 30_000) {
   let lastError;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
     try {
       const response = await fetch(rpcUrl, {
         method: 'POST',
