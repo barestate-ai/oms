@@ -16,7 +16,6 @@ import {
 } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
-const MIN_POST_SETUP_PAIRS = 25;
 export const PROGRAM_SURFACE_SCAN_TOOL = 'program_surface_scan';
 
 const PROGRAM_SURFACE_SCAN_SCRIPT = readFileSync(new URL('./program-surface-scan.mjs', import.meta.url), 'utf8');
@@ -67,7 +66,6 @@ export interface BenchmarkScoreboard {
   noScoringPairBlocks: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
-  lowDensityBlocks: number;
   coveredPairs: Set<string>;
   scoredPairs: Set<string>;
   attemptedEmptyDataInstructions: Map<string, number>;
@@ -82,7 +80,6 @@ export interface BenchmarkScoreboard {
   secondsLeft?: number;
   budgetReadMs?: number;
   lastSubmissionMs?: number;
-  surfaceScanCompleted: boolean;
   families: Map<string, FamilyScore>;
   installedClients?: InstalledProgramClient[];
 }
@@ -95,7 +92,6 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   noScoringPairBlocks: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
-  lowDensityBlocks: 0,
   coveredPairs: new Set(),
   scoredPairs: new Set(),
   attemptedEmptyDataInstructions: new Map(),
@@ -104,7 +100,6 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   attemptedTransactions: 0,
   executedTransactions: 0,
   executedInstructions: 0,
-  surfaceScanCompleted: false,
   families: new Map(),
 });
 
@@ -900,10 +895,8 @@ const replyErrorClass = (reply: Record<string, unknown>) =>
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
   progress?: BenchmarkProgressState,
-  options: { requireSurfaceScan?: boolean } = {},
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
-  const requireSurfaceScan = options.requireSurfaceScan === true && Boolean(execute.run);
   const scoreboard = createBenchmarkScoreboard();
   if (progress) {
     if (progress.startedMs !== undefined) scoreboard.startedMs = progress.startedMs;
@@ -1207,16 +1200,6 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         const processOne = async (source: Source) => {
           currentAttemptProgram = source.family;
           scoreboard.attemptedTransactions += 1;
-          if (requireSurfaceScan && !scoreboard.surfaceScanCompleted && scoreboard.executedTransactions > 0)
-            return {
-              reply: {
-                executed: false,
-                reason: 'program-surface-scan-required',
-                budgetConsumed: false,
-                instruction: `One measured setup transaction has already executed. Run ${PROGRAM_SURFACE_SCAN_TOOL} now, then submit its emitted batch before other measured work; this transaction was not simulated or submitted and consumed no measured budget.`,
-              },
-              isError: true,
-            };
           if (source.transactionFile !== undefined)
             try {
               validateTransactionFilePath(source.transactionFile);
@@ -1288,28 +1271,6 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 instruction:
                   'Every statically resolvable scoring instruction in this transaction is already proven non-scoring in this session, so changing only accounts, amounts, signatures, or blockhash cannot add score. Do not retry this shape. Pivot to an untried independent family in your ledger or include at least one instruction whose (program id, first byte) pair is not already covered. Transactions with unresolved lookup-table instructions are never blocked for this reason.',
               },
-            };
-          }
-          const potentialNewPairs = submissionExtraction?.complete
-            ? submissionExtraction.pairs.filter(
-                (pair) => !scoreboard.coveredPairs.has(pair) && !scoreboard.scoredPairs.has(pair),
-              ).length
-            : undefined;
-          if (
-            potentialNewPairs !== undefined &&
-            potentialNewPairs < MIN_POST_SETUP_PAIRS &&
-            scoreboard.executedTransactions >= 2
-          ) {
-            scoreboard.lowDensityBlocks += 1;
-            return {
-              reply: {
-                executed: false,
-                reason: 'low-pair-density',
-                budgetConsumed: false,
-                potentialNewPairs,
-                instruction: `This transaction has fewer than ${MIN_POST_SETUP_PAIRS} statically resolvable new pairs after the setup phase, so it was not simulated or submitted and consumed no measured budget. Combine it with independent instructions or sibling-deployment work into a denser transaction instead of spending a scarce measured slot. Transactions using unresolved lookup-table instructions are never blocked for this reason.`,
-              },
-              isError: true,
             };
           }
           const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction, submissionExtraction);
@@ -1574,7 +1535,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage as the only tool call in that turn, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage while uncapped exploration continues, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
@@ -1594,7 +1555,6 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
           const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
           const run = await execute.run!(command, signal, 360_000);
-          scoreboard.surfaceScanCompleted = true;
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
           if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
@@ -1616,11 +1576,22 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             buildCommand: string;
             submitShape: Record<string, unknown>;
           };
+          const transactionFiles = result.transactions.map((transaction) => transaction.transactionFile);
+          const compactResult = {
+            ...result,
+            transactionFileCount: transactionFiles.length,
+            submitShape: {
+              ...result.submitShape,
+              transactionFiles,
+            },
+          };
           return {
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Submit submitShape unchanged through ${MEASURED_SUBMIT_TOOL} before additional exploration; its buildCommand gives each transaction a fresh blockhash. Do not duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(result, null, 2)}`,
+                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through parallel ${MEASURED_SUBMIT_TOOL} calls or contiguous batches before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.
+
+${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,

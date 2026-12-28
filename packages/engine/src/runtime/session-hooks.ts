@@ -292,7 +292,6 @@ export function createSessionHooks(
             readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
           },
           options.benchmarkProgress,
-          { requireSurfaceScan: options.benchmarkRequireSurfaceScan !== false },
         )(pi);
     }
   };

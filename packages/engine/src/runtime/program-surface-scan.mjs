@@ -224,30 +224,32 @@ console.log('rebuilt ' + plans.length + ' surface transaction files');
 `;
 
 console.error('surface scan: enumerating upgradeable deployments');
-const programRows = await rpc(
-  'getProgramAccounts',
-  [
-    LOADER,
-    {
-      encoding: 'base64',
-      dataSlice: { offset: 0, length: 36 },
-      filters: [{ dataSize: 36 }],
-    },
-  ],
-  110_000,
-);
-const programDataRows = await rpc(
-  'getProgramAccounts',
-  [
-    LOADER,
-    {
-      encoding: 'base64',
-      dataSlice: { offset: 0, length: 345 },
-      filters: [{ memcmp: { offset: 0, bytes: b58([3, 0, 0, 0]) } }],
-    },
-  ],
-  110_000,
-);
+const [programRows, programDataRows] = await Promise.all([
+  rpc(
+    'getProgramAccounts',
+    [
+      LOADER,
+      {
+        encoding: 'base64',
+        dataSlice: { offset: 0, length: 36 },
+        filters: [{ dataSize: 36 }],
+      },
+    ],
+    110_000,
+  ),
+  rpc(
+    'getProgramAccounts',
+    [
+      LOADER,
+      {
+        encoding: 'base64',
+        dataSlice: { offset: 0, length: 345 },
+        filters: [{ memcmp: { offset: 0, bytes: b58([3, 0, 0, 0]) } }],
+      },
+    ],
+    110_000,
+  ),
+]);
 const programByData = new Map();
 for (const row of programRows) {
   try {
@@ -261,18 +263,23 @@ for (const row of programDataRows) {
   if (!programId || excludePrograms.has(programId)) continue;
   const bytes = accountData(row.account);
   if (bytes.length < 275 || bytes.readUInt32LE(0) !== 3) continue;
+  if ((row.account.space ?? 0) > 2_500_045) continue;
   const elf = bytes.subarray(45);
   if (elf.length < 230 || elf.readUInt32BE(0) !== 0x7f454c46) continue;
   // Solana program headers embed enough size/relocation fields after the ELF prologue to cluster sibling builds.
   const section = bytes.subarray(90);
   const key = `${section.readUInt32LE(51)}:${section.readUInt32LE(107)}:${section.readUInt32LE(163)}`;
   if (!clusters.has(key)) clusters.set(key, []);
-  clusters.get(key).push({ id: programId, pd: row.pubkey });
+  clusters.get(key).push({ id: programId, pd: row.pubkey, space: row.account.space ?? 0 });
 }
 const selected = [...clusters.entries()]
   .filter(([, members]) => members.length >= 2)
   .sort((a, b) => b[1].length - a[1].length)
-  .slice(0, maxClusters);
+  .slice(0, maxClusters)
+  .map(([clusterKey, members]) => [
+    clusterKey,
+    [...members].sort((a, b) => (a.space || Number.MAX_SAFE_INTEGER) - (b.space || Number.MAX_SAFE_INTEGER)),
+  ]);
 console.error(
   `surface scan: ${programRows.length} programs, ${programDataRows.length} programdata rows, ${clusters.size} clusters; scanning ${selected.length} clone clusters`,
 );
@@ -289,7 +296,7 @@ await Promise.all(
     while (queue.length && Date.now() < deadline) {
       const [clusterKey, members] = queue.shift();
       processedClusters += 1;
-      const representative = members[members.length - 1];
+      const representative = members[0];
       try {
         const result = await rpc('getMultipleAccounts', [[representative.pd], { encoding: 'base64' }], 20_000);
         const account = result.value?.[0];
