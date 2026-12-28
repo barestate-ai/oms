@@ -6,14 +6,14 @@ import bs58 from 'bs58';
 
 const options = JSON.parse(Buffer.from(process.env.SURFACE_SCAN_OPTIONS_B64 || 'e30=', 'base64').toString('utf8'));
 const outputDir = options.outputDir || 'surface-scan';
-const maxClusters = Math.min(Math.max(options.maxClusters ?? 120, 1), 300);
-const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 12, 1), 30);
+const maxClusters = Math.min(Math.max(options.maxClusters ?? 300, 1), 300);
+const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 24, 1), 30);
 const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 18, 1), 60);
-const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 70, 20), 70);
-const concurrency = 6;
+const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 100, 20), 120);
+const concurrency = 12;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
-const deadline = Date.now() + scanSeconds * 1000;
+let deadline;
 
 const rpcUrl = process.env.SOLANA_RPC_URL || process.env.SURFNET_RPC_URL;
 if (!rpcUrl) throw new Error('SOLANA_RPC_URL is not set');
@@ -263,7 +263,9 @@ console.error(
 );
 
 let blockhash = (await rpc('getLatestBlockhash', [{ commitment: 'processed' }])).value.blockhash;
+deadline = Date.now() + scanSeconds * 1000;
 const scanRows = [];
+let processedClusters = 0;
 let rpcSimulations = 0;
 let rpcProgramBytes = 0;
 const queue = [...selected];
@@ -271,6 +273,7 @@ await Promise.all(
   Array.from({ length: concurrency }, async () => {
     while (queue.length && Date.now() < deadline) {
       const [clusterKey, members] = queue.shift();
+      processedClusters += 1;
       const representative = members[members.length - 1];
       try {
         const result = await rpc('getMultipleAccounts', [[representative.pd], { encoding: 'base64' }], 20_000);
@@ -336,7 +339,7 @@ await Promise.all(
   }),
 );
 console.error(
-  `surface scan: ${scanRows.length} usable clusters after ${rpcSimulations} candidate simulations; building transaction plans`,
+  `surface scan: ${scanRows.length} usable clusters among ${processedClusters} processed after ${rpcSimulations} candidate simulations; building transaction plans`,
 );
 
 const units = [];
@@ -455,7 +458,8 @@ fs.writeFileSync(
       upgradeablePrograms: programRows.length,
       programDataRows: programDataRows.length,
       clusters: clusters.size,
-      scannedClusters: selected.length,
+      selectedClusters: selected.length,
+      processedClusters,
       usableClusters: scanRows.length,
       candidatePrograms: validatedUnits.length,
       candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
@@ -470,7 +474,8 @@ const result = {
   outputDir,
   upgradeablePrograms: programRows.length,
   clusters: clusters.size,
-  scannedClusters: selected.length,
+  selectedClusters: selected.length,
+  processedClusters,
   usableClusters: scanRows.length,
   candidatePrograms: validatedUnits.length,
   candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
