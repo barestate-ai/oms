@@ -343,7 +343,38 @@ for (const row of scanRows) {
 }
 units.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
 
-const remaining = [...units];
+// A representative can pass while a sibling deployment still rejects the same binary (for
+// example a hard-coded program id check). Validate one instruction per sibling before packing,
+// because one bad member would otherwise make a dense composite simulation fail as a whole.
+blockhash = (await rpc('getLatestBlockhash', [{ commitment: 'processed' }])).value.blockhash;
+const validatedUnits = [];
+const memberValidationDeadline = Date.now() + 20_000;
+const unitQueue = [...units];
+await Promise.all(
+  Array.from({ length: concurrency }, async () => {
+    while (unitQueue.length) {
+      const unit = unitQueue.shift();
+      if (Date.now() >= memberValidationDeadline) {
+        validatedUnits.push(unit, ...unitQueue.splice(0));
+        break;
+      }
+      let usable = false;
+      for (const candidate of unit.candidates) {
+        const result = await simulateCandidate(unit.programId, candidate, blockhash);
+        rpcSimulations++;
+        if (!result.err) {
+          usable = true;
+          break;
+        }
+      }
+      if (usable) validatedUnits.push(unit);
+    }
+  }),
+);
+validatedUnits.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
+console.error(`surface scan: ${validatedUnits.length} of ${units.length} candidate programs passed sibling validation`);
+
+const remaining = [...validatedUnits];
 const plans = [];
 while (plans.length < maxTransactions && remaining.length) {
   const chosen = [];
@@ -403,8 +434,8 @@ fs.writeFileSync(
       clusters: clusters.size,
       scannedClusters: selected.length,
       usableClusters: scanRows.length,
-      candidatePrograms: units.length,
-      candidatePairs: units.reduce((total, unit) => total + unit.pairs, 0),
+      candidatePrograms: validatedUnits.length,
+      candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
       plans,
     },
     null,
@@ -418,8 +449,8 @@ const result = {
   clusters: clusters.size,
   scannedClusters: selected.length,
   usableClusters: scanRows.length,
-  candidatePrograms: units.length,
-  candidatePairs: units.reduce((total, unit) => total + unit.pairs, 0),
+  candidatePrograms: validatedUnits.length,
+  candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
   transactions: plans.map((plan) => ({
     transactionFile: `${outputDir}/plan-${plan.index}.b64`,
     expectedNewPairs: plan.expectedNewPairs,
