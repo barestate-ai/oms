@@ -2286,10 +2286,18 @@ test('a System Assign or Allocate on the fee payer is flagged, other targets are
   const assignOther = syntheticLegacyTransaction([
     { program: system, data: [1, 0, 0, 0, ...Array(32).fill(7)], accounts: [1] },
   ]);
+  const programInitPayer = syntheticLegacyTransaction([
+    { program: '4dtERMat35KdabCjZsVDCLZ27sHHiav8dsGA7McYH9qc', data: [175, 1, 2], accounts: [0, 0, 1] },
+  ]);
+  const payerAuthorityOnly = syntheticLegacyTransaction([
+    { program: '4dtERMat35KdabCjZsVDCLZ27sHHiav8dsGA7McYH9qc', data: [175, 1, 2], accounts: [1, 0, 1] },
+  ]);
   assert.equal(extractTransactionPairs(assignPayer)?.feePayerHazard, 'assign');
   assert.equal(extractTransactionPairs(allocatePayer)?.feePayerHazard, 'allocate');
   assert.equal(extractTransactionPairs(transferFromPayer)?.feePayerHazard, undefined);
   assert.equal(extractTransactionPairs(assignOther)?.feePayerHazard, undefined);
+  assert.equal(extractTransactionPairs(programInitPayer)?.feePayerHazard, 'program-init');
+  assert.equal(extractTransactionPairs(payerAuthorityOnly)?.feePayerHazard, undefined);
 });
 
 test('measured_submit_tx terminates the agent turn when the measured submission budget reaches zero', async () => {

@@ -321,8 +321,8 @@ export interface TransactionPairExtraction {
   /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
   pairs: string[];
   emptyDataInstructions?: Array<{ program: string; count: number }>;
-  /** A System Assign or Allocate whose target is the fee payer: after it executes the wallet can no longer pay fees. */
-  feePayerHazard?: 'assign' | 'allocate';
+  /** A transaction shape that can turn the fee payer itself into a program-owned/data-bearing account. */
+  feePayerHazard?: 'assign' | 'allocate' | 'program-init';
   unresolvedInstructions: number;
   instructionCount: number;
 }
@@ -380,7 +380,9 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
     for (let instructionIndex = 0; instructionIndex < instructionCount; instructionIndex += 1) {
       const programIndex = readByte();
       const instructionAccountCount = readShortvec();
-      const firstAccountIndex = instructionAccountCount ? raw[offset] : undefined;
+      if (offset + instructionAccountCount > raw.length) return undefined;
+      const accountIndexes = [...raw.subarray(offset, offset + instructionAccountCount)];
+      const firstAccountIndex = accountIndexes[0];
       skip(instructionAccountCount);
       const dataLength = readShortvec();
       if (offset + dataLength > raw.length) return undefined;
@@ -391,6 +393,14 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
       if (program === SYSTEM_PROGRAM_ID && firstAccountIndex === 0 && !feePayerHazard) {
         if (systemDiscriminator === SYSTEM_ASSIGN) feePayerHazard = 'assign';
         else if (systemDiscriminator === SYSTEM_ALLOCATE) feePayerHazard = 'allocate';
+      } else if (
+        program !== undefined &&
+        program !== SYSTEM_PROGRAM_ID &&
+        firstAccountIndex === 0 &&
+        accountIndexes.slice(1).includes(0) &&
+        !feePayerHazard
+      ) {
+        feePayerHazard = 'program-init';
       }
       if (firstByte === undefined) {
         if (program !== undefined && isReferencedProgramId(program))
@@ -1238,7 +1248,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 executed: false,
                 reason: 'fee-payer-hazard',
                 budgetConsumed: false,
-                error: `This transaction would ${submissionExtraction.feePayerHazard === 'assign' ? 'assign the fee-payer wallet to another owner program' : 'allocate account data on the fee-payer wallet'}. After that the wallet can no longer pay fees (InvalidAccountForFee) and every later transaction fails. It was not sent and no measured budget was consumed.`,
+                error: `This transaction would ${submissionExtraction.feePayerHazard === 'assign' ? 'assign the fee-payer wallet to another owner program' : submissionExtraction.feePayerHazard === 'allocate' ? 'allocate account data on the fee-payer wallet' : 'use the fee-payer wallet as a program-owned state account while also acting as payer'}. After that the wallet can no longer pay fees (InvalidAccountForFee) and every later transaction fails. It was not sent and no measured budget was consumed.`,
                 instruction: 'Target a fresh account you create and sign for, not the fee payer.',
               },
             };
@@ -1590,7 +1600,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Submit submitShape unchanged through ${MEASURED_SUBMIT_TOOL} before additional exploration; its buildCommand gives each transaction a fresh blockhash. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(result, null, 2)}`,
+                text: `Program surface scan complete. Submit submitShape unchanged through ${MEASURED_SUBMIT_TOOL} before additional exploration; its buildCommand gives each transaction a fresh blockhash. Do not duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(result, null, 2)}`,
               },
             ],
             details: undefined,
