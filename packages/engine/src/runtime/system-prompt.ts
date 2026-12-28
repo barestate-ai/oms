@@ -222,8 +222,8 @@ export const BENCH_CAPPED_WORK = lines(
     'guessed useful work per action and an action budget for each, and revise the ledger after measured results. For repeatable',
     'programs, enumerate every independent deployment first and budget actions per deployment instead of rediscovering them one',
     'at a time.',
-    'When program_surface_scan is available, run it once before your fifth measured submission and keep its emitted',
-    'transactions as the broad sibling-deployment lane; submit them only through measured_submit_tx.',
+    'When program_surface_scan is available, run it once before your fifth measured submission. As soon as it returns,',
+    'submit its emitted batch through measured_submit_tx before other exploration; keep it as the broad sibling-deployment lane.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. Each tool call costs a model round trip: combine related',

@@ -1590,7 +1590,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             content: [
               {
                 type: 'text' as const,
-                text: `${JSON.stringify(result, null, 2)}\n\nSubmit these files through ${MEASURED_SUBMIT_TOOL}; pass buildCommand ${result.buildCommand} so each transaction gets a fresh blockhash. Keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.`,
+                text: `Program surface scan complete. Submit submitShape unchanged through ${MEASURED_SUBMIT_TOOL} before additional exploration; its buildCommand gives each transaction a fresh blockhash. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(result, null, 2)}`,
               },
             ],
             details: undefined,
