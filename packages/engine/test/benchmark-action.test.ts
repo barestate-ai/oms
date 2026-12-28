@@ -2249,6 +2249,7 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   assert.equal(options.outputDir, 'scan-out');
   assert.equal(options.maxClusters, 7);
   assert.equal(options.maxTransactions, 2);
+  assert.equal(options.scanSeconds, 70);
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {

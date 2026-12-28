@@ -1544,7 +1544,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             }),
           ),
           scanSeconds: Type.Optional(
-            Type.Integer({ minimum: 20, maximum: 105, description: 'Candidate extraction and simulation budget' }),
+            Type.Integer({ minimum: 20, maximum: 70, description: 'Candidate extraction and simulation budget' }),
           ),
         }),
         async execute(_id, params, signal) {
@@ -1559,7 +1559,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             maxClusters: params.maxClusters ?? 120,
             maxTransactions: params.maxTransactions ?? 18,
             minPairsPerTransaction: params.minPairsPerTransaction ?? 18,
-            scanSeconds: params.scanSeconds ?? 85,
+            scanSeconds: params.scanSeconds ?? 70,
             excludePrograms: [...touchedPrograms(scoreboard)],
           };
           const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');

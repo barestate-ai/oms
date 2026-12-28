@@ -9,7 +9,7 @@ const outputDir = options.outputDir || 'surface-scan';
 const maxClusters = Math.min(Math.max(options.maxClusters ?? 120, 1), 300);
 const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 12, 1), 30);
 const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 18, 1), 60);
-const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 85, 20), 105);
+const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 70, 20), 70);
 const concurrency = 6;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
@@ -345,7 +345,7 @@ units.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCo
 
 const remaining = [...units];
 const plans = [];
-while (plans.length < maxTransactions && remaining.length && Date.now() < deadline + 20_000) {
+while (plans.length < maxTransactions && remaining.length) {
   const chosen = [];
   let estimated = 0;
   for (const unit of remaining) {
@@ -353,48 +353,30 @@ while (plans.length < maxTransactions && remaining.length && Date.now() < deadli
     chosen.push(unit);
     estimated += unit.cost;
   }
-  const pairCount = chosen.reduce((total, unit) => total + unit.pairs, 0);
-  if (pairCount < minPairs) break;
-  const rejected = new Set();
-  let accepted;
-  for (let attempt = 0; attempt < 30 && chosen.length; attempt++) {
-    const instructions = chosen.flatMap((unit) =>
+  if (!chosen.length) break;
+  let instructions = chosen.flatMap((unit) =>
+    unit.candidates.map((candidate) => makeInstruction(unit.programId, candidate)),
+  );
+  const serialize = async () =>
+    compileTransaction(instructions, blockhash)
+      .then((transaction) => transaction.serialize())
+      .catch(() => undefined);
+  let serialized = await serialize();
+  while ((!serialized || serialized.length > 1231) && chosen.length > 1) {
+    chosen.pop();
+    instructions = chosen.flatMap((unit) =>
       unit.candidates.map((candidate) => makeInstruction(unit.programId, candidate)),
     );
-    if (!instructions.length) break;
-    const result = await simulateInstructions(instructions, blockhash).catch((error) => ({
-      err: { rpc: error.message },
-      logs: [],
-      size: 9999,
-    }));
-    if (!result.err && result.size <= 1231) {
-      accepted = { instructions, result };
-      break;
-    }
-    let removeIndex;
-    const instructionError = result.err && typeof result.err === 'object' && result.err.InstructionError;
-    if (Array.isArray(instructionError) && Number.isInteger(instructionError[0])) {
-      let offset = 0;
-      for (let index = 0; index < chosen.length; index++) {
-        const count = chosen[index].candidates.length;
-        if (instructionError[0] >= offset && instructionError[0] < offset + count) {
-          removeIndex = index;
-          break;
-        }
-        offset += count;
-      }
-    }
-    if (removeIndex === undefined) removeIndex = chosen.length - 1;
-    const [removed] = chosen.splice(removeIndex, 1);
-    if (removed) rejected.add(removed.programId);
+    serialized = await serialize();
   }
-  if (!accepted) {
-    for (const unit of chosen) rejected.add(unit.programId);
+  const used = new Set(chosen.map((unit) => unit.programId));
+  if (!serialized || serialized.length > 1231) {
     for (let index = remaining.length - 1; index >= 0; index--)
-      if (rejected.has(remaining[index].programId)) remaining.splice(index, 1);
-    if (!rejected.size) break;
+      if (used.has(remaining[index].programId)) remaining.splice(index, 1);
     continue;
   }
+  const pairCount = instructions.length;
+  if (pairCount < minPairs) break;
   const planIndex = plans.length;
   const planInstructions = chosen.flatMap((unit) =>
     unit.candidates.map((candidate) => serializePlanInstruction(unit.programId, candidate)),
@@ -406,13 +388,8 @@ while (plans.length < maxTransactions && remaining.length && Date.now() < deadli
     instructions: planInstructions,
   };
   fs.writeFileSync(path.join(outputDir, `plan-${planIndex}.json`), JSON.stringify(plan, null, 2));
-  fs.writeFileSync(
-    path.join(outputDir, `plan-${planIndex}.b64`),
-    Buffer.from((await compileTransaction(accepted.instructions, blockhash)).serialize()).toString('base64'),
-  );
-  plans.push({ ...plan, file: `plan-${planIndex}.b64`, size: accepted.result.size });
-  const used = new Set(chosen.map((unit) => unit.programId));
-  for (const programId of rejected) used.add(programId);
+  fs.writeFileSync(path.join(outputDir, `plan-${planIndex}.b64`), Buffer.from(serialized).toString('base64'));
+  plans.push({ ...plan, file: `plan-${planIndex}.b64`, size: serialized.length });
   for (let index = remaining.length - 1; index >= 0; index--)
     if (used.has(remaining[index].programId)) remaining.splice(index, 1);
 }
