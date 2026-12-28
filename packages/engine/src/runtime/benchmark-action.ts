@@ -456,7 +456,7 @@ export function provablyCoveredTransaction(
   if (!extraction?.complete || !extraction.pairs.length) return undefined;
   const coveredPairs: string[] = [];
   for (const pair of extraction.pairs) {
-    if (scoreboard.coveredPairs.has(pair)) coveredPairs.push(pair);
+    if (scoreboard.coveredPairs.has(pair) || scoreboard.scoredPairs.has(pair)) coveredPairs.push(pair);
     else return undefined;
   }
   return { coveredPairs };
@@ -472,7 +472,9 @@ export function unlistedOnlyTransaction(
   if (!extraction?.complete) return undefined;
   if (!extraction.pairs.length && extraction.instructionCount > 0)
     return { unlistedPairs: [], reason: 'no-scoring-pairs' };
-  const newPairs = extraction.pairs.filter((pair) => !scoreboard.coveredPairs.has(pair));
+  const newPairs = extraction.pairs.filter(
+    (pair) => !scoreboard.coveredPairs.has(pair) && !scoreboard.scoredPairs.has(pair),
+  );
   if (!newPairs.length) return undefined;
   return newPairs.every((pair) => provablyUnlistedPair(pair, scoreboard))
     ? { unlistedPairs: newPairs, reason: 'unlisted-first-byte-only' }
