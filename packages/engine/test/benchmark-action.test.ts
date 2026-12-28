@@ -542,7 +542,11 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   const calls: string[] = [];
   const progress: BenchmarkProgressState = { submissionsLeft: 50, secondsLeft: 1800, budgetReadMs: Date.now() };
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark', benchmarkProgress: progress } as CommonSessionOptions,
+    {
+      cappedWorkRules: 'benchmark',
+      benchmarkProgress: progress,
+      benchmarkRequireSurfaceScan: false,
+    } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -602,7 +606,7 @@ test('measured_submit_tx reports instructions and executed/attempted volume in i
     'ComputeBudget111111111111111111111111111111:2',
   ]);
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -652,7 +656,7 @@ async function measuredToolWithFiles(catResult?: { exitCode?: number; stdout?: s
   const measured = submitResult(1, 49, 1700, ['11111111111111111111111111111111:2']);
   const calls: string[][] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -766,7 +770,7 @@ async function measuredBatchTool(
   const timeouts: Array<number | undefined> = [];
   let submissions = 0;
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -1086,6 +1090,7 @@ async function directMeasuredTool(executors: {
     cancelled: boolean;
   }>;
   simulationPreflight?: boolean;
+  requireSurfaceScan?: boolean;
   files?: Record<string, string>;
   progress?: BenchmarkProgressState;
 }) {
@@ -1109,6 +1114,7 @@ async function directMeasuredTool(executors: {
         : undefined,
     },
     executors.progress,
+    { requireSurfaceScan: executors.requireSurfaceScan },
   )({
     on() {
       return () => {};
@@ -1504,7 +1510,7 @@ test('measured_submit_tx never clock-pace-gates an immediate retry', async () =>
   const measured = submitResult(25, 25, 1740, ['ComputeBudget111111111111111111111111111111:0']);
   const calls: string[] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -1558,7 +1564,7 @@ test('measured_submit_tx blocks an exact duplicate after submission without cons
   const calls: string[] = [];
   const measured = submitResult(1, 49, 1700, ['11111111111111111111111111111111:0']);
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -1728,7 +1734,7 @@ test('the benchmark scoreboard splits listed instruction coverage from unlisted 
 async function measuredToolForTransaction(measured: unknown) {
   const calls: string[] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -2012,7 +2018,7 @@ test('measured_submit_tx blocks a different-byte transaction whose pairs are alr
   const pairs = extractTransactionPairs(valid)!.pairs;
   const calls: string[] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -2066,7 +2072,7 @@ test('measured_submit_tx blocks a different-byte transaction whose pairs are alr
 test('measured_submit_tx blocks a failing simulation without consuming budget', async () => {
   const calls: string[] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark' } as CommonSessionOptions,
+    { cappedWorkRules: 'benchmark', benchmarkRequireSurfaceScan: false } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -2144,7 +2150,11 @@ test('simulation failures explain lookup-table and blockhash recovery and the to
 test('session wiring passes benchmarkSimulationPreflight false to measured_submit_tx', async () => {
   const nodeScripts: string[] = [];
   const hooks = createSessionHooks(
-    { cappedWorkRules: 'benchmark', benchmarkSimulationPreflight: false } as CommonSessionOptions,
+    {
+      cappedWorkRules: 'benchmark',
+      benchmarkSimulationPreflight: false,
+      benchmarkRequireSurfaceScan: false,
+    } as CommonSessionOptions,
     {} as SessionLifecycle,
     { executionMode: 'bounded', contract: {} } as RuntimeEnvironment,
     {
@@ -2298,6 +2308,28 @@ test('a System Assign or Allocate on the fee payer is flagged, other targets are
   assert.equal(extractTransactionPairs(assignOther)?.feePayerHazard, undefined);
   assert.equal(extractTransactionPairs(programInitPayer)?.feePayerHazard, 'program-init');
   assert.equal(extractTransactionPairs(payerAuthorityOnly)?.feePayerHazard, undefined);
+});
+
+test('measured_submit_tx requires the surface scan after one measured setup execution', async () => {
+  let submitCalls = 0;
+  const tool = await directMeasuredTool({
+    requireSurfaceScan: true,
+    simulate: simulationOk,
+    run: async () => sandboxResult('scan not called'),
+    submit: async () => {
+      submitCalls += 1;
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+  });
+  const first = await tool.execute('setup', { transaction: 'AA==', family: 'setup' });
+  assert.equal(replyJson(first.content[0].text).executed, true);
+  const second = await tool.execute('other', { transaction: 'AQ==', family: 'governance' });
+  const reply = replyJson(second.content[0].text);
+  assert.equal(reply.executed, false);
+  assert.equal(reply.reason, 'program-surface-scan-required');
+  assert.equal(reply.budgetConsumed, false);
+  assert.match(reply.instruction, /program_surface_scan/);
+  assert.equal(submitCalls, 1);
 });
 
 test('measured_submit_tx blocks post-setup transactions below twenty statically resolvable new pairs', async () => {

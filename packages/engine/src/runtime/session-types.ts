@@ -113,6 +113,8 @@ export interface CommonSessionOptions {
   knowledge?: KnowledgeConfig;
   /** The look-it-up nudge in the system prompt. Defaults on whenever a knowledge credential exists; false turns it off. */
   knowledgeHint?: boolean;
+  /** Whether post-setup measured benchmark submissions are gated behind the generic program surface scan. Defaults on. */
+  benchmarkRequireSurfaceScan?: boolean;
   /** The Co-Authored-By trailer rule for commits the agent creates. Defaults on; false removes it. */
   coAuthorTrailer?: boolean;
   /** Trusted CLI-shared-session attribution, read again for each turn and command. Never repository-controlled. */

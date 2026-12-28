@@ -287,10 +287,12 @@ export function createSessionHooks(
             validate: (transaction, signal) =>
               tools.sandboxTools.execute(['node', '-e', VALIDATE_TRANSACTION_SCRIPT, transaction], signal, 5_000),
             simulationPreflight: options.benchmarkSimulationPreflight !== false,
-            run: (command, signal) => tools.sandboxTools.execute(['/bin/sh', '-c', command], signal, 120_000),
+            run: (command, signal, timeoutMs) =>
+              tools.sandboxTools.execute(['/bin/sh', '-c', command], signal, timeoutMs ?? 120_000),
             readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
           },
           options.benchmarkProgress,
+          { requireSurfaceScan: options.benchmarkRequireSurfaceScan !== false },
         )(pi);
     }
   };

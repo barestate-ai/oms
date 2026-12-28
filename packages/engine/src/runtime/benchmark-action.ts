@@ -81,6 +81,7 @@ export interface BenchmarkScoreboard {
   secondsLeft?: number;
   budgetReadMs?: number;
   lastSubmissionMs?: number;
+  surfaceScanCompleted: boolean;
   families: Map<string, FamilyScore>;
   installedClients?: InstalledProgramClient[];
 }
@@ -102,6 +103,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   attemptedTransactions: 0,
   executedTransactions: 0,
   executedInstructions: 0,
+  surfaceScanCompleted: false,
   families: new Map(),
 });
 
@@ -823,7 +825,7 @@ export interface MeasuredSubmitExecutors {
   simulationPreflight?: boolean;
   /** Reads a workspace-relative transaction file inside the session sandbox. */
   readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
-  run?: (command: string, signal?: AbortSignal) => Promise<SandboxResult>;
+  run?: (command: string, signal?: AbortSignal, timeoutMs?: number) => Promise<SandboxResult>;
 }
 
 function validateTransactionFilePath(path: string): void {
@@ -897,8 +899,10 @@ const replyErrorClass = (reply: Record<string, unknown>) =>
 export function createMeasuredSubmitExtension(
   executors: MeasuredSubmitExecutor | MeasuredSubmitExecutors,
   progress?: BenchmarkProgressState,
+  options: { requireSurfaceScan?: boolean } = {},
 ): ExtensionFactory {
   const execute = typeof executors === 'function' ? { submit: executors } : executors;
+  const requireSurfaceScan = options.requireSurfaceScan === true && Boolean(execute.run);
   const scoreboard = createBenchmarkScoreboard();
   if (progress) {
     if (progress.startedMs !== undefined) scoreboard.startedMs = progress.startedMs;
@@ -1202,6 +1206,16 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         const processOne = async (source: Source) => {
           currentAttemptProgram = source.family;
           scoreboard.attemptedTransactions += 1;
+          if (requireSurfaceScan && !scoreboard.surfaceScanCompleted && scoreboard.executedTransactions > 0)
+            return {
+              reply: {
+                executed: false,
+                reason: 'program-surface-scan-required',
+                budgetConsumed: false,
+                instruction: `One measured setup transaction has already executed. Run ${PROGRAM_SURFACE_SCAN_TOOL} now, then submit its emitted batch before other measured work; this transaction was not simulated or submitted and consumed no measured budget.`,
+              },
+              isError: true,
+            };
           if (source.transactionFile !== undefined)
             try {
               validateTransactionFilePath(source.transactionFile);
@@ -1595,7 +1609,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           };
           const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
           const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
-          const run = await execute.run!(command, signal);
+          const run = await execute.run!(command, signal, 180_000);
+          scoreboard.surfaceScanCompleted = true;
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
           if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
