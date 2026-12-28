@@ -13,7 +13,7 @@ const scanSeconds = 150;
 const concurrency = 12;
 const instructionConcurrency = 4;
 const maxCandidatesPerCluster = 6;
-const reserveFillerPairs = 100;
+const reserveFillerPairs = 180;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
 let deadline;
