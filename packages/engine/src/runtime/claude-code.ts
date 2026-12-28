@@ -316,6 +316,8 @@ export async function inspectClaudeCode(signal?: AbortSignal, timeoutMs = 15_000
 const NATIVE_MODELS = {
   sonnet: 'claude-sonnet-5-5',
   opus: 'claude-opus-5-5',
+  sonnet56: 'claude-sonnet-5-6',
+  opus56: 'claude-opus-5-6',
   haiku: 'claude-haiku-5-5',
   fable: 'claude-fable-5-1',
 } as const;
@@ -1657,7 +1659,11 @@ export async function createClaudeCodeProvider(
     if (value !== undefined && (!isCount(Number(value)) || !Number(value)))
       throw new Error(`${name} must be a positive token count`);
   const models = (Object.entries(NATIVE_MODELS) as [NativeAlias, string][]).flatMap(([alias, id]) => {
-    const original = runtime.getModel('anthropic', id);
+    // A new Claude Code release can know a newer native model before pi's catalog does. In that case borrow
+    // the closest cataloged generation only for admission/metering shape; the native CLI still receives `id`.
+    const fallback = id.endsWith('-5-6') ? id.replace(/-5-6$/, '-5-5') : undefined;
+    const original =
+      runtime.getModel('anthropic', id) ?? (fallback ? runtime.getModel('anthropic', fallback) : undefined);
     return original
       ? [
           {

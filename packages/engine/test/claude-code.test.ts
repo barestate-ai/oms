@@ -1253,7 +1253,7 @@ test('native provider exposes Sonnet, Opus and Haiku through installed CLI subsc
   fixture('ok', async (directory) => {
     const { native, runtime } = await modelAndSession();
     try {
-      for (const alias of ['sonnet', 'opus', 'haiku']) {
+      for (const alias of ['sonnet', 'opus', 'sonnet56', 'opus56', 'haiku']) {
         const model = runtime.getModel('claude-code', alias);
         assert.ok(model);
         assert.equal(model.api, 'claude-code');

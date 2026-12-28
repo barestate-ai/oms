@@ -35,9 +35,11 @@ export const SUBSCRIPTION_MODELS: Record<Harness, Record<string, ContenderModel>
       ...sub('openai-codex', 'gpt-6.3-astra', 272_000),
       ...catalogThinking('openai-codex', 'gpt-6.2-astra'),
     },
-    // OMS drives the installed Claude Code CLI as its model (provider `claude-code`, alias `opus` = Claude Opus 5.5).
-    // Subscription serves the standard 200k window; 1M needs a `[1m]` opt-in the connector does not send.
+    // OMS drives the installed Claude Code CLI as its model (provider `claude-code`; `opus`/`sonnet` are the 5.5 aliases,
+    // `opus56`/`sonnet56` pin Claude Opus/Sonnet 5.6). Subscription serves the standard 200k window.
     'opus-sub': sub('claude-code', 'opus', 200_000, 'anthropic-messages'),
+    'opus-56-sub': sub('claude-code', 'opus56', 200_000, 'anthropic-messages'),
+    'sonnet-56-sub': sub('claude-code', 'sonnet56', 200_000, 'anthropic-messages'),
   },
   codex: {
     'gpt-sol': sub('openai', 'gpt-6.1-sol', 272_000),
@@ -47,7 +49,11 @@ export const SUBSCRIPTION_MODELS: Record<Harness, Record<string, ContenderModel>
       ...catalogThinking('openai', 'gpt-6.2-astra'),
     },
   },
-  'claude-code': { 'opus-sub': sub('anthropic', 'claude-opus-5-5', 1_000_000, 'anthropic-messages') },
+  'claude-code': {
+    'opus-sub': sub('anthropic', 'claude-opus-5-5', 1_000_000, 'anthropic-messages'),
+    'opus-56-sub': sub('anthropic', 'claude-opus-5-6', 1_000_000, 'anthropic-messages'),
+    'sonnet-56-sub': sub('anthropic', 'claude-sonnet-5-6', 1_000_000, 'anthropic-messages'),
+  },
 };
 
 export type OnlineLabel = 'web + Solana MCP';
@@ -60,8 +66,12 @@ const ONLINE: Record<string, OnlineLabel> = {
   'oms3-web:gpt-luna': 'web + Solana MCP',
   'oms3-web:gpt-astra': 'web + Solana MCP',
   'oms3-web:opus-sub': 'web + Solana MCP',
+  'oms3-web:opus-56-sub': 'web + Solana MCP',
+  'oms3-web:sonnet-56-sub': 'web + Solana MCP',
   'oms3-web:inkling-2-mini': 'web + Solana MCP',
   'claude-code-web:opus-sub': 'web + Solana MCP',
+  'claude-code-web:opus-56-sub': 'web + Solana MCP',
+  'claude-code-web:sonnet-56-sub': 'web + Solana MCP',
 };
 
 /** `oms3-web:gpt-sol` -> harness `oms3`, model key `gpt-sol`, online label. Anything else is not a cell. */

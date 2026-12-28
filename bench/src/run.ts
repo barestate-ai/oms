@@ -107,7 +107,14 @@ const CELLS = {
   'codex-web:gpt-luna': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-luna']! },
   'codex-web:gpt-astra': { harness: 'codex', model: SUBSCRIPTION_MODELS.codex!['gpt-astra']! },
   'claude-code-web:opus-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-sub']! },
+  'claude-code-web:opus-56-sub': { harness: 'claude-code', model: SUBSCRIPTION_MODELS['claude-code']!['opus-56-sub']! },
+  'claude-code-web:sonnet-56-sub': {
+    harness: 'claude-code',
+    model: SUBSCRIPTION_MODELS['claude-code']!['sonnet-56-sub']!,
+  },
   'oms3-web:opus-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-sub']! },
+  'oms3-web:opus-56-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['opus-56-sub']! },
+  'oms3-web:sonnet-56-sub': { harness: 'oms3', model: SUBSCRIPTION_MODELS.oms3!['sonnet-56-sub']! },
   [INKLING_CELL]: { harness: 'oms3', model: INKLING_MODEL },
 } as const;
 type Cell = keyof typeof CELLS;
@@ -115,6 +122,10 @@ type Cell = keyof typeof CELLS;
 /** Run directories are named by cell; the two OMS cells share a harness prefix, so only their model tells them apart. */
 const cellDir = (cell: string) => {
   if (cell === 'oms3-web:opus-sub') return 'oms3-web-opus-sub';
+  if (cell === 'oms3-web:opus-56-sub') return 'oms3-web-opus-56-sub';
+  if (cell === 'oms3-web:sonnet-56-sub') return 'oms3-web-sonnet-56-sub';
+  if (cell === 'claude-code-web:opus-56-sub') return 'claude-code-web-opus-56-sub';
+  if (cell === 'claude-code-web:sonnet-56-sub') return 'claude-code-web-sonnet-56-sub';
   if (cell === 'oms3-web:gpt-luna') return 'oms3-web-gpt-luna';
   if (cell === 'oms3-web:gpt-astra') return 'oms3-web-gpt-astra';
   if (cell === 'codex-web:gpt-luna') return 'codex-web-gpt-luna';
@@ -247,7 +258,7 @@ async function runVendor(
     '--pids-limit',
     '1024',
     '--memory',
-    '6g',
+    '6144m',
     '--cpus',
     '3',
     '-w',
@@ -271,7 +282,7 @@ async function runVendor(
         model: model.id,
         image: IMAGE,
         cpus: 3,
-        memory: '6g',
+        memory: '6144m',
         argv: launch.argv.map((arg) => (arg === PROMPT ? `<prompt sha256 ${sha256(PROMPT)}>` : arg)),
         envNames: Object.keys(launch.env).sort(),
       },

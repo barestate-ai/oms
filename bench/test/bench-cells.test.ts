@@ -26,6 +26,14 @@ test('the published cells parse; everything else is not a cell', () => {
   assert.equal(SUBSCRIPTION_MODELS.codex['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.equal(SUBSCRIPTION_MODELS.oms3['gpt-astra']?.id, 'gpt-6.3-astra');
   assert.deepEqual(parseContender('claude-code-web:opus-sub')?.harness, 'claude-code');
+  assert.deepEqual(parseContender('claude-code-web:opus-56-sub')?.harness, 'claude-code');
+  assert.deepEqual(parseContender('claude-code-web:sonnet-56-sub')?.harness, 'claude-code');
+  assert.deepEqual(parseContender('oms3-web:opus-56-sub')?.harness, 'oms3');
+  assert.deepEqual(parseContender('oms3-web:sonnet-56-sub')?.harness, 'oms3');
+  assert.equal(SUBSCRIPTION_MODELS['claude-code']['opus-56-sub']?.id, 'claude-opus-5-6');
+  assert.equal(SUBSCRIPTION_MODELS['claude-code']['sonnet-56-sub']?.id, 'claude-sonnet-5-6');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['opus-56-sub']?.id, 'opus56');
+  assert.equal(SUBSCRIPTION_MODELS.oms3['sonnet-56-sub']?.id, 'sonnet56');
   for (const id of ['oms3:gpt-sol', 'oms-web:gpt-sol', 'codex-web:opus', 'fusion:auto', ''])
     assert.equal(parseContender(id), null);
   for (const harness of HARNESSES) assert.ok(Object.keys(SUBSCRIPTION_MODELS[harness]).length > 0);

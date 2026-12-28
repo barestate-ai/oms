@@ -17,8 +17,12 @@ The cells compared:
 | `oms3-web:gpt-astra` | OMS headless as in the first row | GPT-6.3 Astra through the Codex (ChatGPT) subscription |
 | `oms3-web:gpt-luna` | OMS headless as in the first row | GPT-6 Luna through the Codex (ChatGPT) subscription; useful for low-cost smoke runs |
 | `codex-web:gpt-astra` | Codex CLI 0.177.4, live web search, Solana MCP | GPT-6.3 Astra, Codex subscription |
-| `claude-code-web:opus-sub` | Claude Code 2.1.319, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
+| `claude-code-web:opus-sub` | Claude Code 2.1.358, its own WebSearch and WebFetch, Solana MCP | Claude Opus 5.5 on the Claude Code subscription |
+| `claude-code-web:opus-56-sub` | Claude Code 2.1.358 as in the row above | Claude Opus 5.6 on the Claude Code subscription |
+| `claude-code-web:sonnet-56-sub` | Claude Code 2.1.358 as in the row above | Claude Sonnet 5.6 on the Claude Code subscription |
 | `oms3-web:opus-sub` | OMS headless as in the first row, with `--provider claude-code --model opus`: OMS owns the tools and budgets, the installed `claude` CLI is only the model | Claude Opus 5.5 on the Claude Code subscription |
+| `oms3-web:opus-56-sub` | OMS headless as in the first row, with `--provider claude-code --model opus56` | Claude Opus 5.6 on the Claude Code subscription |
+| `oms3-web:sonnet-56-sub` | OMS headless as in the first row, with `--provider claude-code --model sonnet56` | Claude Sonnet 5.6 on the Claude Code subscription |
 | `oms3-web:inkling-2-mini` | OMS headless as in the first row, using the bench-only OpenAI-compatible Tinker provider | Inkling 2 Mini on the Tinker free tier |
 
 The OMS Claude Code cell runs OMS on the host, so `claude` must be on `PATH` (an absolute, non-`node_modules` directory) there, not in the container. The runner stages the Claude login into a private `home/` in the run directory (refresh token removed) and points the CLI at it with `OMS_CLAUDE_CODE_HOME`; the cell refuses to start if any `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH*`, `CLAUDE_CODE_USE_*` or `AWS_BEARER_TOKEN_BEDROCK` variable is set. OMS applies no input-token cap to Claude Code, and Claude Code usage is a subscription charge, so the API-dollar cap never applies. Its run directories are named `<prefix>-solbh-oms3-web-opus-sub-<variant>`.
