@@ -279,6 +279,14 @@ await Promise.all(
         const binary = accountData(account);
         rpcProgramBytes += binary.length;
         if (binary.length > 2_500_000) continue;
+        const representativeKey = Buffer.from(new W.PublicKey(representative.id).toBytes());
+        const declaredIdOffsets = [];
+        for (
+          let offset = binary.indexOf(representativeKey);
+          offset >= 0 && declaredIdOffsets.length < 8;
+          offset = binary.indexOf(representativeKey, offset + 1)
+        )
+          declaredIdOffsets.push(offset);
         const names = instructionNames(binary.toString('latin1'));
         if (!names.length) continue;
         const control = createHash('sha256').update(`surface-control:${clusterKey}`).digest().subarray(0, 8);
@@ -313,7 +321,14 @@ await Promise.all(
             ok.push(hit);
           }
         }
-        if (ok.length) scanRows.push({ clusterKey, members: members.length, representative: representative.id, ok });
+        if (ok.length)
+          scanRows.push({
+            clusterKey,
+            members: members.length,
+            representative: representative.id,
+            declaredIdOffsets,
+            ok,
+          });
       } catch (error) {
         console.error(`surface scan: skipped cluster ${clusterKey}: ${String(error.message || error).slice(0, 120)}`);
       }
@@ -333,6 +348,8 @@ for (const row of scanRows) {
     if (!candidates.length) continue;
     const unit = {
       programId: member.id,
+      programData: member.pd,
+      declaredIdOffsets: row.declaredIdOffsets,
       clusterKey: row.clusterKey,
       candidates,
     };
@@ -343,36 +360,42 @@ for (const row of scanRows) {
 }
 units.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
 
-// A representative can pass while a sibling deployment still rejects the same binary (for
-// example a hard-coded program id check). Validate one instruction per sibling before packing,
-// because one bad member would otherwise make a dense composite simulation fail as a whole.
-blockhash = (await rpc('getLatestBlockhash', [{ commitment: 'processed' }])).value.blockhash;
+// A representative can pass while a sibling deployment still rejects the same binary when
+// Anchor's hard-coded program id was not rewritten for that deployment. Compare the sibling's
+// binary at the representative's embedded-id offsets using small slices instead of spending one
+// slow cold-program simulation per member.
+async function declaredProgramIdMatches(unit) {
+  if (!unit.declaredIdOffsets.length) return true;
+  const expected = Buffer.from(new W.PublicKey(unit.programId).toBytes());
+  for (const offset of unit.declaredIdOffsets) {
+    try {
+      const response = await rpc(
+        'getAccountInfo',
+        [unit.programData, { encoding: 'base64', dataSlice: { offset, length: 32 } }],
+        8_000,
+      );
+      const bytes = response.value ? accountData(response.value) : Buffer.alloc(0);
+      if (bytes.length >= 32 && bytes.subarray(0, 32).equals(expected)) return true;
+    } catch {
+      // Try another embedded-id copy before rejecting the sibling.
+    }
+  }
+  return false;
+}
 const validatedUnits = [];
-const memberValidationDeadline = Date.now() + 20_000;
 const unitQueue = [...units];
 await Promise.all(
-  Array.from({ length: concurrency }, async () => {
+  Array.from({ length: 16 }, async () => {
     while (unitQueue.length) {
       const unit = unitQueue.shift();
-      if (Date.now() >= memberValidationDeadline) {
-        validatedUnits.push(unit, ...unitQueue.splice(0));
-        break;
-      }
-      let usable = false;
-      for (const candidate of unit.candidates) {
-        const result = await simulateCandidate(unit.programId, candidate, blockhash);
-        rpcSimulations++;
-        if (!result.err) {
-          usable = true;
-          break;
-        }
-      }
-      if (usable) validatedUnits.push(unit);
+      if (await declaredProgramIdMatches(unit)) validatedUnits.push(unit);
     }
   }),
 );
 validatedUnits.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
-console.error(`surface scan: ${validatedUnits.length} of ${units.length} candidate programs passed sibling validation`);
+console.error(
+  `surface scan: ${validatedUnits.length} of ${units.length} candidate programs matched declared program ids`,
+);
 
 const remaining = [...validatedUnits];
 const plans = [];
