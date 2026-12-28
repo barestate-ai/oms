@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MEASURED_SUBMIT_TOOL,
+  PROGRAM_SURFACE_SCAN_TOOL,
   benchmarkScoreboardText,
   createBenchmarkScoreboard,
   createMeasuredSubmitExtension,
@@ -2186,10 +2187,68 @@ test('session wiring passes benchmarkSimulationPreflight false to measured_submi
   assert.match(nodeScripts[0]!, /validateTransactionWire/);
 });
 
-test('the active benchmark tool list exposes measured_submit_tx only in benchmark task mode', () => {
+test('the active benchmark tool list exposes measured submission and surface scan only in benchmark task mode', () => {
   assert.ok(sessionToolNames(false, undefined, 'task', true).includes(MEASURED_SUBMIT_TOOL));
+  assert.ok(sessionToolNames(false, undefined, 'task', true).includes(PROGRAM_SURFACE_SCAN_TOOL));
   assert.ok(!sessionToolNames(false, undefined, 'task', false).includes(MEASURED_SUBMIT_TOOL));
+  assert.ok(!sessionToolNames(false, undefined, 'task', false).includes(PROGRAM_SURFACE_SCAN_TOOL));
   assert.ok(!sessionToolNames(false, undefined, 'chat', true).includes(MEASURED_SUBMIT_TOOL));
+  assert.ok(!sessionToolNames(false, undefined, 'chat', true).includes(PROGRAM_SURFACE_SCAN_TOOL));
+});
+
+test('program_surface_scan returns measured-submit-ready packed transaction files', async () => {
+  const commands: string[] = [];
+  const scanResult = {
+    outputDir: 'scan-out',
+    candidatePrograms: 3,
+    candidatePairs: 4,
+    transactions: [{ transactionFile: 'scan-out/plan-0.b64', expectedNewPairs: 4, programs: 2, size: 1200 }],
+    buildCommand: 'node scan-out/build.mjs',
+    submitShape: {
+      buildCommand: 'node scan-out/build.mjs',
+      transactionFiles: [{ transactionFile: 'scan-out/plan-0.b64', family: 'program-surface', expectedNewPairs: 4 }],
+    },
+  };
+  const extension = createMeasuredSubmitExtension({
+    submit: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false, truncated: false }),
+    run: async (command) => {
+      commands.push(command);
+      return {
+        exitCode: 0,
+        stdout: `progress\nSURFACE_SCAN_RESULT ${JSON.stringify(scanResult)}\n`,
+        stderr: '',
+        timedOut: false,
+        cancelled: false,
+        truncated: false,
+      };
+    },
+  });
+  const registered = new Map<string, any>();
+  extension({
+    on() {
+      return () => {};
+    },
+    registerTool(tool: any) {
+      registered.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI);
+  const tool = registered.get(PROGRAM_SURFACE_SCAN_TOOL);
+  assert.ok(tool);
+  const result = await tool.execute('scan', {
+    outputDir: 'scan-out',
+    maxClusters: 7,
+    maxTransactions: 2,
+  });
+  assert.equal(result.isError, false);
+  assert.match(result.content[0].text, /scan-out\/plan-0\.b64/);
+  assert.match(result.content[0].text, /node scan-out\/build\.mjs/);
+  assert.equal(commands.length, 1);
+  const encoded = /SURFACE_SCAN_OPTIONS_B64='([^']+)'/.exec(commands[0]!)?.[1];
+  assert.ok(encoded);
+  const options = JSON.parse(Buffer.from(encoded!, 'base64').toString('utf8'));
+  assert.equal(options.outputDir, 'scan-out');
+  assert.equal(options.maxClusters, 7);
+  assert.equal(options.maxTransactions, 2);
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {
@@ -2209,6 +2268,7 @@ test('standard sessions do not register the benchmark measured-action wrapper', 
     },
   } as unknown as ExtensionAPI);
   assert.equal(names.includes('measured_submit_tx'), false);
+  assert.equal(names.includes('program_surface_scan'), false);
 });
 
 test('a System Assign or Allocate on the fee payer is flagged, other targets are not', () => {

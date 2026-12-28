@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { SandboxResult } from '@oms/sandbox';
@@ -15,6 +16,9 @@ import {
 } from './program-reference.ts';
 
 export const MEASURED_SUBMIT_TOOL = 'measured_submit_tx';
+export const PROGRAM_SURFACE_SCAN_TOOL = 'program_surface_scan';
+
+const PROGRAM_SURFACE_SCAN_SCRIPT = readFileSync(new URL('./program-surface-scan.mjs', import.meta.url), 'utf8');
 
 /** Exact measured-action reply shape emitted by the benchmark workspace's submit-tx helper. */
 export interface MeasuredSubmitResult {
@@ -1516,5 +1520,83 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         return respond(reply, isError);
       },
     });
+    if (execute.run)
+      pi.registerTool({
+        name: PROGRAM_SURFACE_SCAN_TOOL,
+        label: 'Program surface scan',
+        description:
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no/low-account instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+        parameters: Type.Object({
+          outputDir: Type.Optional(
+            Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
+          ),
+          maxClusters: Type.Optional(
+            Type.Integer({ minimum: 1, maximum: 300, description: 'Deployment clusters to inspect' }),
+          ),
+          maxTransactions: Type.Optional(
+            Type.Integer({ minimum: 1, maximum: 30, description: 'Packed transaction plans to emit' }),
+          ),
+          minPairsPerTransaction: Type.Optional(
+            Type.Integer({
+              minimum: 1,
+              maximum: 60,
+              description: 'Minimum expected new pairs per emitted transaction',
+            }),
+          ),
+          scanSeconds: Type.Optional(
+            Type.Integer({ minimum: 20, maximum: 105, description: 'Candidate extraction and simulation budget' }),
+          ),
+        }),
+        async execute(_id, params, signal) {
+          const outputDir = params.outputDir ?? 'surface-scan';
+          try {
+            validateTransactionFilePath(outputDir);
+          } catch (error) {
+            throw new Error(`invalid outputDir: ${(error as Error).message}`);
+          }
+          const options = {
+            outputDir,
+            maxClusters: params.maxClusters ?? 120,
+            maxTransactions: params.maxTransactions ?? 18,
+            minPairsPerTransaction: params.minPairsPerTransaction ?? 18,
+            scanSeconds: params.scanSeconds ?? 85,
+            excludePrograms: [...touchedPrograms(scoreboard)],
+          };
+          const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
+          const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
+          const run = await execute.run!(command, signal);
+          const output = combinedOutput(run);
+          const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
+          if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `program surface scan failed${marker ? '' : ' before returning a result'}\n${tailOutput(output, 8000)}`,
+                },
+              ],
+              details: undefined,
+              isError: true,
+            };
+          }
+          const result = JSON.parse(marker[1]!) as {
+            candidatePrograms: number;
+            candidatePairs: number;
+            transactions: Array<{ transactionFile: string; expectedNewPairs: number; size: number }>;
+            buildCommand: string;
+            submitShape: Record<string, unknown>;
+          };
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: `${JSON.stringify(result, null, 2)}\n\nSubmit these files through ${MEASURED_SUBMIT_TOOL}; pass buildCommand ${result.buildCommand} so each transaction gets a fresh blockhash. Keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.`,
+              },
+            ],
+            details: undefined,
+            isError: result.transactions.length === 0,
+          };
+        },
+      });
   };
 }

@@ -23,7 +23,7 @@ import {
 } from './claude-code.ts';
 import { DEVIN_PROVIDER, ensureDevinCliAuth, registerDevinLocalProvider } from './devin-local/index.ts';
 import { AGENT_TOOL } from './helpers/agents.ts';
-import { MEASURED_SUBMIT_TOOL } from './benchmark-action.ts';
+import { MEASURED_SUBMIT_TOOL, PROGRAM_SURFACE_SCAN_TOOL } from './benchmark-action.ts';
 import { attachKnowledgeContext, BENCHMARK_KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_TOOL_NAMES } from './knowledge-service.ts';
 import { PROGRAM_REFERENCE_TOOL } from './program-reference.ts';
 import type { RuntimeEnvironment } from './session-environment.ts';
@@ -51,6 +51,7 @@ export function sessionToolNames(
       'write',
       'bash',
       MEASURED_SUBMIT_TOOL,
+      PROGRAM_SURFACE_SCAN_TOOL,
       PROGRAM_REFERENCE_TOOL,
       ...(outputMode === 'head-tail' ? ['read_log'] : []),
     ];
