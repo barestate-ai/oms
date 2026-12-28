@@ -13,7 +13,7 @@ const scanSeconds = 150;
 const concurrency = 12;
 const instructionConcurrency = 4;
 const maxCandidatesPerCluster = 6;
-const reserveFillerPairs = 180;
+const reserveFillerPairs = 200;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
 let deadline;
@@ -440,7 +440,7 @@ console.error(
   `surface scan: ${validatedUnits.length} of ${units.length} candidate programs matched declared program ids`,
 );
 const totalCandidatePairs = validatedUnits.reduce((total, unit) => total + unit.pairs, 0);
-const reserveTarget = Math.min(reserveFillerPairs, Math.floor(totalCandidatePairs / 4));
+const reserveTarget = Math.min(reserveFillerPairs, Math.floor(totalCandidatePairs / 2));
 const fillerUnits = [];
 let reservedPairs = 0;
 while (validatedUnits.length > 20 && reservedPairs < reserveTarget) {
@@ -552,7 +552,7 @@ export function fillerInstructions(start = 0, count = 8) {
 }
 export function fillerRemaining() {
   const state = readJson('filler-state.json', { cursor: 0 });
-  return all().length - (state.cursor || 0);
+  return Math.max(0, all().length - (state.cursor || 0));
 }
 export function nextFillerInstructions(count = 8, lane = 'default') {
   const items = all();
@@ -563,7 +563,7 @@ export function nextFillerInstructions(count = 8, lane = 'default') {
     const start = existing?.start ?? state.cursor ?? 0;
     const take = Math.max(count, existing?.count ?? 0);
     state.lanes[lane] = { start, count: take };
-    state.cursor = Math.max(state.cursor ?? 0, start + take);
+    state.cursor = Math.min(items.length, Math.max(state.cursor ?? 0, start + take));
     fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify(state));
     return items.slice(start, start + take).map(make);
   });
