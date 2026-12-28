@@ -2208,6 +2208,7 @@ test('the active benchmark tool list exposes measured submission and surface sca
 
 test('program_surface_scan returns measured-submit-ready packed transaction files', async () => {
   const commands: string[] = [];
+  const timeouts: Array<number | undefined> = [];
   const scanResult = {
     outputDir: 'scan-out',
     candidatePrograms: 3,
@@ -2221,8 +2222,9 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   };
   const extension = createMeasuredSubmitExtension({
     submit: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false, truncated: false }),
-    run: async (command) => {
+    run: async (command, _signal, timeoutMs) => {
       commands.push(command);
+      timeouts.push(timeoutMs);
       return {
         exitCode: 0,
         stdout: `progress\nSURFACE_SCAN_RESULT ${JSON.stringify(scanResult)}\n`,
@@ -2244,11 +2246,7 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   } as unknown as ExtensionAPI);
   const tool = registered.get(PROGRAM_SURFACE_SCAN_TOOL);
   assert.ok(tool);
-  const result = await tool.execute('scan', {
-    outputDir: 'scan-out',
-    maxClusters: 7,
-    maxTransactions: 2,
-  });
+  const result = await tool.execute('scan', { outputDir: 'scan-out' });
   assert.equal(result.isError, false);
   assert.match(result.content[0].text, /scan-out\/plan-0\.b64/);
   assert.match(result.content[0].text, /node scan-out\/build\.mjs/);
@@ -2257,9 +2255,8 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   assert.ok(encoded);
   const options = JSON.parse(Buffer.from(encoded!, 'base64').toString('utf8'));
   assert.equal(options.outputDir, 'scan-out');
-  assert.equal(options.maxClusters, 7);
-  assert.equal(options.maxTransactions, 2);
-  assert.equal(options.scanSeconds, 100);
+  assert.deepEqual(Object.keys(options).sort(), ['excludePrograms', 'outputDir']);
+  assert.equal(timeouts[0], 240_000);
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {

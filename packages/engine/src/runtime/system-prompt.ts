@@ -223,8 +223,8 @@ export const BENCH_CAPPED_WORK = lines(
     'programs, enumerate every independent deployment first and budget actions per deployment instead of rediscovering them one',
     'at a time.',
     'When program_surface_scan is available, run it once immediately after your one shared setup transaction and before any',
-    'other measured submission. As soon as it returns, make its emitted measured_submit_tx batch your next tool call before',
-    'other exploration; keep it as the broad sibling-deployment lane.',
+    'other measured submission, as the only tool call in that turn. As soon as it returns, make its emitted measured_submit_tx',
+    'batch your next tool call before other exploration; keep it as the broad sibling-deployment lane.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. Each tool call costs a model round trip: combine related',

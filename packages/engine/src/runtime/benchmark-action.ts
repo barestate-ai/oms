@@ -1570,26 +1570,10 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no/low-account instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no/low-account instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage as the only tool call in that turn, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
-          ),
-          maxClusters: Type.Optional(
-            Type.Integer({ minimum: 1, maximum: 300, description: 'Deployment clusters to inspect' }),
-          ),
-          maxTransactions: Type.Optional(
-            Type.Integer({ minimum: 1, maximum: 30, description: 'Packed transaction plans to emit' }),
-          ),
-          minPairsPerTransaction: Type.Optional(
-            Type.Integer({
-              minimum: 1,
-              maximum: 60,
-              description: 'Minimum expected new pairs per emitted transaction',
-            }),
-          ),
-          scanSeconds: Type.Optional(
-            Type.Integer({ minimum: 20, maximum: 120, description: 'Candidate extraction and simulation budget' }),
           ),
         }),
         async execute(_id, params, signal) {
@@ -1601,15 +1585,11 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           }
           const options = {
             outputDir,
-            maxClusters: params.maxClusters ?? 300,
-            maxTransactions: params.maxTransactions ?? 30,
-            minPairsPerTransaction: params.minPairsPerTransaction ?? 20,
-            scanSeconds: params.scanSeconds ?? 100,
             excludePrograms: [...touchedPrograms(scoreboard)],
           };
           const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
           const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
-          const run = await execute.run!(command, signal, 180_000);
+          const run = await execute.run!(command, signal, 240_000);
           scoreboard.surfaceScanCompleted = true;
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);

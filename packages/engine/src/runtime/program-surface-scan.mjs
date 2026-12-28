@@ -6,10 +6,10 @@ import bs58 from 'bs58';
 
 const options = JSON.parse(Buffer.from(process.env.SURFACE_SCAN_OPTIONS_B64 || 'e30=', 'base64').toString('utf8'));
 const outputDir = options.outputDir || 'surface-scan';
-const maxClusters = Math.min(Math.max(options.maxClusters ?? 300, 1), 300);
-const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 30, 1), 30);
-const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 20, 20), 60);
-const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 120, 100), 120);
+const maxClusters = 300;
+const maxTransactions = 30;
+const minPairs = 20;
+const scanSeconds = 100;
 const concurrency = 12;
 const instructionConcurrency = 4;
 const maxCandidatesPerCluster = 6;
