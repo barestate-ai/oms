@@ -47,6 +47,7 @@ interface FamilyScore {
   submissions: number;
   successful: number;
   gained: number;
+  rawGained: number;
   recentGains: number[];
   programs: Set<string>;
 }
@@ -565,13 +566,18 @@ export function recordMeasuredSubmission(
   const newPairs = Array.isArray(result.newPairs) ? result.newPairs.filter((pair) => typeof pair === 'string') : [];
   const newListedPairs = listedInstructionPairs(newPairs, [...scoreboard.coveredPairs, ...scoreboard.scoredPairs]);
   const actionsUsed = result.score?.submissions;
-  scoreboard.actionsUsed = typeof actionsUsed === 'number' ? actionsUsed : scoreboard.actionsUsed + 1;
+  scoreboard.actionsUsed =
+    typeof actionsUsed === 'number' ? Math.max(scoreboard.actionsUsed, actionsUsed) : scoreboard.actionsUsed + 1;
   if (typeof result.submissionsLeft === 'number') {
-    scoreboard.submissionsLeft = result.submissionsLeft;
-    scoreboard.totalActions = scoreboard.actionsUsed + result.submissionsLeft;
+    scoreboard.submissionsLeft =
+      scoreboard.submissionsLeft === undefined
+        ? result.submissionsLeft
+        : Math.min(scoreboard.submissionsLeft, result.submissionsLeft);
+    scoreboard.totalActions = scoreboard.actionsUsed + scoreboard.submissionsLeft;
   }
   if (typeof result.secondsLeft === 'number') {
-    scoreboard.secondsLeft = result.secondsLeft;
+    scoreboard.secondsLeft =
+      scoreboard.secondsLeft === undefined ? result.secondsLeft : Math.min(scoreboard.secondsLeft, result.secondsLeft);
     scoreboard.budgetReadMs = nowMs;
   }
   scoreboard.lastSubmissionMs = nowMs;
@@ -581,12 +587,14 @@ export function recordMeasuredSubmission(
     submissions: 0,
     successful: 0,
     gained: 0,
+    rawGained: 0,
     recentGains: [],
     programs: new Set<string>(),
   };
   current.submissions += 1;
   if (result.ok) current.successful += 1;
   current.gained += newListedPairs.length;
+  current.rawGained += newPairs.length;
   current.recentGains.push(newListedPairs.length);
   if (current.recentGains.length > 3) current.recentGains.splice(0, current.recentGains.length - 3);
   for (const pair of newPairs) {
@@ -594,10 +602,11 @@ export function recordMeasuredSubmission(
     scoreboard.coveredPairs.add(pair);
     scoreboard.scoredPairs.add(pair);
   }
-  if (typeof result.score?.headline === 'number') scoreboard.headline = result.score.headline;
+  if (typeof result.score?.headline === 'number')
+    scoreboard.headline = Math.max(scoreboard.headline ?? 0, result.score.headline);
   scoreboard.strict =
     typeof result.score?.strict === 'number'
-      ? result.score.strict
+      ? Math.max(scoreboard.strict ?? 0, result.score.strict)
       : collapseCountBytePairs([...scoreboard.scoredPairs]).length;
   scoreboard.families.set(familyKey, current);
   return newListedPairs;
@@ -618,6 +627,7 @@ function rankedFamilies(scoreboard: BenchmarkScoreboard) {
       submissions: family.submissions,
       successful: family.successful,
       gained: family.gained,
+      rawGained: family.rawGained,
       recentGains: [...family.recentGains],
       programs: family.programs.size,
       gainPerSubmission: family.submissions ? family.gained / family.submissions : 0,
@@ -759,35 +769,35 @@ export function benchmarkScoreboardText(scoreboard: BenchmarkScoreboard, nowMs =
     ? `families: ${ranked
         .map(
           (family) =>
-            `${family.family} ${family.gained}/${family.submissions} new listed pairs/executed submission, ${family.programs} programs, ${family.successful} ok`,
+            `${family.family} ${family.gained === family.rawGained ? `${family.gained}` : `${family.gained} listed/${family.rawGained} raw`}/${family.submissions} new pairs/executed submission, ${family.programs} programs, ${family.successful} ok`,
         )
         .join('; ')}`
     : 'families: none measured';
   const programs = touchedPrograms(scoreboard);
+  const coverageEntries = [...programs].sort().map((program) => {
+    const scored = firstByteList(program, scoreboard.scoredPairs);
+    const scoredSet = new Set(scored);
+    const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
+    const referenceCount = bundledReferenceInstructionCount(program);
+    const countByte = isCountByteProgram(program);
+    const listedBytes = countByte
+      ? scored.slice(0, 1)
+      : scored.filter((byte) => isListedInstructionFirstByte(program, byte));
+    const referenced = isReferencedProgramId(program);
+    const unlisted = referenced
+      ? countByte
+        ? scored.slice(listedBytes.length)
+        : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
+      : [];
+    const unclassified = referenced ? [] : scored;
+    const missing = missingListedFirstBytesText(program, countByte, listedBytes);
+    const emptyAttempts = scoreboard.attemptedEmptyDataInstructions.get(program) ?? 0;
+    return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'})${missing === undefined ? '' : `; missing listed first bytes ${missing}`}; unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}${emptyAttempts ? `; attempted empty-data instructions ${emptyAttempts}` : ''}`;
+  });
+  const coverageLimit = 12;
+  const omittedCoverage = Math.max(0, coverageEntries.length - coverageLimit);
   const coverage = programs.size
-    ? `coverage: ${[...programs]
-        .sort()
-        .map((program) => {
-          const scored = firstByteList(program, scoreboard.scoredPairs);
-          const scoredSet = new Set(scored);
-          const nonScoring = firstByteList(program, scoreboard.coveredPairs).filter((byte) => !scoredSet.has(byte));
-          const referenceCount = bundledReferenceInstructionCount(program);
-          const countByte = isCountByteProgram(program);
-          const listedBytes = countByte
-            ? scored.slice(0, 1)
-            : scored.filter((byte) => isListedInstructionFirstByte(program, byte));
-          const referenced = isReferencedProgramId(program);
-          const unlisted = referenced
-            ? countByte
-              ? scored.slice(listedBytes.length)
-              : scored.filter((byte) => !isListedInstructionFirstByte(program, byte))
-            : [];
-          const unclassified = referenced ? [] : scored;
-          const missing = missingListedFirstBytesText(program, countByte, listedBytes);
-          const emptyAttempts = scoreboard.attemptedEmptyDataInstructions.get(program) ?? 0;
-          return `${program}: listed instructions scored ${listedBytes.length} of ${referenceCount ?? 'unknown'} by first-byte group (bytes ${listedBytes.length ? listedBytes.join(',') : 'none'})${missing === undefined ? '' : `; missing listed first bytes ${missing}`}; unlisted first bytes ${unlisted.length ? unlisted.join(',') : 'none'}${unclassified.length ? `; unclassified first bytes ${unclassified.join(',')}` : ''}; proven non-scoring first bytes ${nonScoring.length ? nonScoring.join(',') : 'none'}${emptyAttempts ? `; attempted empty-data instructions ${emptyAttempts}` : ''}`;
-        })
-        .join('; ')}`
+    ? `coverage: ${coverageEntries.slice(0, coverageLimit).join('; ')}${omittedCoverage ? `; +${omittedCoverage} additional touched programs omitted from per-program detail` : ''}`
     : 'coverage: none scored or disproven yet';
   const listedScored = listedInstructionPairs([...scoreboard.scoredPairs]).length;
   const scoreText = `score: headline ${scoreboard.headline ?? scoreboard.scoredPairs.size} strict ${scoreboard.strict ?? collapseCountBytePairs([...scoreboard.scoredPairs]).length}; listed instruction pairs ${listedScored}`;
@@ -940,6 +950,30 @@ export function createMeasuredSubmitExtension(
     if (countedFailurePrograms.has(program)) return;
     countedFailurePrograms.add(program);
     failureStreaks.set(program, (failureStreaks.get(program) ?? 0) + 1);
+  };
+  const sharedBuildRuns = new Map<string, Promise<SandboxResult>>();
+  const executeSharedBuild = (command: string, signal?: AbortSignal): Promise<SandboxResult> => {
+    const existing = sharedBuildRuns.get(command);
+    if (existing) return existing;
+    const promise = (async (): Promise<SandboxResult> => {
+      try {
+        return await execute.run!(command, signal);
+      } catch (error) {
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: (error as Error).message,
+          truncated: false,
+          timedOut: false,
+          cancelled: false,
+        };
+      }
+    })();
+    sharedBuildRuns.set(command, promise);
+    promise.finally(() => {
+      if (sharedBuildRuns.get(command) === promise) sharedBuildRuns.delete(command);
+    });
+    return promise;
   };
   let installedClientDiscovery: Promise<void> | undefined;
   const discoverInstalledClients = (signal?: AbortSignal) => {
@@ -1103,7 +1137,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             noteMeasuredAttempt(family, reply, countedFailurePrograms, failedAttemptPrograms);
         };
 
-        let build: { exitCode: number; output: string } | undefined;
+        let build: { exitCode: number; output: string; blockhashRefreshed?: boolean } | undefined;
         if (params.buildCommand !== undefined) {
           if (isDirectSubmitShellCommand(params.buildCommand)) {
             const reply = {
@@ -1118,19 +1152,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             return respond(reply, true);
           }
           if (!execute.run) throw new Error('buildCommand requires a sandbox command runner');
-          let buildRun: SandboxResult;
-          try {
-            buildRun = await execute.run(params.buildCommand, signal);
-          } catch (error) {
-            buildRun = {
-              exitCode: 1,
-              stdout: '',
-              stderr: (error as Error).message,
-              truncated: false,
-              timedOut: false,
-              cancelled: false,
-            };
-          }
+          const buildRun = await executeSharedBuild(params.buildCommand, signal);
           const output = combinedOutput(buildRun);
           if (buildRun.exitCode !== 0 || buildRun.timedOut || buildRun.cancelled) {
             const status = buildRun.timedOut
@@ -1228,6 +1250,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               },
               isError: true,
             };
+          const transactionBytes = Buffer.from(transaction, 'base64').length;
+          const unusedTransactionBytes = Math.max(0, 1232 - transactionBytes);
           const submissionExtraction = extractTransactionPairs(transaction);
           currentAttemptProgram = dominantProgramInExtraction(submissionExtraction) ?? source.family;
           if (inFlightTransactions.has(transaction) || completedTransactions.has(transaction)) {
@@ -1444,13 +1468,21 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               reply: {
                 executed: true,
                 family: source.family,
+                transactionBytes,
+                unusedTransactionBytes,
                 ok: measured.ok,
                 signature: measured.signature ?? null,
                 error: measured.error ?? null,
                 logs: retainedLogs,
                 ...(logsOmitted > 0 ? { logsOmitted } : {}),
-                newPairs: rawNewPairs,
-                newListedPairs,
+                newPairs: rawNewPairs.slice(0, 8),
+                ...(rawNewPairs.length > 8
+                  ? { newPairCount: rawNewPairs.length, newPairsOmitted: rawNewPairs.length - 8 }
+                  : {}),
+                newListedPairs: newListedPairs.slice(0, 8),
+                ...(newListedPairs.length > 8
+                  ? { newListedPairCount: newListedPairs.length, newListedPairsOmitted: newListedPairs.length - 8 }
+                  : {}),
                 ...(submissionExtraction?.emptyDataInstructions?.length
                   ? {
                       unscoredInstructions: submissionExtraction.emptyDataInstructions.map((empty) => ({
@@ -1477,7 +1509,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const wallExhausted = wallSecondsLeft !== undefined && wallSecondsLeft <= 0;
           const submissionCapExhausted =
             typeof scoreboard.submissionsLeft === 'number' && scoreboard.submissionsLeft <= 0;
-          const processed = wallExhausted
+          let processed = wallExhausted
             ? {
                 reply: {
                   executed: false,
@@ -1502,6 +1534,26 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                   isError: true,
                 }
               : await processOne(source);
+          if (
+            !wallExhausted &&
+            !submissionCapExhausted &&
+            processed.reply.executed !== true &&
+            params.buildCommand !== undefined &&
+            execute.run &&
+            /blockhashnotfound/i.test(String(processed.reply.error ?? ''))
+          ) {
+            const refreshRun = await executeSharedBuild(params.buildCommand, signal);
+            if (refreshRun.exitCode === 0 && !refreshRun.timedOut && !refreshRun.cancelled) {
+              build = {
+                exitCode: refreshRun.exitCode,
+                output: tailOutput(combinedOutput(refreshRun), 600),
+                blockhashRefreshed: true,
+              };
+              scoreboard.attemptedTransactions = Math.max(0, scoreboard.attemptedTransactions - 1);
+              scoreboard.simulationFailures = Math.max(0, scoreboard.simulationFailures - 1);
+              processed = await processOne(source);
+            }
+          }
           noteMeasuredAttempt(
             wallExhausted || submissionCapExhausted ? source.family : (currentAttemptProgram ?? source.family),
             processed.reply,
@@ -1544,7 +1596,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Start it once early; it returns while scanning in the background so uncapped exploration can continue, then call it once more to collect and submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, emit pre-packed transaction files plus a rebuild command, and keep overflow candidates in a reusable filler helper. Start it once early; it returns while scanning in the background so uncapped exploration can continue, then call it once more to collect and submit its emitted files through separate parallel measured_submit_tx calls with the returned buildCommand and transactionFiles.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
@@ -1601,6 +1653,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             candidatePairs: number;
             transactions: Array<{ transactionFile: string; expectedNewPairs: number; size: number }>;
             buildCommand: string;
+            fillerHelper?: string;
+            fillerPairs?: number;
             submitShape: Record<string, unknown>;
           };
           const transactionFiles = result.transactions.map((transaction) => transaction.transactionFile);
@@ -1616,7 +1670,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through parallel ${MEASURED_SUBMIT_TOOL} calls or contiguous batches before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(compactResult, null, 2)}`,
+                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through separate parallel ${MEASURED_SUBMIT_TOOL} calls, one file per call, before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count) inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes; never spend a whole submission on filler alone.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,

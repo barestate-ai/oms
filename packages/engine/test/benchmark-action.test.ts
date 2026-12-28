@@ -175,7 +175,7 @@ test('the benchmark scoreboard reports coverage and execution facts without allo
   assert.match(text, /submit calls: 2\/4 executed/);
   assert.match(text, /transaction entries: 3\/5 executed/);
   assert.match(text, /instructions per executed transaction: 4\.0/);
-  assert.match(text, /spl token 2\/1 new listed pairs\/executed submission, 1 programs, 1 ok/);
+  assert.match(text, /spl token 2\/1 new pairs\/executed submission, 1 programs, 1 ok/);
   assert.match(
     text,
     /TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: listed instructions scored 2 of 28 by first-byte group \(bytes 3,7\); missing listed first bytes 0,1,2,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21 \(\+6 more\); unlisted first bytes none; proven non-scoring first bytes 1/,
@@ -589,7 +589,7 @@ test('benchmark sessions register measured_submit_tx and it returns exact submit
   assert.match(statusLines[0]!, /^untried: /);
   assert.match(statusLines[1]!, /^score: headline 1 strict /);
   assert.match(text, /coverage:/);
-  assert.match(text, /governance 1\/1 new listed pairs\/executed submission/);
+  assert.match(text, /governance 1\/1 new pairs\/executed submission/);
   assert.equal(progress.actionsUsed, 1);
   assert.equal(progress.submissionsLeft, 49);
   assert.equal(progress.secondsLeft, 1700);
@@ -1004,6 +1004,98 @@ test('measured_submit_tx compacts cumulative score pairs and execution logs in m
     assert.deepEqual(entry.logs, []);
     assert.equal(entry.logsOmitted, 40);
   }
+});
+
+test('measured_submit_tx caps large new-pair feedback while preserving exact counts', async () => {
+  const gained = Array.from({ length: 10 }, (_, index) => `${SYSTEM_PROGRAM}:${index}`);
+  const tool = await directMeasuredTool({
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, gained))),
+  });
+  const result = await tool.execute('compact-pairs', { transaction: 'AA==', family: 'system' });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.newPairs.length, 8);
+  assert.equal(reply.newPairCount, 10);
+  assert.equal(reply.newPairsOmitted, 2);
+  assert.equal(reply.transactionBytes, 1);
+  assert.equal(reply.unusedTransactionBytes, 1231);
+});
+
+test('benchmark scoreboard caps per-program coverage detail', () => {
+  const board = createBenchmarkScoreboard();
+  for (let index = 0; index < 13; index += 1)
+    recordMeasuredSubmission(board, 'surface', { ok: true, newPairs: [`UnknownSurface${index}:1`] });
+  const coverage = benchmarkScoreboardText(board)
+    .split('\n')
+    .find((line) => line.startsWith('coverage:'))!;
+  assert.match(coverage, /\+1 additional touched programs omitted/);
+});
+
+test('measured_submit_tx refreshes blockhash-built files after BlockhashNotFound', async () => {
+  const files: Record<string, string> = { 'built/tx.b64': 'AA==' };
+  const buildCommands: string[] = [];
+  const submitted: string[] = [];
+  const tool = await directMeasuredTool({
+    files,
+    simulate: async (transaction) =>
+      transaction === 'AA=='
+        ? sandboxResult(JSON.stringify({ err: 'BlockhashNotFound', logs: [], unitsConsumed: 1 }))
+        : simulationOk(),
+    submit: async (transaction) => {
+      submitted.push(transaction);
+      return sandboxResult(JSON.stringify(submitResult(1, 49, 1700, [])));
+    },
+    run: async (command) => {
+      if (command === 'node build.mjs') {
+        buildCommands.push(command);
+        if (buildCommands.length === 2) files['built/tx.b64'] = 'AQ==';
+      }
+      return sandboxResult('');
+    },
+  });
+  const result = await tool.execute('refresh', {
+    buildCommand: 'node build.mjs',
+    transactionFile: 'built/tx.b64',
+    family: 'system',
+  });
+  const reply = replyJson(result.content[0].text);
+  assert.equal(reply.executed, true);
+  assert.deepEqual(submitted, ['AQ==']);
+  assert.equal(buildCommands.length, 2);
+  assert.equal(reply.build.blockhashRefreshed, true);
+});
+
+test('parallel measured_submit_tx calls share one in-flight identical buildCommand', async () => {
+  const files: Record<string, string> = { 'built/one.b64': 'AA==', 'built/two.b64': 'AQ==' };
+  const buildCommands: string[] = [];
+  let releaseBuild!: () => void;
+  const buildGate = new Promise<void>((resolve) => {
+    releaseBuild = resolve;
+  });
+  const tool = await directMeasuredTool({
+    files,
+    simulate: simulationOk,
+    submit: async () => sandboxResult(JSON.stringify(submitResult(1, 49, 1700, []))),
+    run: async (command) => {
+      if (command === 'node build.mjs') {
+        buildCommands.push(command);
+        await buildGate;
+      }
+      return sandboxResult('');
+    },
+  });
+  const pending = Promise.all([
+    tool.execute('one', { buildCommand: 'node build.mjs', transactionFile: 'built/one.b64', family: 'system' }),
+    tool.execute('two', { buildCommand: 'node build.mjs', transactionFile: 'built/two.b64', family: 'system' }),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseBuild();
+  const results = await pending;
+  assert.equal(buildCommands.length, 1);
+  assert.deepEqual(
+    results.map((result) => replyJson(result.content[0].text).executed),
+    [true, true],
+  );
 });
 
 test('measured_submit_tx batch returns a non-consuming result for a bad path and still submits later entries', async () => {
@@ -1835,7 +1927,7 @@ test('measured_submit_tx accepts count-byte work beside a new listed instruction
   assert.equal(reply.expectation.actualRawNewPairs, 2);
   assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 1);
   assert.match(result.content[0].text, /score: headline 2 strict 2; listed instruction pairs 2/);
-  assert.match(result.content[0].text, /system 2\/1 new listed pairs\/executed submission/);
+  assert.match(result.content[0].text, /system 2\/1 new pairs\/executed submission/);
 });
 
 test('measured_submit_tx allows an unreferenced deployment program instead of treating it as proven filler', async () => {
@@ -1960,7 +2052,7 @@ test('family accounting canonicalizes to the dominant reference program and fall
   assert.deepEqual([...board.families.keys()], ['spl token']);
   assert.equal(board.families.get('spl token')?.submissions, 2);
   assert.equal(board.families.get('spl token')?.gained, 4);
-  assert.match(benchmarkScoreboardText(board), /spl token 4\/2 new listed pairs\/executed submission/);
+  assert.match(benchmarkScoreboardText(board), /spl token 4\/2 new pairs\/executed submission/);
   recordMeasuredSubmission(board, 'legacy-misc', { ok: true, newPairs: [`${splToken}:250`] });
   assert.deepEqual([...board.families.keys()], ['spl token', 'legacy-misc']);
 });

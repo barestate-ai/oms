@@ -7,9 +7,9 @@ import bs58 from 'bs58';
 const options = JSON.parse(Buffer.from(process.env.SURFACE_SCAN_OPTIONS_B64 || 'e30=', 'base64').toString('utf8'));
 const outputDir = options.outputDir || 'surface-scan';
 const maxClusters = 300;
-const maxTransactions = 30;
+const maxTransactions = 16;
 const minPairs = 20;
-const scanSeconds = 150;
+const scanSeconds = 210;
 const concurrency = 12;
 const instructionConcurrency = 4;
 const maxCandidatesPerCluster = 6;
@@ -489,6 +489,46 @@ while (plans.length < maxTransactions && remaining.length) {
     if (used.has(remaining[index].programId)) remaining.splice(index, 1);
 }
 
+const fillerInstructions = remaining.flatMap((unit) =>
+  unit.candidates.map((candidate) => serializePlanInstruction(unit.programId, candidate)),
+);
+if (fillerInstructions.length) {
+  fs.writeFileSync(
+    path.join(outputDir, 'filler.json'),
+    JSON.stringify({ expectedNewPairs: fillerInstructions.length, instructions: fillerInstructions }, null, 2),
+  );
+  fs.writeFileSync(path.join(outputDir, 'filler-state.json'), JSON.stringify({ next: 0 }, null, 2));
+  fs.writeFileSync(
+    path.join(outputDir, 'filler.mjs'),
+    `import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as W from '@solana/web3.js';
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const CLOCK = W.SYSVAR_CLOCK_PUBKEY;
+const keySpec = (kind) => (kind === 3 ? [{ pubkey: CLOCK, isWritable: false, isSigner: false }] : []);
+const readJson = (name, fallback) => {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return fallback; }
+};
+export function fillerRemaining() {
+  const all = readJson('filler.json', { instructions: [] }).instructions;
+  return all.length - readJson('filler-state.json', { next: 0 }).next;
+}
+export function nextFillerInstructions(count = 8) {
+  const all = readJson('filler.json', { instructions: [] }).instructions;
+  const state = readJson('filler-state.json', { next: 0 });
+  const selected = all.slice(state.next, state.next + count);
+  fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify({ next: state.next + selected.length }));
+  return selected.map((item) => new W.TransactionInstruction({
+    programId: new W.PublicKey(item.programId),
+    keys: keySpec(item.keyKind),
+    data: Buffer.from(item.dataHex, 'hex'),
+  }));
+}
+`,
+  );
+}
+
 fs.writeFileSync(
   path.join(outputDir, 'scan.json'),
   JSON.stringify(
@@ -502,6 +542,7 @@ fs.writeFileSync(
       candidatePrograms: validatedUnits.length,
       candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
       plans,
+      fillerPairs: fillerInstructions.length,
     },
     null,
     2,
@@ -517,6 +558,9 @@ const result = {
   usableClusters: scanRows.length,
   candidatePrograms: validatedUnits.length,
   candidatePairs: validatedUnits.reduce((total, unit) => total + unit.pairs, 0),
+  fillerFile: fillerInstructions.length ? `${outputDir}/filler.json` : undefined,
+  fillerHelper: fillerInstructions.length ? `${outputDir}/filler.mjs` : undefined,
+  fillerPairs: fillerInstructions.length,
   transactions: plans.map((plan) => ({
     transactionFile: `${outputDir}/plan-${plan.index}.b64`,
     expectedNewPairs: plan.expectedNewPairs,
