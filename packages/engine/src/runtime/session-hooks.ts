@@ -279,7 +279,7 @@ export function createSessionHooks(
           },
         });
       if (options.cappedWorkRules === 'benchmark') {
-        const scanHelper = tools.sandboxTools.helperTools?.({ label: 'program surface scan', readOnly: false });
+        const scanHelper = tools.sandboxTools?.helperTools?.({ label: 'program surface scan', readOnly: false });
         createMeasuredSubmitExtension(
           {
             submit: (transaction, signal) => tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),

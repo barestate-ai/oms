@@ -155,17 +155,16 @@ test('benchmark capped-work rules use file-based measured actions without clock 
   assert.match(text, /write each signed base64 transaction to its own file/);
   assert.match(
     text,
-    /put the builder run in buildCommand and the files it writes in transactionFiles in dependency order/,
+    /put the builder run in buildCommand and the files it writes in transactionFiles/,
   );
-  assert.match(text, /one call builds and submits; a failing build submits nothing/);
+  assert.match(text, /each call builds and submits; a failing build submits nothing/);
   assert.match(text, /Each tool call costs a model round trip: combine related lookups/);
   assert.match(text, /chain a program's lifecycle by creating and initializing fresh accounts/);
   assert.match(text, /Prefer one big transaction of many new instructions over several small ones/);
   assert.match(text, /rewriting a one-off builder per transaction/);
   assert.match(text, /never retype base64 or invoke \.\/submit-tx directly/);
   assert.match(text, /ask program_reference for instruction "recipes"/);
-  assert.match(text, /run every listed builder unchanged through measured_submit_tx/);
-  assert.match(text, /query each program family\'s own recipes/);
+  assert.match(text, /run other recipes unchanged only when their expected new pairs per submission fits your budget/);
   assert.match(text, /before hard tails/);
   assert.match(text, /a touched high-count program's missing base instructions/);
   assert.doesNotMatch(text, /the simple first instructions of every untouched program/);
@@ -182,7 +181,7 @@ test('benchmark capped-work rules use file-based measured actions without clock 
     text,
     /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends/,
   );
-  assert.match(text, /record it in the ledger/);
+  assert.match(text, /revise the ledger after measured results/);
   assert.doesNotMatch(text, /Pace only against the clock/);
   assert.doesNotMatch(text, /slow only the submission cadence/);
   assert.doesNotMatch(text, /Never hold back a verified action/);

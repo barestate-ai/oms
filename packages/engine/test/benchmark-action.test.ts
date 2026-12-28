@@ -2354,8 +2354,9 @@ SURFACE_SCAN_RESULT ${JSON.stringify(scanResult)}
   assert.equal(result.isError, false);
   assert.match(result.content[0].text, /scan-out\/plan-0\.b64/);
   assert.match(result.content[0].text, /node scan-out\/build\.mjs/);
-  assert.match(result.content[0].text, /submitCalls/);
-  assert.match(result.content[0].text, /transactionFile singular, not a transactionFiles batch/);
+  assert.match(result.content[0].text, /submitCall/);
+  assert.match(result.content[0].text, /copying submitCall exactly/);
+  assert.match(result.content[0].text, /transactionFiles batch submits/);
   assert.equal(commands.length, 1);
   const encoded = /SURFACE_SCAN_OPTIONS_B64='([^']+)'/.exec(commands[0]!)?.[1];
   assert.ok(encoded);

@@ -1650,7 +1650,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, emit pre-packed transaction files plus a rebuild command, and keep overflow candidates in a reusable filler helper. Start it once early; it returns while scanning in the background so uncapped exploration can continue, then call it once more to collect and submit its emitted files through separate parallel measured_submit_tx calls with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, emit pre-packed transaction files plus a rebuild command, and keep overflow candidates in a reusable filler helper. Start it once early; it returns while scanning in the background so uncapped exploration can continue, then call it once more to collect and submit its emitted files through the returned measured_submit_tx submitCall.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
@@ -1714,7 +1714,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               content: [
                 {
                   type: 'text' as const,
-                  text: `program surface scan failed${marker ? '' : ' before returning a result'}; call ${PROGRAM_SURFACE_SCAN_TOOL} once more to retry it while continuing uncapped work\n${tailOutput(output, 8000)}`,
+                  text: `program surface scan failed${marker ? '' : ' before returning a result'}${retryText}\n${tailOutput(output, 8000)}`,
                 },
               ],
               details: undefined,
@@ -1737,17 +1737,13 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const compactResult = {
             ...publicScanResult,
             transactionFileCount: transactionFiles.length,
-            submitCalls: transactionFiles.map((transactionFile) => ({
-              family: 'program-surface',
-              buildCommand: result.buildCommand,
-              transactionFile,
-            })),
+            submitCall: result.submitShape,
           };
           surfaceScanReply = {
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Immediately submit all ${transactionFiles.length} transactionFiles before any other tool call, exploration, or measured transaction. Use separate parallel ${MEASURED_SUBMIT_TOOL} calls in one turn, copying each submitCalls entry exactly: one file per call with transactionFile singular, not a transactionFiles batch. The shared buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. After every scan file is submitted, keep working high-yield sibling-deployment and recipe lanes.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes. Prefer filler as packing inside higher-yield lanes; use a filler-only submission only when remaining filler cannot fit those lanes and measured budget would otherwise expire unused.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
+                text: `Program surface scan complete. Before any other tool call, exploration, or measured transaction, make exactly one ${MEASURED_SUBMIT_TOOL} call copying submitCall exactly; its transactionFiles batch submits all ${transactionFiles.length} emitted files in order. The shared buildCommand rebuilds them with fresh blockhashes immediately before submission. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. After every scan file is submitted, keep working high-yield sibling-deployment and recipe lanes.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes. Prefer filler as packing inside higher-yield lanes; use a filler-only submission only when remaining filler cannot fit those lanes and measured budget would otherwise expire unused.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,
