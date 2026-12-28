@@ -421,7 +421,8 @@ test('the benchmark capped prompt says the completion test never justifies a fil
     BENCH_CAPPED_WORK,
     /When the bundled reference lists a numbered form, encode its discriminator byte even if a legacy SDK helper emits empty legacy data; empty data is not a scoreable pair/,
   );
-  assert.match(BENCH_CAPPED_WORK, /Never spend a submission on filler alone/);
+  assert.match(BENCH_CAPPED_WORK, /Never spend early submissions on filler alone/);
+  assert.match(BENCH_CAPPED_WORK, /repeatedPairs and previouslyKnownPairs/);
   assert.match(
     BENCH_CAPPED_WORK,
     /a transaction that adds no new pair is wasted; keep building for uncovered pairs until the clock ends; never idle or sleep to reach the clock/,

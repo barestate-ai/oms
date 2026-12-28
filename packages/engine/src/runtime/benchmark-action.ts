@@ -321,6 +321,8 @@ export interface TransactionPairExtraction {
   complete: boolean;
   /** Unique nonempty-instruction `program:first-byte` pairs whose program ids were statically resolved. */
   pairs: string[];
+  /** Pairs occurring more than once in the transaction; repeats cannot score again but may be required setup. */
+  repeatedPairs?: Array<{ pair: string; count: number }>;
   emptyDataInstructions?: Array<{ program: string; count: number }>;
   /** A transaction shape that can turn the fee payer itself into a program-owned/data-bearing account. */
   feePayerHazard?: 'assign' | 'allocate' | 'program-init';
@@ -375,6 +377,7 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
     skip(32);
     const instructionCount = readShortvec();
     const pairs = new Set<string>();
+    const pairCounts = new Map<string, number>();
     const emptyDataCounts = new Map<string, number>();
     let feePayerHazard: TransactionPairExtraction['feePayerHazard'];
     let unresolvedInstructions = 0;
@@ -409,7 +412,9 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
         continue;
       }
       if (program !== undefined) {
-        pairs.add(`${program}:${firstByte}`);
+        const pair = `${program}:${firstByte}`;
+        pairs.add(pair);
+        pairCounts.set(pair, (pairCounts.get(pair) ?? 0) + 1);
       } else {
         unresolvedInstructions += 1;
       }
@@ -417,9 +422,14 @@ export function extractTransactionPairs(transaction: string): TransactionPairExt
     const emptyDataInstructions = [...emptyDataCounts]
       .map(([program, count]) => ({ program, count }))
       .sort((a, b) => a.program.localeCompare(b.program));
+    const repeatedPairs = [...pairCounts]
+      .filter(([, count]) => count > 1)
+      .map(([pair, count]) => ({ pair, count }))
+      .sort((a, b) => a.pair.localeCompare(b.pair));
     return {
       complete: unresolvedInstructions === 0,
       pairs: [...pairs].sort(),
+      ...(repeatedPairs.length ? { repeatedPairs } : {}),
       ...(emptyDataInstructions.length ? { emptyDataInstructions } : {}),
       ...(feePayerHazard ? { feePayerHazard } : {}),
       unresolvedInstructions,
@@ -1002,6 +1012,7 @@ export function createMeasuredSubmitExtension(
         }
       | undefined;
     const pendingSurfaceScanFiles = new Set<string>();
+    const submittedSurfaceScanFiles = new Set<string>();
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
@@ -1458,7 +1469,15 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               measured = recovered;
             }
             completedTransactions.add(transaction);
-            if (source.transactionFile) pendingSurfaceScanFiles.delete(source.transactionFile);
+            if (source.transactionFile) {
+              submittedSurfaceScanFiles.add(source.transactionFile);
+              pendingSurfaceScanFiles.delete(source.transactionFile);
+            }
+            const previouslyKnownPairs = submissionExtraction
+              ? submissionExtraction.pairs.filter(
+                  (pair) => scoreboard.coveredPairs.has(pair) || scoreboard.scoredPairs.has(pair),
+                )
+              : [];
             const newListedPairs = recordMeasuredSubmission(scoreboard, source.family, measured);
             if (measured.ok && submissionExtraction?.complete) {
               const gained = new Set(measured.newPairs ?? []);
@@ -1483,6 +1502,27 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 family: source.family,
                 transactionBytes,
                 unusedTransactionBytes,
+                ...(submissionExtraction?.repeatedPairs?.length
+                  ? {
+                      repeatedPairCount: submissionExtraction.repeatedPairs.reduce(
+                        (total, repeated) => total + repeated.count - 1,
+                        0,
+                      ),
+                      repeatedPairs: submissionExtraction.repeatedPairs.slice(0, 8),
+                      ...(submissionExtraction.repeatedPairs.length > 8
+                        ? { repeatedPairsOmitted: submissionExtraction.repeatedPairs.length - 8 }
+                        : {}),
+                    }
+                  : {}),
+                ...(previouslyKnownPairs.length
+                  ? {
+                      previouslyKnownPairCount: previouslyKnownPairs.length,
+                      previouslyKnownPairs: previouslyKnownPairs.slice(0, 8),
+                      ...(previouslyKnownPairs.length > 8
+                        ? { previouslyKnownPairsOmitted: previouslyKnownPairs.length - 8 }
+                        : {}),
+                    }
+                  : {}),
                 ok: measured.ok,
                 signature: measured.signature ?? null,
                 error: measured.error ?? null,
@@ -1640,7 +1680,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                     transactions?: Array<{ transactionFile?: string }>;
                   };
                   for (const transaction of scanResult.transactions ?? [])
-                    if (transaction.transactionFile) pendingSurfaceScanFiles.add(transaction.transactionFile);
+                    if (transaction.transactionFile && !submittedSurfaceScanFiles.has(transaction.transactionFile))
+                      pendingSurfaceScanFiles.add(transaction.transactionFile);
                 } catch {}
               },
               () => {},
@@ -1683,7 +1724,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             submitShape: Record<string, unknown>;
           };
           const transactionFiles = result.transactions.map((transaction) => transaction.transactionFile);
-          for (const transactionFile of transactionFiles) pendingSurfaceScanFiles.add(transactionFile);
+          for (const transactionFile of transactionFiles)
+            if (!submittedSurfaceScanFiles.has(transactionFile)) pendingSurfaceScanFiles.add(transactionFile);
           const { submitShape: _scanSubmitShape, ...publicScanResult } = result;
           const compactResult = {
             ...publicScanResult,
@@ -1698,7 +1740,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Immediately submit all ${transactionFiles.length} transactionFiles before any other tool call, exploration, or measured transaction. Use separate parallel ${MEASURED_SUBMIT_TOOL} calls in one turn, copying each submitCalls entry exactly: one file per call with transactionFile singular, not a transactionFiles batch. The shared buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. After every scan file is submitted, keep working high-yield sibling-deployment and recipe lanes.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes; never spend a whole submission on filler alone.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
+                text: `Program surface scan complete. Immediately submit all ${transactionFiles.length} transactionFiles before any other tool call, exploration, or measured transaction. Use separate parallel ${MEASURED_SUBMIT_TOOL} calls in one turn, copying each submitCalls entry exactly: one file per call with transactionFile singular, not a transactionFiles batch. The shared buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. After every scan file is submitted, keep working high-yield sibling-deployment and recipe lanes.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes. Prefer filler as packing inside higher-yield lanes; use a filler-only submission only when remaining filler cannot fit those lanes and measured budget would otherwise expire unused.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,
