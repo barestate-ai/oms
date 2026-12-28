@@ -1704,17 +1704,16 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
           if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
-            surfaceScanReply = {
+            return {
               content: [
                 {
                   type: 'text' as const,
-                  text: `program surface scan failed${marker ? '' : ' before returning a result'}\n${tailOutput(output, 8000)}`,
+                  text: `program surface scan failed${marker ? '' : ' before returning a result'}; call ${PROGRAM_SURFACE_SCAN_TOOL} once more to retry it while continuing uncapped work\n${tailOutput(output, 8000)}`,
                 },
               ],
               details: undefined,
               isError: true,
             };
-            return surfaceScanReply;
           }
           const result = JSON.parse(marker[1]!) as {
             candidatePrograms: number;
