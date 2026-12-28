@@ -66,6 +66,7 @@ export interface BenchmarkScoreboard {
   noScoringPairBlocks: number;
   duplicateTransactions: number;
   coveredPairBlocks: number;
+  lowDensityBlocks: number;
   coveredPairs: Set<string>;
   scoredPairs: Set<string>;
   attemptedEmptyDataInstructions: Map<string, number>;
@@ -92,6 +93,7 @@ export const createBenchmarkScoreboard = (startedMs = Date.now()): BenchmarkScor
   noScoringPairBlocks: 0,
   duplicateTransactions: 0,
   coveredPairBlocks: 0,
+  lowDensityBlocks: 0,
   coveredPairs: new Set(),
   scoredPairs: new Set(),
   attemptedEmptyDataInstructions: new Map(),
@@ -1273,6 +1275,25 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               },
             };
           }
+          const potentialNewPairs = submissionExtraction?.complete
+            ? submissionExtraction.pairs.filter(
+                (pair) => !scoreboard.coveredPairs.has(pair) && !scoreboard.scoredPairs.has(pair),
+              ).length
+            : undefined;
+          if (potentialNewPairs !== undefined && potentialNewPairs < 20 && scoreboard.executedTransactions >= 2) {
+            scoreboard.lowDensityBlocks += 1;
+            return {
+              reply: {
+                executed: false,
+                reason: 'low-pair-density',
+                budgetConsumed: false,
+                potentialNewPairs,
+                instruction:
+                  'This transaction has fewer than 20 statically resolvable new pairs after the setup phase, so it was not simulated or submitted and consumed no measured budget. Combine it with independent instructions or sibling-deployment work into a denser transaction instead of spending a scarce measured slot. Transactions using unresolved lookup-table instructions are never blocked for this reason.',
+              },
+              isError: true,
+            };
+          }
           const unlistedOnly = unlistedOnlyTransaction(scoreboard, transaction, submissionExtraction);
           if (unlistedOnly) {
             if (unlistedOnly.reason === 'no-scoring-pairs') scoreboard.noScoringPairBlocks += 1;
@@ -1567,8 +1588,8 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const options = {
             outputDir,
             maxClusters: params.maxClusters ?? 300,
-            maxTransactions: params.maxTransactions ?? 24,
-            minPairsPerTransaction: params.minPairsPerTransaction ?? 18,
+            maxTransactions: params.maxTransactions ?? 30,
+            minPairsPerTransaction: params.minPairsPerTransaction ?? 20,
             scanSeconds: params.scanSeconds ?? 100,
             excludePrograms: [...touchedPrograms(scoreboard)],
           };

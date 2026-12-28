@@ -2300,6 +2300,39 @@ test('a System Assign or Allocate on the fee payer is flagged, other targets are
   assert.equal(extractTransactionPairs(payerAuthorityOnly)?.feePayerHazard, undefined);
 });
 
+test('measured_submit_tx blocks post-setup transactions below twenty statically resolvable new pairs', async () => {
+  const programA = encodeBase58Test(Buffer.alloc(32, 7));
+  const programB = encodeBase58Test(Buffer.alloc(32, 8));
+  const programC = encodeBase58Test(Buffer.alloc(32, 9));
+  const measured = submitResult(1, 48, 1700, [`${programA}:1`]);
+  const { tool, calls } = await measuredToolForTransaction(measured);
+  const first = syntheticLegacyTransaction([{ program: programA, data: [1] }]);
+  const second = syntheticLegacyTransaction([{ program: programB, data: [1] }]);
+  assert.equal(
+    replyJson((await tool.execute('setup-a', { transaction: first, family: 'setup' })).content[0].text).executed,
+    true,
+  );
+  assert.equal(
+    replyJson((await tool.execute('setup-b', { transaction: second, family: 'setup' })).content[0].text).executed,
+    true,
+  );
+
+  const sparse = syntheticLegacyTransaction([{ program: programC, data: [1] }]);
+  const sparseResult = await tool.execute('sparse', { transaction: sparse, family: 'probe' });
+  const sparseReply = replyJson(sparseResult.content[0].text);
+  assert.equal(sparseReply.executed, false);
+  assert.equal(sparseReply.reason, 'low-pair-density');
+  assert.equal(sparseReply.budgetConsumed, false);
+  assert.equal(sparseReply.potentialNewPairs, 1);
+
+  const dense = syntheticLegacyTransaction(
+    Array.from({ length: 20 }, (_, index) => ({ program: programC, data: [index + 1] })),
+  );
+  const denseResult = await tool.execute('dense', { transaction: dense, family: 'probe' });
+  assert.equal(replyJson(denseResult.content[0].text).executed, true);
+  assert.equal(calls.filter((call) => call.startsWith('./submit-tx')).length, 3);
+});
+
 test('measured_submit_tx terminates the agent turn when the measured submission budget reaches zero', async () => {
   const progress: BenchmarkProgressState = { submissionsLeft: 1, secondsLeft: 1800, budgetReadMs: Date.now() };
   let submitCalls = 0;

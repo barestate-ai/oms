@@ -7,8 +7,8 @@ import bs58 from 'bs58';
 const options = JSON.parse(Buffer.from(process.env.SURFACE_SCAN_OPTIONS_B64 || 'e30=', 'base64').toString('utf8'));
 const outputDir = options.outputDir || 'surface-scan';
 const maxClusters = Math.min(Math.max(options.maxClusters ?? 300, 1), 300);
-const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 24, 1), 30);
-const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 18, 1), 60);
+const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 30, 1), 30);
+const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 20, 1), 60);
 const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 100, 20), 120);
 const concurrency = 12;
 const targetSize = 1228;
@@ -143,7 +143,11 @@ async function simulateCandidate(programId, candidate, blockhash) {
 }
 
 function instructionCost(candidate) {
-  return 11 + (candidate.keyKind === 1 || candidate.keyKind === 3 ? 1 : candidate.keyKind === 2 ? 2 : 0);
+  return (
+    3 +
+    candidate.dataHex.length / 2 +
+    (candidate.keyKind === 1 || candidate.keyKind === 3 ? 1 : candidate.keyKind === 2 ? 2 : 0)
+  );
 }
 
 function unitCost(unit) {
@@ -320,6 +324,13 @@ await Promise.all(
             if (!/AccountNotEnoughKeys|3005|not enough account keys|missing required account/i.test(evidence)) break;
           }
           if (hit) {
+            for (let dataBytes = 7; dataBytes >= 1; dataBytes--) {
+              const shorter = { ...hit, dataHex: hit.dataHex.slice(0, dataBytes * 2) };
+              const shorterResult = await simulateCandidate(representative.id, shorter, blockhash);
+              rpcSimulations++;
+              if (shorterResult.err) break;
+              hit = shorter;
+            }
             seenFirstBytes.add(firstByte);
             ok.push(hit);
           }
