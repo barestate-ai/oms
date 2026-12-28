@@ -51,12 +51,7 @@ const curated = Object.values(MODEL_CATALOG);
 
 /** This route is implemented by OMS's subscription-only native Claude Code adapter. */
 export function isClaudeCodeModel(model: Model<Api>): boolean {
-  return (
-    model.provider === 'claude-code' &&
-    model.api === 'claude-code' &&
-    model.baseUrl === 'claude-code://local' &&
-    ['sonnet', 'opus', 'haiku'].includes(model.id)
-  );
+  return model.provider === 'claude-code' && model.api === 'claude-code' && model.baseUrl === 'claude-code://local';
 }
 
 function curatedSpec(model: Model<Api>): WorkerSpec | undefined {

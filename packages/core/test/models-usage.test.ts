@@ -83,12 +83,12 @@ test('native Claude Code reserves its full output capacity only for the installe
     cost: { input: 2, output: 6, cacheRead: 1, cacheWrite: 3 },
   };
   assert.deepEqual(modelReservationBound(native, 5), { tokens: 1_100, spendMicroUsd: 4_600 });
-  for (const alias of ['sonnet', 'opus', 'haiku']) assert.equal(isClaudeCodeModel({ ...native, id: alias }), true);
+  for (const alias of ['sonnet', 'opus', 'sonnet56', 'opus56', 'sonnet57', 'opus57', 'haiku', 'fable'])
+    assert.equal(isClaudeCodeModel({ ...native, id: alias }), true);
   for (const candidate of [
     { ...native, provider: 'custom' },
     { ...native, api: 'custom' },
     { ...native, baseUrl: 'https://example.test' },
-    { ...native, id: 'unrecognized' },
     { ...native, contextWindow: 99 },
   ])
     assert.equal(modelReservationBound(candidate, 5), null);
