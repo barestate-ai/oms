@@ -1593,7 +1593,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           };
           const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
           const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
-          const run = await execute.run!(command, signal, 300_000);
+          const run = await execute.run!(command, signal, 360_000);
           scoreboard.surfaceScanCompleted = true;
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
