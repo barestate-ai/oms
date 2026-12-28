@@ -2256,7 +2256,7 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   const options = JSON.parse(Buffer.from(encoded!, 'base64').toString('utf8'));
   assert.equal(options.outputDir, 'scan-out');
   assert.deepEqual(Object.keys(options).sort(), ['excludePrograms', 'outputDir']);
-  assert.equal(timeouts[0], 240_000);
+  assert.equal(timeouts[0], 300_000);
 });
 
 test('standard sessions do not register the benchmark measured-action wrapper', async () => {
