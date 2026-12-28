@@ -278,7 +278,8 @@ export function createSessionHooks(
             return { content: [{ type: 'text', text: JSON.stringify(state.value, null, 2) }], details: undefined };
           },
         });
-      if (options.cappedWorkRules === 'benchmark')
+      if (options.cappedWorkRules === 'benchmark') {
+        const scanHelper = tools.sandboxTools.helperTools?.({ label: 'program surface scan', readOnly: false });
         createMeasuredSubmitExtension(
           {
             submit: (transaction, signal) => tools.sandboxTools.execute(['./submit-tx', transaction], signal, 45_000),
@@ -290,9 +291,14 @@ export function createSessionHooks(
             run: (command, signal, timeoutMs) =>
               tools.sandboxTools.execute(['/bin/sh', '-c', command], signal, timeoutMs ?? 120_000),
             readFile: (path, signal) => tools.sandboxTools.execute(['cat', path], signal, 5_000),
+            scanRun: scanHelper
+              ? (command, signal, timeoutMs) =>
+                  scanHelper.execute(['/bin/sh', '-c', command], signal, timeoutMs ?? 360_000)
+              : undefined,
           },
           options.benchmarkProgress,
         )(pi);
+      }
     }
   };
   return {

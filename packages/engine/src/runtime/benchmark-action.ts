@@ -844,6 +844,8 @@ export interface MeasuredSubmitExecutors {
   /** Reads a workspace-relative transaction file inside the session sandbox. */
   readFile?: (path: string, signal?: AbortSignal) => Promise<SandboxResult>;
   run?: (command: string, signal?: AbortSignal, timeoutMs?: number) => Promise<SandboxResult>;
+  /** Optional independent lane for the long-lived surface scan so ordinary workspace commands can overlap it. */
+  scanRun?: (command: string, signal?: AbortSignal, timeoutMs?: number) => Promise<SandboxResult>;
 }
 
 function validateTransactionFilePath(path: string): void {
@@ -1670,7 +1672,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
             surfaceScanAbort = new AbortController();
             signal?.addEventListener('abort', () => surfaceScanAbort?.abort(), { once: true });
-            surfaceScanPromise = execute.run!(command, surfaceScanAbort.signal, 360_000);
+            surfaceScanPromise = (execute.scanRun ?? execute.run!)(command, surfaceScanAbort.signal, 360_000);
             surfaceScanPromise.then(
               (scanRun) => {
                 const scanMarker = scanRun.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);

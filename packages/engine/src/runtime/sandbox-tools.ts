@@ -185,7 +185,11 @@ export interface SandboxTools {
     readOnly: boolean;
     onWrite?: (path: string) => void;
     protectedPaths?: () => readonly string[];
-  }): { extension: ExtensionFactory; close(): void };
+  }): {
+    extension: ExtensionFactory;
+    execute(argv: string[], signal?: AbortSignal, timeoutMs?: number): Promise<SandboxResult>;
+    close(): void;
+  };
   /** Untrusted (id, offset, maxBytes); validated by the session log store. */
   readLog(...request: readonly unknown[]): LogPage;
   files: TaskFileAccess;
@@ -685,6 +689,7 @@ export function createSandboxTools(options: SandboxToolsOptions): SandboxTools {
           pi.registerTool(inLane(bash));
           if (options.outputMode === 'head-tail') pi.registerTool(inLane(readLog));
         },
+        execute: (argv, signal, timeoutMs) => laneStore.run(lane, () => execute(argv, signal, timeoutMs)),
         close: () => {
           helperLanes.delete(lane);
         },
