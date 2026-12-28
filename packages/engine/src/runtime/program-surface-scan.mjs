@@ -8,9 +8,11 @@ const options = JSON.parse(Buffer.from(process.env.SURFACE_SCAN_OPTIONS_B64 || '
 const outputDir = options.outputDir || 'surface-scan';
 const maxClusters = Math.min(Math.max(options.maxClusters ?? 300, 1), 300);
 const maxTransactions = Math.min(Math.max(options.maxTransactions ?? 30, 1), 30);
-const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 20, 1), 60);
-const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 100, 20), 120);
+const minPairs = Math.min(Math.max(options.minPairsPerTransaction ?? 20, 20), 60);
+const scanSeconds = Math.min(Math.max(options.scanSeconds ?? 120, 100), 120);
 const concurrency = 12;
+const instructionConcurrency = 4;
+const maxCandidatesPerCluster = 6;
 const targetSize = 1228;
 const excludePrograms = new Set(options.excludePrograms || []);
 let deadline;
@@ -97,7 +99,17 @@ function instructionNames(binaryText) {
     if (words.length) add(words.join(''));
     for (const cut of [1, 2, 3]) if (words.length > cut) add(words.slice(0, -cut).join(''));
   }
-  return [...names].slice(0, 45);
+  const priority = (name) => {
+    if (/^(get|has|is|can|read|view|quote|version|health)|version|capabilities|state|type/i.test(name)) return 0;
+    if (
+      /^(initialize|init|create|store|set|update|delete|close|transfer|accept|write|mint|burn|deposit|withdraw|swap|stake|unstake|vote|execute|approve|revoke)/i.test(
+        name,
+      )
+    )
+      return 2;
+    return 1;
+  };
+  return [...names].sort((a, b) => priority(a) - priority(b)).slice(0, 45);
 }
 
 async function compileTransaction(instructions, blockhash) {
@@ -212,7 +224,7 @@ console.log('rebuilt ' + plans.length + ' surface transaction files');
 `;
 
 console.error('surface scan: enumerating upgradeable deployments');
-const programRowsPromise = rpc(
+const programRows = await rpc(
   'getProgramAccounts',
   [
     LOADER,
@@ -224,7 +236,7 @@ const programRowsPromise = rpc(
   ],
   110_000,
 );
-const programDataRowsPromise = rpc(
+const programDataRows = await rpc(
   'getProgramAccounts',
   [
     LOADER,
@@ -236,7 +248,6 @@ const programDataRowsPromise = rpc(
   ],
   110_000,
 );
-const [programRows, programDataRows] = await Promise.all([programRowsPromise, programDataRowsPromise]);
 const programByData = new Map();
 for (const row of programRows) {
   try {
@@ -306,13 +317,12 @@ await Promise.all(
         if (!arbitrary.err) continue;
         const ok = [];
         const seenFirstBytes = new Set();
-        for (const name of names) {
-          if (Date.now() >= deadline) break;
+        const probeName = async (name) => {
           const data = anchorDiscriminator(name);
           const firstByte = data[0];
-          if (seenFirstBytes.has(firstByte)) continue;
           let hit;
           for (const keyKind of [0, 1, 2, 3]) {
+            if (Date.now() >= deadline) break;
             const candidate = { name, keyKind, dataHex: data.toString('hex'), firstByte };
             const result = await simulateCandidate(representative.id, candidate, blockhash);
             rpcSimulations++;
@@ -324,15 +334,26 @@ await Promise.all(
             if (!/AccountNotEnoughKeys|3005|not enough account keys|missing required account/i.test(evidence)) break;
           }
           if (hit) {
-            for (let dataBytes = 7; dataBytes >= 1; dataBytes--) {
-              const shorter = { ...hit, dataHex: hit.dataHex.slice(0, dataBytes * 2) };
-              const shorterResult = await simulateCandidate(representative.id, shorter, blockhash);
-              rpcSimulations++;
-              if (shorterResult.err) break;
-              hit = shorter;
-            }
-            seenFirstBytes.add(firstByte);
+            const shortest = { ...hit, dataHex: hit.dataHex.slice(0, 2) };
+            const shortestResult = await simulateCandidate(representative.id, shortest, blockhash);
+            rpcSimulations++;
+            if (!shortestResult.err) hit = shortest;
+          }
+          return hit;
+        };
+        for (
+          let nameIndex = 0;
+          nameIndex < names.length && ok.length < maxCandidatesPerCluster && Date.now() < deadline;
+          nameIndex += instructionConcurrency
+        ) {
+          const hits = await Promise.all(
+            names.slice(nameIndex, nameIndex + instructionConcurrency).map((name) => probeName(name)),
+          );
+          for (const hit of hits) {
+            if (!hit || seenFirstBytes.has(hit.firstByte)) continue;
+            seenFirstBytes.add(hit.firstByte);
             ok.push(hit);
+            if (ok.length >= maxCandidatesPerCluster) break;
           }
         }
         if (ok.length)
@@ -375,34 +396,53 @@ for (const row of scanRows) {
 units.sort((a, b) => a.cost / a.pairs - b.cost / b.pairs || a.programId.localeCompare(b.programId));
 
 // A representative can pass while a sibling deployment still rejects the same binary when
-// Anchor's hard-coded program id was not rewritten for that deployment. Compare the sibling's
-// binary at the representative's embedded-id offsets using small slices instead of spending one
-// slow cold-program simulation per member.
-async function declaredProgramIdMatches(unit) {
-  if (!unit.declaredIdOffsets.length) return true;
-  const expected = Buffer.from(new W.PublicKey(unit.programId).toBytes());
-  for (const offset of unit.declaredIdOffsets) {
-    try {
-      const response = await rpc(
-        'getAccountInfo',
-        [unit.programData, { encoding: 'base64', dataSlice: { offset, length: 32 } }],
-        8_000,
-      );
-      const bytes = response.value ? accountData(response.value) : Buffer.alloc(0);
-      if (bytes.length >= 32 && bytes.subarray(0, 32).equals(expected)) return true;
-    } catch {
-      // Try another embedded-id copy before rejecting the sibling.
-    }
-  }
-  return false;
-}
+// Anchor's hard-coded program id was not rewritten for that deployment. Compare siblings at
+// the representative's embedded-id offsets in batched small slices instead of one slow
+// cold-program simulation per member.
 const validatedUnits = [];
-const unitQueue = [...units];
+const unitsByCluster = new Map();
+for (const unit of units) {
+  if (!unitsByCluster.has(unit.clusterKey)) unitsByCluster.set(unit.clusterKey, []);
+  unitsByCluster.get(unit.clusterKey).push(unit);
+}
+const validateClusterUnits = async (clusterUnits) => {
+  const offsets = clusterUnits[0]?.declaredIdOffsets || [];
+  if (!offsets.length) return clusterUnits;
+  let pending = [...clusterUnits];
+  const matched = [];
+  for (const offset of offsets) {
+    const next = [];
+    for (let start = 0; start < pending.length; start += 50) {
+      const chunk = pending.slice(start, start + 50);
+      try {
+        const response = await rpc(
+          'getMultipleAccounts',
+          [chunk.map((unit) => unit.programData), { encoding: 'base64', dataSlice: { offset, length: 32 } }],
+          15_000,
+        );
+        for (let index = 0; index < chunk.length; index++) {
+          const unit = chunk[index];
+          const account = response.value?.[index];
+          const bytes = account ? accountData(account) : Buffer.alloc(0);
+          const expected = Buffer.from(new W.PublicKey(unit.programId).toBytes());
+          if (bytes.length >= 32 && bytes.subarray(0, 32).equals(expected)) matched.push(unit);
+          else next.push(unit);
+        }
+      } catch {
+        next.push(...chunk);
+      }
+    }
+    pending = next;
+    if (!pending.length) break;
+  }
+  return matched;
+};
+const clusterValidationQueue = [...unitsByCluster.values()];
 await Promise.all(
-  Array.from({ length: 16 }, async () => {
-    while (unitQueue.length) {
-      const unit = unitQueue.shift();
-      if (await declaredProgramIdMatches(unit)) validatedUnits.push(unit);
+  Array.from({ length: 6 }, async () => {
+    while (clusterValidationQueue.length) {
+      const clusterUnits = clusterValidationQueue.shift();
+      validatedUnits.push(...(await validateClusterUnits(clusterUnits)));
     }
   }),
 );
