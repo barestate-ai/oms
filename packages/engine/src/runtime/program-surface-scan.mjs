@@ -482,6 +482,7 @@ const result = {
   })),
   buildCommand: `node ${outputDir}/build.mjs`,
   submitShape: {
+    family: 'program-surface',
     buildCommand: `node ${outputDir}/build.mjs`,
     transactionFiles: plans.map((plan) => ({
       transactionFile: `${outputDir}/plan-${plan.index}.b64`,
