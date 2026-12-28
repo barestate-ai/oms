@@ -1530,35 +1530,61 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         return respond(reply, isError);
       },
     });
+    let surfaceScanPromise: Promise<SandboxResult> | undefined;
+    let surfaceScanAbort: AbortController | undefined;
+    let surfaceScanReply:
+      | {
+          content: Array<{ type: 'text'; text: string }>;
+          details: undefined;
+          isError: boolean;
+        }
+      | undefined;
     if (execute.run)
       pi.registerTool({
         name: PROGRAM_SURFACE_SCAN_TOOL,
         label: 'Program surface scan',
         description:
-          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Run it once early for broad coverage while uncapped exploration continues, then submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
+          'Benchmark-only chain introspection: enumerate sibling deployments of executable programs, extract their instruction names from deployed binaries, simulate no-account or sysvar-only instruction candidates, reject arbitrary-data fallbacks, and emit pre-packed transaction files plus a rebuild command. Start it once early; it returns while scanning in the background so uncapped exploration can continue, then call it once more to collect and submit only its emitted files through measured_submit_tx with the returned buildCommand and transactionFiles.',
         parameters: Type.Object({
           outputDir: Type.Optional(
             Type.String({ description: 'Workspace-relative output directory; defaults to surface-scan' }),
           ),
         }),
         async execute(_id, params, signal) {
-          const outputDir = params.outputDir ?? 'surface-scan';
-          try {
-            validateTransactionFilePath(outputDir);
-          } catch (error) {
-            throw new Error(`invalid outputDir: ${(error as Error).message}`);
+          if (surfaceScanReply) return surfaceScanReply;
+          if (!surfaceScanPromise) {
+            const outputDir = params.outputDir ?? 'surface-scan';
+            try {
+              validateTransactionFilePath(outputDir);
+            } catch (error) {
+              throw new Error(`invalid outputDir: ${(error as Error).message}`);
+            }
+            const options = {
+              outputDir,
+              excludePrograms: [...touchedPrograms(scoreboard)],
+            };
+            const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
+            const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
+            surfaceScanAbort = new AbortController();
+            signal?.addEventListener('abort', () => surfaceScanAbort?.abort(), { once: true });
+            surfaceScanPromise = execute.run!(command, surfaceScanAbort.signal, 360_000);
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `Program surface scan started and is running in the background. Do not call it again immediately: continue uncapped setup, inventory, simulation and recipe exploration now. After that exploration has produced ready work, call ${PROGRAM_SURFACE_SCAN_TOOL} once more to collect its emitted transaction files, then submit every file before other measured work.`,
+                },
+              ],
+              details: undefined,
+              isError: false,
+            };
           }
-          const options = {
-            outputDir,
-            excludePrograms: [...touchedPrograms(scoreboard)],
-          };
-          const encodedOptions = Buffer.from(JSON.stringify(options)).toString('base64');
-          const command = `SURFACE_SCAN_OPTIONS_B64=${shellQuote(encodedOptions)} node --input-type=module -e ${shellQuote(PROGRAM_SURFACE_SCAN_SCRIPT)}`;
-          const run = await execute.run!(command, signal, 360_000);
+          const run = await surfaceScanPromise;
+          surfaceScanPromise = undefined;
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
           if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
-            return {
+            surfaceScanReply = {
               content: [
                 {
                   type: 'text' as const,
@@ -1568,6 +1594,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               details: undefined,
               isError: true,
             };
+            return surfaceScanReply;
           }
           const result = JSON.parse(marker[1]!) as {
             candidatePrograms: number;
@@ -1585,18 +1612,17 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               transactionFiles,
             },
           };
-          return {
+          surfaceScanReply = {
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through parallel ${MEASURED_SUBMIT_TOOL} calls or contiguous batches before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.
-
-${JSON.stringify(compactResult, null, 2)}`,
+                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through parallel ${MEASURED_SUBMIT_TOOL} calls or contiguous batches before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.\n\n${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,
             isError: result.transactions.length === 0,
           };
+          return surfaceScanReply;
         },
       });
   };

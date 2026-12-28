@@ -222,9 +222,10 @@ export const BENCH_CAPPED_WORK = lines(
     'guessed useful work per action and an action budget for each, and revise the ledger after measured results. For repeatable',
     'programs, enumerate every independent deployment first and budget actions per deployment instead of rediscovering them one',
     'at a time.',
-    'When program_surface_scan is available, start it once in your first turn and, while it runs, use parallel uncapped calls',
-    'for shared setup and recipe exploration instead of idling. As soon as it returns, submit every emitted file through',
-    'measured_submit_tx before other measured work; keep it as the broad sibling-deployment lane.',
+    'When program_surface_scan is available, start it once in your first turn; its start reply returns immediately. While it',
+    'runs, use uncapped setup, inventory, simulation and recipe calls instead of idling. When ready work exists or enough scan',
+    'time has elapsed, call it once more to collect its result, then submit every emitted file through measured_submit_tx before',
+    'other measured work; keep it as the broad sibling-deployment lane.',
   ),
   words(
     '2. Explore with uncapped simulation before spending actions. Each tool call costs a model round trip: combine related',

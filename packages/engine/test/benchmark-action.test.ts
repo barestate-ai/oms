@@ -2213,19 +2213,23 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
       transactionFiles: [{ transactionFile: 'scan-out/plan-0.b64', family: 'program-surface', expectedNewPairs: 4 }],
     },
   };
+  let finishRun!: (result: {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+    cancelled: boolean;
+    truncated: boolean;
+  }) => void;
+  const runResult = new Promise<Parameters<typeof finishRun>[0]>((resolve) => {
+    finishRun = resolve;
+  });
   const extension = createMeasuredSubmitExtension({
     submit: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false, truncated: false }),
     run: async (command, _signal, timeoutMs) => {
       commands.push(command);
       timeouts.push(timeoutMs);
-      return {
-        exitCode: 0,
-        stdout: `progress\nSURFACE_SCAN_RESULT ${JSON.stringify(scanResult)}\n`,
-        stderr: '',
-        timedOut: false,
-        cancelled: false,
-        truncated: false,
-      };
+      return runResult;
     },
   });
   const registered = new Map<string, any>();
@@ -2239,7 +2243,21 @@ test('program_surface_scan returns measured-submit-ready packed transaction file
   } as unknown as ExtensionAPI);
   const tool = registered.get(PROGRAM_SURFACE_SCAN_TOOL);
   assert.ok(tool);
-  const result = await tool.execute('scan', { outputDir: 'scan-out' });
+  const started = await tool.execute('scan', { outputDir: 'scan-out' });
+  assert.equal(started.isError, false);
+  assert.match(started.content[0].text, /running in the background/);
+  assert.equal(commands.length, 1);
+  finishRun({
+    exitCode: 0,
+    stdout: `progress
+SURFACE_SCAN_RESULT ${JSON.stringify(scanResult)}
+`,
+    stderr: '',
+    timedOut: false,
+    cancelled: false,
+    truncated: false,
+  });
+  const result = await tool.execute('scan-collect', { outputDir: 'scan-out' });
   assert.equal(result.isError, false);
   assert.match(result.content[0].text, /scan-out\/plan-0\.b64/);
   assert.match(result.content[0].text, /node scan-out\/build\.mjs/);
