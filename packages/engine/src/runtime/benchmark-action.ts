@@ -990,6 +990,16 @@ export function createMeasuredSubmitExtension(
     return installedClientDiscovery;
   };
   return (pi) => {
+    let surfaceScanPromise: Promise<SandboxResult> | undefined;
+    let surfaceScanAbort: AbortController | undefined;
+    let surfaceScanReply:
+      | {
+          content: Array<{ type: 'text'; text: string }>;
+          details: undefined;
+          isError: boolean;
+        }
+      | undefined;
+    const pendingSurfaceScanFiles = new Set<string>();
     pi.registerTool({
       name: MEASURED_SUBMIT_TOOL,
       label: 'Measured transaction submit',
@@ -1446,6 +1456,7 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
               measured = recovered;
             }
             completedTransactions.add(transaction);
+            if (source.transactionFile) pendingSurfaceScanFiles.delete(source.transactionFile);
             const newListedPairs = recordMeasuredSubmission(scoreboard, source.family, measured);
             if (measured.ok && submissionExtraction?.complete) {
               const gained = new Set(measured.newPairs ?? []);
@@ -1494,6 +1505,13 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
                 score: compactMeasuredScore(measured.score),
                 submissionsLeft: measured.submissionsLeft,
                 secondsLeft: measured.secondsLeft,
+                ...(pendingSurfaceScanFiles.size
+                  ? {
+                      surfaceScanFilesRemaining: pendingSurfaceScanFiles.size,
+                      instruction:
+                        'Prebuilt surface-scan transaction files remain unsubmitted; submit all of them before additional measured lanes.',
+                    }
+                  : {}),
                 ...(expectation ? { expectation } : {}),
               },
             };
@@ -1582,15 +1600,6 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
         return respond(reply, isError);
       },
     });
-    let surfaceScanPromise: Promise<SandboxResult> | undefined;
-    let surfaceScanAbort: AbortController | undefined;
-    let surfaceScanReply:
-      | {
-          content: Array<{ type: 'text'; text: string }>;
-          details: undefined;
-          isError: boolean;
-        }
-      | undefined;
     if (execute.run)
       pi.registerTool({
         name: PROGRAM_SURFACE_SCAN_TOOL,
@@ -1620,11 +1629,25 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             surfaceScanAbort = new AbortController();
             signal?.addEventListener('abort', () => surfaceScanAbort?.abort(), { once: true });
             surfaceScanPromise = execute.run!(command, surfaceScanAbort.signal, 360_000);
+            surfaceScanPromise.then(
+              (scanRun) => {
+                const scanMarker = scanRun.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
+                if (scanRun.exitCode !== 0 || scanRun.timedOut || scanRun.cancelled || !scanMarker) return;
+                try {
+                  const scanResult = JSON.parse(scanMarker[1]!) as {
+                    transactions?: Array<{ transactionFile?: string }>;
+                  };
+                  for (const transaction of scanResult.transactions ?? [])
+                    if (transaction.transactionFile) pendingSurfaceScanFiles.add(transaction.transactionFile);
+                } catch {}
+              },
+              () => {},
+            );
             return {
               content: [
                 {
                   type: 'text' as const,
-                  text: `Program surface scan started and is running in the background. Do not call it again immediately: continue uncapped setup, inventory, simulation and recipe exploration now. After that exploration has produced ready work, call ${PROGRAM_SURFACE_SCAN_TOOL} once more to collect its emitted transaction files, then submit every file before other measured work.`,
+                  text: `Program surface scan started and is running in the background. Do not call it again immediately: continue uncapped setup, inventory, simulation and recipe exploration now, but do not spend optional measured submissions yet except strictly required shared setup. When enough scan time has elapsed, call ${PROGRAM_SURFACE_SCAN_TOOL} once more to collect its emitted transaction files, then submit every file before any other measured or exploration work.`,
                 },
               ],
               details: undefined,
@@ -1658,19 +1681,22 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
             submitShape: Record<string, unknown>;
           };
           const transactionFiles = result.transactions.map((transaction) => transaction.transactionFile);
+          for (const transactionFile of transactionFiles) pendingSurfaceScanFiles.add(transactionFile);
+          const { submitShape: _scanSubmitShape, ...publicScanResult } = result;
           const compactResult = {
-            ...result,
+            ...publicScanResult,
             transactionFileCount: transactionFiles.length,
-            submitShape: {
-              ...result.submitShape,
-              transactionFiles,
-            },
+            submitCalls: transactionFiles.map((transactionFile) => ({
+              family: 'program-surface',
+              buildCommand: result.buildCommand,
+              transactionFile,
+            })),
           };
           surfaceScanReply = {
             content: [
               {
                 type: 'text' as const,
-                text: `Program surface scan complete. Submit all ${transactionFiles.length} transactionFiles through separate parallel ${MEASURED_SUBMIT_TOOL} calls, one file per call, before additional measured work; its buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. Then keep working high-yield recipe lanes while using this as the broad sibling-deployment lane.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes; never spend a whole submission on filler alone.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
+                text: `Program surface scan complete. Immediately submit all ${transactionFiles.length} transactionFiles before any other tool call, exploration, or measured transaction. Use separate parallel ${MEASURED_SUBMIT_TOOL} calls in one turn, copying each submitCalls entry exactly: one file per call with transactionFile singular, not a transactionFiles batch. The shared buildCommand gives each transaction a fresh blockhash. Do not omit trailing files or duplicate this enumeration; use scan.json and the emitted plan JSON files. After every scan file is submitted, keep working high-yield sibling-deployment and recipe lanes.${result.fillerPairs ? ` Use ${result.fillerHelper}: call nextFillerInstructions(count, 'lane-or-file') inside later transaction builders to append up to ${result.fillerPairs} reserved independent instructions into spare bytes; never spend a whole submission on filler alone.` : ''}\n\n${JSON.stringify(compactResult, null, 2)}`,
               },
             ],
             details: undefined,
