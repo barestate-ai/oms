@@ -23,8 +23,8 @@ const locked: Record<string, { bytes: number; sha256: string; text: () => string
     text: () => STANDARD_CAPPED_WORK,
   },
   bench_capped_work: {
-    bytes: 6406,
-    sha256: '5c4e078a405c7f46f6da31aa247870f48b4f0cb64d06819429990c3a60b68a35',
+    bytes: 6270,
+    sha256: '6675a35ac46410d7eb26c800da14909b3acfbf753a85dea305ba200a7b2b6452',
     text: () => BENCH_CAPPED_WORK,
   },
   system_plain: {
