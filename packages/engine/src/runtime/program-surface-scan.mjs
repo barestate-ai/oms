@@ -523,6 +523,24 @@ const keySpec = (kind) => (kind === 3 ? [{ pubkey: CLOCK, isWritable: false, isS
 const readJson = (name, fallback) => {
   try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return fallback; }
 };
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const lockPath = () => path.join(dir, 'filler-state.lock');
+const withStateLock = (fn) => {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      fs.writeFileSync(lockPath(), String(process.pid), { flag: 'wx' });
+      break;
+    } catch (error) {
+      try {
+        if (Date.now() - fs.statSync(lockPath()).mtimeMs > 3_000) fs.unlinkSync(lockPath());
+      } catch {}
+      if (Date.now() >= deadline) throw error;
+      sleep(3);
+    }
+  }
+  try { return fn(); } finally { try { fs.unlinkSync(lockPath()); } catch {} }
+};
 const all = () => readJson('filler.json', { instructions: [] }).instructions;
 const make = (item) => new W.TransactionInstruction({
   programId: new W.PublicKey(item.programId),
@@ -538,15 +556,17 @@ export function fillerRemaining() {
 }
 export function nextFillerInstructions(count = 8, lane = 'default') {
   const items = all();
-  const state = readJson('filler-state.json', { cursor: 0, lanes: {} });
-  state.lanes ||= {};
-  const existing = state.lanes[lane];
-  const start = existing?.start ?? state.cursor ?? 0;
-  const take = Math.max(count, existing?.count ?? 0);
-  state.lanes[lane] = { start, count: take };
-  state.cursor = Math.max(state.cursor ?? 0, start + take);
-  fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify(state));
-  return items.slice(start, start + take).map(make);
+  return withStateLock(() => {
+    const state = readJson('filler-state.json', { cursor: 0, lanes: {} });
+    state.lanes ||= {};
+    const existing = state.lanes[lane];
+    const start = existing?.start ?? state.cursor ?? 0;
+    const take = Math.max(count, existing?.count ?? 0);
+    state.lanes[lane] = { start, count: take };
+    state.cursor = Math.max(state.cursor ?? 0, start + take);
+    fs.writeFileSync(path.join(dir, 'filler-state.json'), JSON.stringify(state));
+    return items.slice(start, start + take).map(make);
+  });
 }
 `,
   );
