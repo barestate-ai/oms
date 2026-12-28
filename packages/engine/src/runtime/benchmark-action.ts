@@ -1006,6 +1006,7 @@ export function createMeasuredSubmitExtension(
   return (pi) => {
     let surfaceScanPromise: Promise<SandboxResult> | undefined;
     let surfaceScanAbort: AbortController | undefined;
+    let surfaceScanFailures = 0;
     let surfaceScanReply:
       | {
           content: Array<{ type: 'text'; text: string }>;
@@ -1704,6 +1705,11 @@ ${status}${streakNotices.length ? `\n${streakNotices.join('\n')}` : ''}`,
           const output = combinedOutput(run);
           const marker = run.stdout.match(/SURFACE_SCAN_RESULT (\{.*\})/);
           if (run.exitCode !== 0 || run.timedOut || run.cancelled || !marker) {
+            surfaceScanFailures += 1;
+            const retryText =
+              surfaceScanFailures < 2
+                ? `; call ${PROGRAM_SURFACE_SCAN_TOOL} once more to retry it while continuing uncapped work`
+                : '';
             return {
               content: [
                 {
